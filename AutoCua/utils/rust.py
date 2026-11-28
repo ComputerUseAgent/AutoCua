@@ -82,6 +82,13 @@ else:
 
 # Directories under an agent's folder that hold no crate sources.
 _NOT_SOURCE = {"target", "tests", "scratchpad", "__pycache__"}
+# A .rs under an agent's folder that is no source of the crate: what the Mac
+# controller's tools do on the second display. rustc builds it into the
+# sandbox program with CUA_Sandbox/mac/Mac_CUA.rs, which takes it in
+# (CUA_Sandbox/mac/service.py builds that). Counted here, a newer copy of it
+# would call the module stale on every start, and no build of the crate
+# would ever bring it up to date.
+_NOT_OF_THE_CRATE = {"sandbox_tools.rs"}
 
 
 def _rust_sources():
@@ -100,8 +107,8 @@ def _rust_sources():
             if entry.name in _NOT_SOURCE:
                 continue
             if entry.is_dir():
-                yield from entry.rglob("*.rs")
-            elif entry.suffix == ".rs":
+                yield from (source for source in entry.rglob("*.rs") if source.name not in _NOT_OF_THE_CRATE)
+            elif entry.suffix == ".rs" and entry.name not in _NOT_OF_THE_CRATE:
                 yield entry
 
 
