@@ -152,6 +152,7 @@ use std::time::{Duration, Instant};
 
 const NAME: &str = "AutoCua second display"; // its name in System Settings > Displays
 const FRAME_INTERVAL: Duration = Duration::from_millis(250); // between two pictures for the viewer
+const WATCHED_INTERVAL: Duration = Duration::from_millis(40); // the same while --serve's pictures are watched as a film
 /// The word this program is started with a second time, to be the guard of its apps.
 const GUARD_WORD: &str = "--guard";
 
@@ -194,6 +195,8 @@ const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2; // Ctrl+C in the terminal
 const SIGKILL: i32 = 9;
 const SIGTERM: i32 = 15; // "kill"
+const SIGUSR1: i32 = 30; // --serve: the pictures are watched as a film
+const SIGUSR2: i32 = 31; // --serve: they are not any more
 const IGNORE: usize = 1;
 const WRITE_ONLY: i32 = 1; // O_WRONLY
 
@@ -606,6 +609,17 @@ unsafe extern "C" fn interrupted(signal: i32) {
             close(nowhere);
         }
     }
+}
+
+/// --serve: the program that reads the pictures shows them big, as a film (the app's live view).
+/// The pictures are then taken WATCHED_INTERVAL apart, not FRAME_INTERVAL.
+static WATCHED: AtomicBool = AtomicBool::new(false);
+
+/// What SIGUSR1 and SIGUSR2 run in this program with --serve: the first says the pictures are
+/// watched as a film, the second that they are not any more. A signal and not an order on stdin:
+/// an order waits until the one before it is done (a long text being typed), and this must not.
+unsafe extern "C" fn watched(signal: i32) {
+    WATCHED.store(signal == SIGUSR1, Ordering::SeqCst);
 }
 
 /// What is said when the flag ended a run. Such a run ends with code 1 in every mode.
@@ -1483,6 +1497,93 @@ unsafe fn keep(display: u32, windows: &[Window]) {
     }
 }
 
+/// How many rounds a window of yours that will not move is tried before it is left alone.
+const HOME_TRIES: u32 = 5;
+
+/// Windows of yours that were found on the second display and would not move: window id, rounds tried.
+static STRAYS: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
+
+/// The other half of the keeper. The second display is the agent's alone: a
+/// window of an app this program did not start is yours, and has no place on
+/// it. It gets there all the same, three ways (all seen, 2026-11-29):
+///   - macOS opens a new app's window on the display it holds for the current
+///     one, the one with the live menu bar. That is the second display once an
+///     app of the agent was in front for a moment and nothing of yours took
+///     the front back with a window: a browser comes in front by itself when
+///     it starts (Brave), and then every app you opened came up there until
+///     the second display was gone;
+///   - you open an app the agent has open too: macOS goes to the copy that
+///     runs, the agent's, and the current display goes with it;
+///   - an app comes up where its window last was, and that was on the second
+///     display when the agent used it last (Dictionary).
+/// So every ordinary window on show on the second display that is not of a
+/// started app, nor of something such an app started, is moved to a screen of
+/// yours through Accessibility: the screen your pointer is on, to the place it
+/// had on the second display, made smaller when it does not fit there. It is
+/// not brought in front and nothing else of your app is touched. One that will
+/// not move is tried HOME_TRIES rounds and then left.
+unsafe fn send_home(display: u32, windows: &[Window]) {
+    let bounds = CGDisplayBounds(display);
+    let ours: Vec<i32> = started_apps().iter().map(|app| app.process.pid).collect();
+    let on_it = |w: &&Window| {
+        let frame = &w.frame;
+        w.layer == 0 && !ours.contains(&w.pid) && w.pid != std::process::id() as i32
+            && holds(&bounds, frame.origin.x + frame.size.width / 2.0, frame.origin.y + frame.size.height / 2.0)
+    };
+    let mut strays: Vec<&Window> = windows.iter().filter(on_it).collect();
+    strays.retain(|w| real(w));
+    let mut tried = STRAYS.lock().unwrap();
+    tried.retain(|(id, _)| strays.iter().any(|w| w.id == *id)); // gone from the display: forgotten
+    if strays.is_empty() {
+        return;
+    }
+    // What the agent's apps started themselves is the agent's too. Asked only now: it reads every process.
+    let theirs: Vec<i32> = descendants(&ours).into_iter().chain(helpers(&ours)).collect();
+    strays.retain(|w| !theirs.contains(&w.pid));
+    // Your screen: the one your pointer is on, else your main one.
+    let at = pointer();
+    let yours: Vec<u32> = displays().into_iter().filter(|&other| other != display).collect();
+    let Some(&home) = yours.iter().find(|&&other| holds(&CGDisplayBounds(other), at.x, at.y))
+        .or(yours.iter().find(|&&other| other == CGMainDisplayID())).or(yours.first()) else { return };
+    let screen = CGDisplayBounds(home);
+    let room = Size { width: screen.size.width - 20.0, height: screen.size.height - MENU_BAR - 20.0 };
+    for stray in strays {
+        let rounds = tried.iter().find(|(id, _)| *id == stray.id).map_or(0, |(_, rounds)| *rounds);
+        if rounds >= HOME_TRIES {
+            continue;
+        }
+        let app = Cf(AXUIElementCreateApplication(stray.pid));
+        AXUIElementSetMessagingTimeout(app.0, 0.5); // an app of yours that does not answer must not hold the keeper up
+        let same = |frame: Rect| (frame.origin.x - stray.frame.origin.x).abs() < 3.0 && (frame.origin.y - stray.frame.origin.y).abs() < 3.0
+            && (frame.size.width - stray.frame.size.width).abs() < 3.0 && (frame.size.height - stray.frame.size.height).abs() < 3.0;
+        let mut moved = false;
+        if let Some(window) = ax_list(app.0, "AXWindows").into_iter().find(|window| ax_frame(window.0).is_some_and(same)) {
+            let mut size = stray.frame.size;
+            if size.width > room.width || size.height > room.height {
+                size = Size { width: size.width.min(room.width), height: size.height.min(room.height) };
+                let value = Cf(AXValueCreate(AX_SIZE, &size as *const Size as *const c_void));
+                ax_set(window.0, "AXSize", value.0);
+            }
+            // the place it had on the second display, kept inside your screen
+            let (left, top) = (screen.origin.x + 10.0, screen.origin.y + MENU_BAR);
+            let to = Point {
+                x: (screen.origin.x + stray.frame.origin.x - bounds.origin.x).min(screen.origin.x + screen.size.width - size.width - 10.0).max(left),
+                y: (screen.origin.y + stray.frame.origin.y - bounds.origin.y).min(screen.origin.y + screen.size.height - size.height - 10.0).max(top),
+            };
+            let value = Cf(AXValueCreate(AX_POINT, &to as *const Point as *const c_void));
+            moved = ax_set(window.0, "AXPosition", value.0) == 0;
+        }
+        tried.retain(|(id, _)| *id != stray.id);
+        if moved {
+            let name = app_name(stray.pid);
+            saw(format!("a window of {name}, which the agent did not start, came up on the second display: it was sent to your screen"));
+            let _ = writeln!(std::io::stderr(), "{name} (process {}) is not the agent's: its window on the second display was sent to your screen", stray.pid);
+        } else {
+            tried.push((stray.id, rounds + 1));
+        }
+    }
+}
+
 /// Remember something the watcher saw.
 fn saw(what: String) {
     let mut seen = SEEN.lock().unwrap();
@@ -1544,7 +1645,9 @@ unsafe fn look() {
 /// Start the watcher and the keeper: one thread that looks every
 /// WATCH_EVERY seconds, for as long as this program runs. It asks macOS for
 /// the windows on screen once a round, and talks to an app only when one of
-/// the app's windows has to be moved. It is also where Ctrl+C and "kill"
+/// the app's windows has to be moved: an app of the agent whose window is on
+/// a screen of yours (`keep`), or an app of yours whose window is on the
+/// second display (`send_home`). It is also where Ctrl+C and "kill"
 /// end the program while there is no viewer window to close: the apps end
 /// first, then the display goes with the program.
 fn watch(display: u32) {
@@ -1558,13 +1661,15 @@ fn watch(display: u32) {
             let _ = writeln!(std::io::stderr(), "{STOPPED}: the apps on the second display were ended");
             std::process::exit(1);
         }
-        if !APPS.lock().unwrap().is_empty() {
-            unsafe {
-                let pool = objc_autoreleasePoolPush();
+        unsafe {
+            let pool = objc_autoreleasePoolPush();
+            let windows = windows_on_screen();
+            if !APPS.lock().unwrap().is_empty() {
                 look();
-                keep(display, &windows_on_screen());
-                objc_autoreleasePoolPop(pool);
+                keep(display, &windows);
             }
+            send_home(display, &windows); // also while the agent has no app: the display is there
+            objc_autoreleasePoolPop(pool);
         }
         // one quick round less, in one step: a click that asks for 100 more in between is not lost
         let quick = QUICK_ROUNDS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1)).is_ok();
@@ -2004,11 +2109,92 @@ static POINTER: Mutex<Option<Point>> = Mutex::new(None);
 /// The mouse changed and the viewer has not drawn it there yet.
 static POINTER_MOVED: AtomicBool = AtomicBool::new(false);
 
+/// How the agent's mouse travels to a new point: as the browser agent's arrow
+/// does. The time and the curve are those of `.AutoCua-cursor` in
+/// AutoCua/browser/connector/glow/glow.css (transform 650ms
+/// cubic-bezier(0.22, 0.61, 0.36, 1)): fast away, slow to land.
+const MOUSE_TRAVEL: f64 = 0.65; // seconds
+const MOUSE_EASE: (f64, f64, f64, f64) = (0.22, 0.61, 0.36, 1.0);
+
+/// The agent's mouse on its way to POINTER: where it set off, and when.
+#[derive(Clone, Copy)]
+struct Travel {
+    from: Point,
+    since: Instant,
+}
+
+/// Set while the mouse travels (`send_pointer`). None: it is where POINTER says.
+static TRAVEL: Mutex<Option<Travel>> = Mutex::new(None);
+
 /// Say where the agent's mouse is now, or None to take it away. From any
-/// thread: the viewer draws it there within a quarter of a second.
+/// thread: the viewer draws it there within a quarter of a second. It is
+/// there at once: a travel that was on its way is over.
 fn set_pointer(at: Option<Point>) {
+    *TRAVEL.lock().unwrap() = None;
     *POINTER.lock().unwrap() = at;
     POINTER_MOVED.store(true, Ordering::SeqCst);
+}
+
+/// Send the agent's mouse to a point, travelling: for MOUSE_TRAVEL seconds
+/// the pictures that --serve sends show it on its way there (`pointer_now`).
+/// Gives back whether it travels, so that whoever sent it can wait until it
+/// has arrived. It does not when nobody watches the pictures as a film
+/// (`WATCHED`: a travel nobody sees must not hold up the agent), when the
+/// mouse has no place yet (it comes from nowhere), or when it is there
+/// already. Then nothing is changed here: `set_pointer` puts it there.
+fn send_pointer(to: Point) -> bool {
+    if !WATCHED.load(Ordering::SeqCst) {
+        return false;
+    }
+    let Some(from) = pointer_now() else { return false };
+    if (from.x - to.x).abs() < 1.0 && (from.y - to.y).abs() < 1.0 {
+        return false;
+    }
+    // The travel first, then where it goes: a picture made between the two must not show the
+    // mouse at the far end already.
+    *TRAVEL.lock().unwrap() = Some(Travel { from, since: Instant::now() });
+    *POINTER.lock().unwrap() = Some(to);
+    POINTER_MOVED.store(true, Ordering::SeqCst);
+    true
+}
+
+/// How far along its way (0 to 1) the mouse is after a part (0 to 1) of
+/// MOUSE_TRAVEL: CSS's cubic-bezier() with MOUSE_EASE, worked out as glow.js
+/// does it (`cubicBezier`).
+fn eased(part: f64) -> f64 {
+    let (x1, y1, x2, y2) = MOUSE_EASE;
+    let at = |a: f64, b: f64, t: f64| ((1.0 + 3.0 * a - 3.0 * b) * t + 3.0 * b - 6.0 * a) * t * t + 3.0 * a * t;
+    if !(part > 0.0) {
+        return 0.0;
+    }
+    if part >= 1.0 {
+        return 1.0;
+    }
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..20 {
+        let middle = (low + high) / 2.0;
+        if at(x1, x2, middle) < part {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    at(y1, y2, (low + high) / 2.0)
+}
+
+/// Where the agent's mouse is drawn at this moment: on its way while it
+/// travels, else where it is. None while it has no place.
+fn pointer_now() -> Option<Point> {
+    let to = (*POINTER.lock().unwrap())?;
+    let mut travel = TRAVEL.lock().unwrap();
+    let Some(Travel { from, since }) = *travel else { return Some(to) };
+    let part = since.elapsed().as_secs_f64() / MOUSE_TRAVEL;
+    if part >= 1.0 {
+        *travel = None; // it has arrived
+        return Some(to);
+    }
+    let done = eased(part);
+    Some(Point { x: from.x + (to.x - from.x) * done, y: from.y + (to.y - from.y) * done })
 }
 
 /// The agent's mouse as pixels (top-down BGRA, the colours already
@@ -2207,8 +2393,10 @@ struct Latest {
 }
 
 /// Runs on a thread of its own: one picture of the display every
-/// FRAME_INTERVAL. A picture that shows the same as the one before is
-/// dropped, so `count` goes up only when something on the display changed.
+/// FRAME_INTERVAL, or every WATCHED_INTERVAL while --serve's pictures are
+/// watched as a film (`WATCHED`). A picture that shows the same as the one
+/// before is dropped, so `count` goes up only when something on the display
+/// changed.
 /// macOS lets any thread take pictures. The window is the main thread's.
 /// Seen: a picture takes about 25 ms, nearly all of it waiting for macOS,
 /// and the whole loop uses under 1% of one core.
@@ -2233,7 +2421,7 @@ unsafe fn capture_loop(frames: &Frames) {
             Err(e) => frames.latest.lock().unwrap().error = Some(e),
         }
         objc_autoreleasePoolPop(pool);
-        thread::sleep(FRAME_INTERVAL);
+        thread::sleep(if WATCHED.load(Ordering::SeqCst) { WATCHED_INTERVAL } else { FRAME_INTERVAL });
     }
 }
 
@@ -2732,18 +2920,29 @@ fn send(kind: &str, data: &[u8]) -> bool {
 ///                        AutoCua/mac/controller/tool/sandbox_tools.rs.
 ///
 /// The agent's mouse is drawn into the pictures, where it last clicked, and a
-/// picture goes out when it moved, also when nothing else did.
+/// picture goes out when it moved, also when nothing else did. While the
+/// pictures are watched as a film it travels to where the agent acts next
+/// (`send_pointer`), and the pictures show it on its way.
+///
+/// Two signals set how often a picture is taken: SIGUSR1 while the other
+/// program shows them as a film (WATCHED_INTERVAL apart), SIGUSR2 when it does
+/// not any more (FRAME_INTERVAL again). See `watched`.
 ///
 /// It ends when stdin closes, so when the other program ends, and every app
 /// on the second display ends with it.
 unsafe fn serve(frames: &Arc<Frames>) -> Res<()> {
+    // Before "place" goes out: the other program may send these from then on, and one that
+    // nothing here takes would end this program.
+    for pace in [SIGUSR1, SIGUSR2] {
+        signal(pace, watched as *const () as usize);
+    }
     let place = CGDisplayBounds(frames.display);
     let said = format!("{} {} {} {}", place.origin.x, place.origin.y, place.size.width, place.size.height);
     send("place", said.as_bytes());
     let pictures = frames.clone();
     let wide = place.size.width; // in points: says how many pixels of a picture make one
     thread::spawn(move || {
-        let (mut seen, mut noted, mut mouse_shown) = (0u64, None::<String>, None::<Point>);
+        let (mut seen, mut noted, mut tip_shown) = (0u64, None::<String>, None::<(i64, i64)>);
         loop {
             let (count, pixels, width, height, error) = {
                 let latest = pictures.latest.lock().unwrap();
@@ -2757,15 +2956,18 @@ unsafe fn serve(frames: &Arc<Frames>) -> Res<()> {
                 noted = error;
             }
             // `count` only goes up when the display changed: one where nothing moved is not sent
-            // again, unless the agent's mouse moved on it
-            let mouse = *POINTER.lock().unwrap();
-            if let (true, Some(pixels)) = (count != seen || mouse != mouse_shown, pixels) {
-                (seen, mouse_shown) = (count, mouse);
+            // again, unless the agent's mouse moved on it. The mouse is drawn where it is at this
+            // moment (on its way, while it travels), and counts as moved when its tip is on
+            // another pixel of the picture.
+            let mouse = pointer_now();
+            let scale = width as f64 / wide.max(1.0);
+            let tip = mouse.map(|at| ((at.x * scale).round() as i64, (at.y * scale).round() as i64));
+            if let (true, Some(pixels)) = (count != seen || tip != tip_shown, pixels) {
+                (seen, tip_shown) = (count, tip);
                 // The agent's mouse is drawn into the picture that goes out, as into a saved one.
                 let mut drawn = None;
                 if let Some(at) = mouse {
                     let mut copy = pixels.to_vec();
-                    let scale = width as f64 / wide.max(1.0);
                     if unsafe { stamp_pointer(&mut copy, width, height, at, scale) }.is_ok() {
                         drawn = Some(copy);
                     }
@@ -2774,7 +2976,10 @@ unsafe fn serve(frames: &Arc<Frames>) -> Res<()> {
                     return;
                 }
             }
-            thread::sleep(Duration::from_millis(30));
+            // While the mouse travels a picture goes out as often as one can be made, so that it
+            // is seen to move and not to jump.
+            let travels = TRAVEL.lock().unwrap().is_some();
+            thread::sleep(Duration::from_millis(if travels { 12 } else { 30 }));
         }
     });
     let mut tools = Tools::new(); // what the controller tools' orders keep between them: made on the main thread

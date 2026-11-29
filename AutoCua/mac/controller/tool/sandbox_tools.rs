@@ -481,13 +481,33 @@ impl Input {
         expect_window();
     }
 
+    /// The agent is about to act at a point: its own pointer travels there
+    /// first, and the action waits until it has arrived, as the browser
+    /// agent's arrow lands before its press goes out (CURSOR_MOVE_SECONDS in
+    /// browser/controller/service.rs). So whoever watches sees where the
+    /// agent is going before it acts. Gives back whether it travelled and
+    /// time went by. It does not while nobody watches the pictures as a film
+    /// (`send_pointer` in Mac_CUA.rs): the action then goes out at once, and
+    /// the pointer is put there after it, as before (`acted_at`).
+    unsafe fn goes_to(&self, x: f64, y: f64) -> bool {
+        let screen = CGDisplayBounds(self.display).origin;
+        let travels = send_pointer(Point { x: x - screen.x, y: y - screen.y });
+        if travels {
+            sleep(MOUSE_TRAVEL);
+        }
+        travels
+    }
+
     /// `clicks` clicks of the left button at a point. Gives back the window
     /// they went to. There is no right click in this file. It was seen to
     /// open the menu, but while a menu of an app that is not in front is
     /// open, macOS sends YOUR keyboard to that app (seen from 60 ms after
     /// the click until the menu closed).
     unsafe fn press(&mut self, x: f64, y: f64, clicks: i64) -> Res<Window> {
-        let window = self.window_at(x, y)?;
+        let mut window = self.window_at(x, y)?; // nothing to click there: said before the pointer sets off
+        if self.goes_to(x, y) {
+            window = self.window_at(x, y)?; // time went by: the window at the point is looked up again
+        }
         self.ready(&window)?;
         for click in 1..=clicks {
             self.mouse(LEFT_DOWN, x, y, &window, click)?;
