@@ -27,6 +27,7 @@
         el.innerHTML = String(html == null ? '' : html);
         el.classList.toggle('is-ended', status !== 'success');
         z.classList.add('show-reply');
+        if (window.screenLive) window.screenLive(false);   // the run is over: its screen is live no more
         // A Browser or iOS run is not recorded: once it is over its screen box
         // goes, the turn is the message and the reply (chat_scroll.js).
         var live = document.getElementById('liveTurn');

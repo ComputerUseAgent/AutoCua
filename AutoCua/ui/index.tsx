@@ -14,7 +14,7 @@ import { createRoot } from 'react-dom/client';
 import { IntroAnimation } from './intro_animation.tsx';
 import { BigCenterContainer } from './container/big_center_container/big_center_container.tsx';
 import { UserContainer } from './container/user/user.tsx';
-import { ScreenContainer } from './container/screen/screen.tsx';
+import { ScreenContainer, LiveButton } from './container/screen/screen.tsx';
 import { AgentContainer } from './container/agent/agent.tsx';
 import { ChatInput } from './chat_input/chat_input.tsx';
 import { LeftBar } from './left_bar/left_bar.tsx';
@@ -331,6 +331,8 @@ function App() {
                         <UserContainer />
                         <ScreenContainer />
                         <AgentContainer />
+                        {/* AutoCua SB: LIVE, below the run's bot (live_view.js) */}
+                        <LiveButton />
                     </div>
                 </div>
                 {/* Big center: the main container, the always-on frame around the zones */}
