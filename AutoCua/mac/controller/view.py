@@ -13,7 +13,7 @@ from pathlib import Path
 from .service import ControllerService
 from .task_tracker.service import TaskTrackerService
 from .scratchpad.service import ScratchpadService
-from .tool import open_app, ShellService, AppleScriptService
+from .tool import open_app, find_app, ShellService, AppleScriptService
 from .hotkey.service import HotkeyService
 from AutoCua.universal_tool.web import WebService
 from .tool.screenshot import ScreenshotService
@@ -168,10 +168,17 @@ class ControllerView:
         its own, and a second open_app of it gives the copy that runs there.
         The sandbox says in words why an app cannot run there (an Electron
         app, one that keeps to a single copy and runs already, a name it does
-        not know)."""
+        not know).
+
+        The name is matched to an installed app the way open_app matches it
+        on the person's own screen (`find_app`: "brave" is Brave Browser), and
+        the sandbox gets the path of that .app: by itself it only knows an
+        app by its exact name. A name that matches no app goes to it as it
+        is, and it says the app is not there."""
         from ...CUA_Sandbox.mac.service import sandbox, SandboxError
+        name = str(app_name or "").strip()
         try:
-            sandbox().launch(str(app_name or "").strip())
+            sandbox().launch(find_app(name)[1] or name)
         except SandboxError as e:
             return {"status": "error", "action": "tool", "tool": "open_app", "app": app_name,
                     "message": f"{app_name} could not be opened on the second screen: {e}"}

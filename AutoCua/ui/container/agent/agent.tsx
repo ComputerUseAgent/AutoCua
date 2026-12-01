@@ -53,6 +53,14 @@ export function AgentContainer() {
 
             {/* The run's reply (window.showRunReply), shown once the run ends */}
             <div className="bl-panel reply-panel md" id="runReply" aria-live="polite"></div>
+
+            {/* A run on the second screen (AutoCua SB), the screen box opened big: what is
+                open on that screen, in the room right of the film, in place of the
+                chain and the tracking progress (live_view.js fills the list). */}
+            <div className="bl-panel live-opened" id="liveOpened" aria-label="Open on the second screen">
+                <div className="live-opened-label">open in sandbox</div>
+                <div className="live-opened-list" id="liveOpenedList"></div>
+            </div>
         </div>
     );
 }

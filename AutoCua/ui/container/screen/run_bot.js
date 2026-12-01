@@ -16,6 +16,8 @@
 //   window.runVideoFailed(chatId)      the backend / the player: no video after all
 //   window.screenStageVideoIn()        the run's video is in (screen.js)
 //   window.screenStageOff()            back to the plain box (resetChatUi)
+// A run on the second screen (AutoCua SB) marks the tool box LIVE: that is
+// live_view.js's (window.screenLive), ended here with the stage.
 // =====================================================================
 (function () {
     'use strict';
@@ -99,5 +101,6 @@
         if (!p) return;
         p.zone.classList.remove('cu-stage', 'cu-prep', 'cu-reopened');
         p.bg.pause();
+        if (window.screenLive) window.screenLive(false);   // a plain box is no second screen's (live_view.js)
     };
 })();

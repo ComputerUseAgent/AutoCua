@@ -687,10 +687,13 @@ def run_agent(mode, provider, model, task=None, os=None,
         # ui/service.py — the lavender cursor and edge glow last exactly
         # as long as the run, including Ctrl+C and a failed construction.
         # Computer use only: it is the one mode that drives this desktop.
+        # And not a run on the second screen (control="sandbox", AutoCua SB):
+        # that agent does not drive this desktop either, as in ui/service.py.
         # The import is guarded because it is the one part that can raise:
         # start() swallows its own failures, but an ImportError here would
         # abort the run, and a cosmetic cue must never cost the user a task.
-        if kind == "computer":
+        on_second_screen = str(kwargs.get("control") or "").strip().lower() == "sandbox"
+        if kind == "computer" and not on_second_screen:
             try:
                 from AutoCua.utils import agent_glow
             except Exception:

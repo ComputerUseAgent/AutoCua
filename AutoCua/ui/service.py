@@ -1941,6 +1941,66 @@ def get_screenshot():
     return jsonify({'image': None})
 
 
+@app.route('/api/sandbox/live')
+def sandbox_live():
+    """The second screen (AutoCua SB) as it is now, as a film, for the page's
+    big live view (container/screen/live_view.js): JPEG pictures on one
+    request that stays open, each taking the place of the one before it
+    (multipart/x-mixed-replace, which an <img> shows). On a request of its own
+    so the pictures do not ride on the stream that drives the page
+    (DesktopWindow). `edge` is how many pixels the view's longer side can show.
+
+    Only while a run has made the second display: asking never makes one. On
+    macOS for now; elsewhere the page shows the screen box's own pictures."""
+    from flask import request, Response
+    one = None
+    if IS_MAC:
+        try:
+            from AutoCua.CUA_Sandbox.mac.service import running
+            one = running()
+        except Exception:
+            debug_exception("sandbox live")
+    if one is None:
+        return "Not found", 404
+    try:
+        edge = int(request.args.get('edge', ''))
+    except ValueError:
+        edge = 1920
+
+    def pictures():
+        film = one.film(edge)
+        try:
+            # Each picture goes out with the line that ends it, so the page
+            # shows it at once and not when the next one starts.
+            yield b"--frame\r\n"
+            for jpeg in film:
+                yield (b"Content-Type: image/jpeg\r\nContent-Length: " + str(len(jpeg)).encode("ascii")
+                       + b"\r\n\r\n" + jpeg + b"\r\n--frame\r\n")
+        finally:
+            film.close()   # the page left: the second display goes back to its own pace
+
+    return Response(pictures(), mimetype='multipart/x-mixed-replace; boundary=frame',
+                    headers={'Cache-Control': 'no-store'})
+
+
+@app.route('/api/sandbox/opened')
+def sandbox_opened():
+    """What is open on the second screen (AutoCua SB), for the list beside the
+    page's big live view (container/screen/live_view.js): {"apps": [names]},
+    the apps started there that still run. Empty while there is no second
+    display: asking never makes one. On macOS for now."""
+    apps = []
+    if IS_MAC:
+        try:
+            from AutoCua.CUA_Sandbox.mac.service import running
+            one = running()
+            if one is not None:
+                apps = one.opened()
+        except Exception:
+            debug_exception("sandbox opened")
+    return jsonify({'apps': apps})
+
+
 # =============================================================================
 # Frontend push callbacks (agent -> webview)
 # =============================================================================
@@ -2693,7 +2753,8 @@ def _start_agent_run(data, via=None, hooks=None):
             # The page did not send this task: it shows it as a sent message,
             # with where it came from over it, and the run as started.
             info = json.dumps({"task": task, "mode": agent_mode, "os": device_os or None, "speed": speed,
-                               "session_id": chat_session_id, "run_id": current_session_id, "via": via},
+                               "session_id": chat_session_id, "run_id": current_session_id, "via": via,
+                               "control": "sandbox" if sb_run else "full"},
                               ensure_ascii=False)
             try:
                 webview_window.evaluate_js(f"window.remoteRunStarted && window.remoteRunStarted('{_js_escape(info)}')")
@@ -2701,8 +2762,11 @@ def _start_agent_run(data, via=None, hooks=None):
                 debug_exception("remote run started push")
 
         # Return the chat session id so a brand-new chat's id reaches the frontend,
-        # and the run's id: its video finds its turn in the chat by it.
-        return jsonify({'status': 'started', 'session_id': chat_session_id, 'run_id': current_session_id})
+        # and the run's id: its video finds its turn in the chat by it. `control`
+        # says where the run works: on the second screen (AutoCua SB) the page
+        # marks the tool box LIVE (container/screen/live_view.js).
+        return jsonify({'status': 'started', 'session_id': chat_session_id, 'run_id': current_session_id,
+                        'control': 'sandbox' if sb_run else 'full'})
 
     except Exception as e:
         debug_exception("start_agent API")

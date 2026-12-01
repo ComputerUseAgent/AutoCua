@@ -1,0 +1,201 @@
+// =====================================================================
+// The second screen, live (AutoCua SB; live_view.css). A run that works on
+// the second screen shows "LIVE" below its bot (LiveButton in screen.tsx),
+// from the run's first picture until the run is over. A click on it opens
+// the screen box big, in its own place in the chat: it grows down from where
+// it is, to the frame's bottom at most, and shows that screen as a film.
+// Right of it, in place of the chain and the tracking progress: what is open
+// on that screen. Nothing else of the page is covered. Collapse on the film,
+// or a second click on LIVE, closes it again.
+//   window.screenLive(on)   the run started, on the second screen or not
+//                           (chat_input.js); false: it is over (run_reply.js)
+//                           or the box is plain again (run_bot.js)
+// The film is the backend's own stream of that screen (/api/sandbox/live,
+// ui/service.py): one request that keeps sending pictures, so they do not
+// ride on the scripts that drive the page. Where there is none (Windows, for
+// now) the big box shows the screen box's own pictures, as they come. The
+// list is asked from /api/sandbox/opened while the box is open.
+// =====================================================================
+(function () {
+    'use strict';
+
+    var FILM = '/api/sandbox/live';
+    var OPENED = '/api/sandbox/opened';
+    var MOVE = 460;                               // ms: the box grows, and goes back
+    var EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
+    var LIST_EVERY = 1500;                        // ms between two looks at what is open
+
+    function byId(id) { return document.getElementById(id); }
+
+    var turn = byId('liveTurn'), btn = byId('liveBtn'), zone = byId('screenContainer');
+    if (!turn || !btn || !zone) return;
+    var frame = zone.querySelector('.screenshot-frame'), shot = zone.querySelector('.stream-image');
+    var film = zone.querySelector('.live-film'), collapse = byId('liveCollapse');
+    var opened = byId('liveOpened'), list = byId('liveOpenedList');
+    if (!frame || !shot || !film) return;
+
+    var isOpen = false;
+    var moves = [];           // the box growing or going back, while it does
+    var asked = 0;            // the size the film was asked in
+    var filmTimer = null, listTimer = null, sizeTimer = null;
+
+    function reduced() {
+        return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    }
+
+    // The run's first picture is in: LIVE shows.
+    function onShot() {
+        if (!turn.classList.contains('sb-live') || !shot.naturalWidth || shot.style.display === 'none') return;
+        turn.classList.add('sb-shot');
+    }
+
+    function endMoves() {
+        var old = moves;
+        moves = [];
+        old.forEach(function (move) { try { move.cancel(); } catch (e) { /* over already */ } });
+    }
+
+    // The screen box has another size in the page now (opened big, or closed
+    // again): it goes there from where it was (`wasBox`, and `wasPicture` for
+    // the picture inside it), by transform alone, from its top left corner.
+    // The picture goes along inside the box: small, it stands a little inside
+    // it on the moving background; big, it fills it. `then` runs once it has
+    // arrived, at once where nothing moves.
+    function move(wasBox, wasPicture, then) {
+        var box = zone.getBoundingClientRect(), picture = frame.getBoundingClientRect();
+        if (reduced() || !zone.animate || wasBox.width < 2 || box.width < 2 || picture.width < 2) {
+            if (then) then();
+            return;
+        }
+        var by = wasBox.width / box.width;
+        var inside = (wasPicture.width / wasBox.width) / (picture.width / box.width);
+        var how = { duration: MOVE, easing: EASE };
+        var mine = [
+            zone.animate([{ transform: 'translate(' + (wasBox.left - box.left) + 'px, ' + (wasBox.top - box.top) + 'px) scale(' + by + ')' },
+                          { transform: 'translate(0px, 0px) scale(1)' }], how),
+            frame.animate([{ transform: 'scale(' + inside + ')' }, { transform: 'scale(1)' }], how)
+        ];
+        moves = mine;
+        mine[0].onfinish = function () {
+            if (moves !== mine) return;
+            moves = [];
+            if (then) then();
+        };
+    }
+
+    // The film's first picture is in: it shows, over the screenshot.
+    function filmIn() {
+        if (!film.naturalWidth) return;
+        clearInterval(filmTimer);
+        filmTimer = null;
+        turn.classList.add('has-film');
+    }
+
+    // Ask for the film, in the size the box can show: as many pixels as its
+    // longer side has, so the picture is sharp there and no bigger.
+    function startFilm() {
+        var box = zone.getBoundingClientRect();
+        asked = Math.ceil(Math.max(box.width, box.height) * (window.devicePixelRatio || 1));
+        film.onload = filmIn;
+        // No film here, or it broke: the screenshot shows, and takes the box's own pictures.
+        film.onerror = function () { turn.classList.remove('has-film'); };
+        film.src = FILM + '?edge=' + asked + '&t=' + Date.now();
+        clearInterval(filmTimer);
+        filmTimer = setInterval(filmIn, 150);     // a film's pictures do not each fire `load`
+    }
+
+    function stopFilm() {
+        clearInterval(filmTimer);
+        filmTimer = null;
+        film.onload = film.onerror = null;
+        film.removeAttribute('src');              // ends the request: the backend stops sending
+        turn.classList.remove('has-film');
+    }
+
+    // The open box got bigger (the window was made bigger, the left bar was
+    // folded away): the film is asked again, that big, or it would be soft.
+    function onSize() {
+        clearTimeout(sizeTimer);
+        if (!isOpen) return;
+        sizeTimer = setTimeout(function () {
+            if (!isOpen || moves.length || !turn.classList.contains('has-film')) return;
+            var box = zone.getBoundingClientRect();
+            if (Math.max(box.width, box.height) * (window.devicePixelRatio || 1) > asked * 1.1) startFilm();
+        }, 300);
+    }
+
+    // What is open on the second screen, one line each. Drawn again only when it changed.
+    function showOpened(apps) {
+        if (!list) return;
+        var names = (Array.isArray(apps) ? apps : []).map(String).filter(Boolean);
+        var now = names.join('\n');
+        if (list.dataset.now !== now) {
+            list.dataset.now = now;
+            list.textContent = '';
+            names.forEach(function (name) {
+                var row = document.createElement('div');
+                row.className = 'live-opened-item';
+                row.textContent = name;
+                list.appendChild(row);
+            });
+        }
+        if (opened) opened.classList.toggle('is-empty', !names.length);
+    }
+
+    function askOpened() {
+        if (!window.fetch) return;
+        fetch(OPENED)
+            .then(function (answer) { return answer.ok ? answer.json() : null; })
+            .then(function (said) { if (isOpen && said) showOpened(said.apps); })
+            .catch(function () { /* the list stays as it is */ });
+    }
+
+    function show() {
+        if (isOpen || !turn.classList.contains('sb-live') || !turn.classList.contains('sb-shot')) return;
+        isOpen = true;
+        var wasBox = zone.getBoundingClientRect(), wasPicture = frame.getBoundingClientRect();
+        endMoves();
+        showOpened([]);
+        turn.classList.add('sb-open');
+        btn.setAttribute('aria-pressed', 'true');
+        startFilm();
+        move(wasBox, wasPicture, null);
+        askOpened();
+        clearInterval(listTimer);
+        listTimer = setInterval(askOpened, LIST_EVERY);
+        // The turn is taller now: the chat brings it into view, its top on the
+        // frame's top at most, so the box ends on the frame's bottom at most.
+        if (window.chatScroll) window.chatScroll.toLive();
+    }
+
+    // 'back': Collapse, or a second click on LIVE: it goes back to its small
+    // size. Anything else: the run is over or the box was cleared, at once.
+    function hide(how) {
+        if (!isOpen) return;
+        isOpen = false;
+        clearInterval(listTimer);
+        listTimer = null;
+        clearTimeout(sizeTimer);
+        btn.removeAttribute('aria-pressed');
+        var wasBox = zone.getBoundingClientRect(), wasPicture = frame.getBoundingClientRect();
+        endMoves();
+        turn.classList.remove('sb-open');
+        // The chain and the tracking progress were out of the page meanwhile:
+        // they measure themselves again, as after a window resize.
+        window.dispatchEvent(new Event('resize'));
+        if (how === 'back') move(wasBox, wasPicture, stopFilm);
+        else stopFilm();
+    }
+
+    window.screenLive = function (on) {
+        turn.classList.remove('sb-shot');
+        turn.classList.toggle('sb-live', !!on);
+        if (on) onShot(); else hide('end');
+    };
+
+    shot.addEventListener('load', onShot);
+    btn.addEventListener('click', function () { if (isOpen) hide('back'); else show(); });
+    if (collapse) collapse.addEventListener('click', function () { hide('back'); });
+    if (window.ResizeObserver) new ResizeObserver(onSize).observe(zone);
+    else window.addEventListener('resize', onSize);
+})();
