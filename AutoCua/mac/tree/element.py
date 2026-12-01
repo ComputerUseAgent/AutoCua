@@ -20,6 +20,7 @@ import sys
 import os
 import re
 import io
+import json
 import time
 import base64
 import threading
@@ -2662,6 +2663,76 @@ class UIElementScanner:
 
 
 # ========== MAIN PROGRAM ==========
+
+# ---------------------------------------------------------------- a sandbox run (AutoCua SB)
+
+# Seconds the scan of the second display may take before it counts as lost.
+_SANDBOX_SCAN_WAIT = 30
+
+
+class SandboxScanner(UIElementScanner):
+    """The agent loop's scanner in a sandbox run: what can be clicked or typed
+    in on the second display, and its picture, in the form the Mac scan
+    (mac/tree/element.py) gives for the person's screen. The tree text and the
+    numbered boxes come from that scanner's own code, unchanged.
+
+    The elements are those the sandbox program finds in the apps it started:
+    nothing of the person's session is asked, and no app is brought in front.
+    An element holds no `ax_element`: a click on it goes by its place.
+
+    The app's screen box does not get the scan's picture: it gets the second
+    display live (`Sandbox.watch`), from the moment the scanner is made."""
+
+    def __init__(self, config=None, frontend_callback=None):
+        super().__init__(config or ELEMENT_CONFIG, frontend_callback=None)
+        from ...CUA_Sandbox.mac.service import sandbox   # only a sandbox run makes the second display
+        self.sandbox = sandbox()
+        self.sandbox.watch(frontend_callback)
+
+    def scan_elements(self):
+        """Read the second display: its elements, then its picture."""
+        # The "scan" order of the controller's tools (mac/controller/tool/sandbox_tools.rs):
+        # {"windows": [...], "elements": [...]}, every box [x, y, width, height] in the
+        # points all screens share.
+        found = json.loads(self.sandbox.ask("scan", _SANDBOX_SCAN_WAIT))
+        x0, y0, wide, high = self.sandbox.place
+        self.element_tree, self.menu_bar_tree, self.second_layer_tree = [], [], []
+        self.elements_mapping, self.elements_to_draw, self.found_elements = {}, [], {}
+        self.element_index = 0
+        # The window in front, of the agent's own apps: the scan's top layer.
+        top = next((window for window in found["windows"] if window["ours"] and not window["popup"]), None)
+        self.top_layer_info = {"name": top["app"], "type": "app"} if top else None
+        self.application_name = top["app"] if top else "Desktop"
+        for element in found["elements"]:
+            left, top_y, width, height = element["box"]
+            rect = Rect(int(left), int(top_y), int(left + width), int(top_y + height))
+            number = element["n"]
+            self.element_tree.append({"index": number, "name": element["name"], "type": element["kind"],
+                                      "active": "True", "visibility": "full", "children": [],
+                                      "rect": rect, "visible_rect": rect})
+            self.elements_mapping[str(number)] = {
+                "element": None, "rect": rect, "visible_rect": rect, "name": element["name"],
+                "aria_role": "", "type": element["kind"], "value": None, "visibility": "full",
+                "clipped_by": None, "ax_element": None}
+            self.elements_to_draw.append({"rect": rect, "index": number, "depth": 0, "visibility": "full",
+                                          "source": ""})
+            self.element_index = max(self.element_index, number)
+
+        # The picture: the second display's own, with the numbered boxes drawn
+        # on it by the Mac scanner's code. A picture has `scale` pixels a point.
+        self._screenshot = self.sandbox.picture()
+        self._annotate_prep = self._annotate_thread = None
+        self._annotated_image_base64 = None
+        if self._screenshot is None:
+            return
+        self._scale = self._screenshot.width / wide if wide else 1.0
+        self._screen_size = (wide, high)
+        screen = {"x": x0, "y": y0, "width": wide, "height": high, "scale": self._scale}
+        self._annotate_canvas = self._make_annotation_canvas(screen)
+        if self._annotate_canvas:
+            self._draw_boxes(0)
+            self._encode_annotation()
+
 
 def main():
     print("macOS UI Element Scanner")

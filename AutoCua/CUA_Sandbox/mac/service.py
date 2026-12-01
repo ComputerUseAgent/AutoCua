@@ -1,23 +1,23 @@
 """The Mac sandbox for the app: the second display the agent works on, while
 the person keeps the main screen, the pointer and the keyboard.
 
-The second display is Mac_CUA.rs beside this file, one standalone program.
-This file starts it once, in its --serve mode, and passes the agent's orders
-on over its pipes: one short method per thing asked of it, as the Windows
-sandbox has (CUA_Sandbox/windows/service.py). A tool of the Mac controller
-that works on the second display calls `sandbox()` and one of these methods.
-So far: `launch`, `click` (the left button), `typewrite`, `set_text` and
-`scan`. The main screen stays the default: nothing here runs unless a run was
-asked for the sandbox.
+This file only makes the sandbox and keeps it. The second display is
+Mac_CUA.rs beside this file, one program: this file starts it once, in its
+--serve mode, starts an app on it (`launch`), says which apps are open on it
+(`opened`), gives its pictures (`picture`, `shot`, `watch` for the live view
+in the app's screen box and `film` for the app's big live view) and passes an
+order on to it (`ask`). The main screen stays the default: nothing here runs
+unless a run was asked for the sandbox.
 
-`SandboxScanner` is the agent loop's scanner in such a run: the scan and the
-picture of the second display, in the form the Mac scan gives for the
-person's screen. It also turns on the live view: every new picture of the
-second display goes to the app's screen box, with the agent's mouse in it.
+What a tool does on the second display is not here. The tools of the Mac
+controller hold that, under their check for a sandbox run
+(mac/controller/service.py), and the scan is the Mac scanner's
+(SandboxScanner in mac/tree/element.py).
 
-The program is built from Mac_CUA.rs with rustc when it is missing or older
-than its source (about 2 seconds). It ends when this app ends, with every app
-it started on the second display.
+The program is built with rustc when it is missing or older than its sources
+(about 2 seconds): Mac_CUA.rs, and the tools' file it takes in,
+mac/controller/tool/sandbox_tools.rs. It ends when this app ends, with every
+app it started on the second display.
 
 Two runs of the same program file at once get no pictures (Mac_CUA.rs says
 why), so the app holds one Sandbox and every tool shares it.
@@ -26,9 +26,10 @@ why), so the app holds one Sandbox and every tool shares it.
 import atexit
 import base64
 import io
-import json
+import os
 import queue
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -36,19 +37,17 @@ from pathlib import Path
 
 from PIL import Image
 
-from ...mac.tree.element import ELEMENT_CONFIG, Rect, UIElementScanner
-
 _HERE = Path(__file__).resolve().parent
 _SOURCE = _HERE / "Mac_CUA.rs"
+# What the controller's tools do on the second display: Mac_CUA.rs takes this
+# file in when it is built, so the program is as old as the older of the two.
+_TOOLS = _HERE.parent.parent / "mac" / "controller" / "tool" / "sandbox_tools.rs"
 _PROGRAM = _HERE / "build" / "Mac_CUA"
 
-# Seconds an order may take before it counts as lost. `run` waits for the
-# app's first window inside the program (up to 10 s there).
+# Seconds the start and a `run` may take before they count as lost. `run`
+# waits for the app's first window inside the program (up to 10 s there).
 _START_WAIT = 20
 _RUN_WAIT = 40
-_CLICK_WAIT = 15
-_TYPE_WAIT = 90
-_SCAN_WAIT = 30
 _FIRST_PICTURE_WAIT = 5
 
 # The live view: a picture for the app's screen box is made no wider or higher
@@ -62,15 +61,40 @@ _LIVE_EDGE = 960
 _LIVE_QUALITY = 70
 _LIVE_PAUSE = 0.4
 
+# The film: the second display for the app's big live view (ui/service.py,
+# /api/sandbox/live). Its pictures go out on a request of their own, not on
+# the UI's stream, so they can be bigger and come without a pause: as big as
+# the view can show, between these two edges. While someone watches, the
+# program takes its pictures faster than its quarter second (SIGUSR1 says so,
+# SIGUSR2 takes it back: `WATCHED` in Mac_CUA.rs). With no new picture for
+# _FILM_IDLE seconds the last one goes out again: a watcher who left is only
+# noticed when something is sent.
+_FILM_EDGE = (640, 2560)
+_FILM_QUALITY = 72
+_FILM_IDLE = 1.0
+
 
 class SandboxError(RuntimeError):
     """The second display could not do what was asked. The message says why,
     in words the model can read in a tool result."""
 
 
+def _jpeg(frame, edge, quality):
+    """A picture of the second display (a BMP file's bytes) as JPEG bytes, no
+    wider or higher than `edge` pixels."""
+    picture = Image.open(io.BytesIO(frame)).convert("RGB")
+    shrink = edge / max(picture.size)
+    if shrink < 1.0:
+        picture = picture.resize((max(1, int(picture.width * shrink)), max(1, int(picture.height * shrink))),
+                                 Image.Resampling.BILINEAR)
+    out = io.BytesIO()
+    picture.save(out, format="JPEG", quality=quality)
+    return out.getvalue()
+
+
 def _build():
-    """The program, built when it is missing or older than its source."""
-    if _PROGRAM.exists() and _PROGRAM.stat().st_mtime >= _SOURCE.stat().st_mtime:
+    """The program, built when it is missing or older than one of its two sources."""
+    if _PROGRAM.exists() and _PROGRAM.stat().st_mtime >= max(_SOURCE.stat().st_mtime, _TOOLS.stat().st_mtime):
         return
     rustc = shutil.which("rustc") or str(Path.home() / ".cargo" / "bin" / "rustc")
     if not Path(rustc).exists():
@@ -83,7 +107,8 @@ def _build():
 
 
 class Sandbox:
-    """The second display and what can be asked of it."""
+    """The second display: its start, the apps on it, its pictures, and the
+    pipe an order goes over."""
 
     def __init__(self):
         _build()
@@ -95,6 +120,10 @@ class Sandbox:
         self._order = threading.Lock()  # one order at a time: an answer belongs to the order before it
         self._show = None             # the live view: what takes each new picture, or None
         self._new = threading.Event() # a picture came that the live view has not shown
+        self._came = threading.Condition()  # a picture came: told to everyone who watches the film
+        self._watchers = 0            # how many watch the film now
+        self._apps = []               # (name, process id) of every app started here, in the order they came
+        self._pace = threading.Lock() # the count above and the pace told to the program change together
         self._program = subprocess.Popen([str(_PROGRAM), "--serve"], stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         threading.Thread(target=self._read, daemon=True).start()
@@ -120,6 +149,8 @@ class Sandbox:
             if kind == "frame":
                 self._frame = data
                 self._new.set()
+                with self._came:
+                    self._came.notify_all()
             elif kind == "answer":
                 self._answers.put(data.decode("utf-8", "replace"))
             elif kind == "place":
@@ -142,24 +173,20 @@ class Sandbox:
         """The live view: each new picture goes to whoever watches, as the
         base64 JPEG the app's screen box takes. Only the newest is sent: one
         that came while another was on its way is skipped, so the view can
-        fall behind by a picture but never queues them up."""
-        shown = None
+        fall behind by a picture but never queues them up. A new watcher gets
+        the newest picture also when the one before it was shown that one
+        already: the display may stand still for a long while (the next run's
+        screen box stayed empty until its first click, seen 2026-11-29)."""
+        shown = to = None
         while self.alive():
             self._new.wait(1.0)
             self._new.clear()
             frame, show = self._frame, self._show
-            if show is None or frame is None or frame is shown:
+            if show is None or frame is None or (frame is shown and show is to):
                 continue
-            shown = frame
+            shown, to = frame, show
             try:
-                picture = Image.open(io.BytesIO(frame)).convert("RGB")
-                shrink = _LIVE_EDGE / max(picture.size)
-                if shrink < 1.0:
-                    picture = picture.resize((max(1, int(picture.width * shrink)), max(1, int(picture.height * shrink))),
-                                             Image.Resampling.BILINEAR)
-                out = io.BytesIO()
-                picture.save(out, format="JPEG", quality=_LIVE_QUALITY)
-                show(base64.b64encode(out.getvalue()).decode("ascii"))
+                show(base64.b64encode(_jpeg(frame, _LIVE_EDGE, _LIVE_QUALITY)).decode("ascii"))
             except Exception:
                 pass  # a picture that could not be shown: the next one is tried
             time.sleep(_LIVE_PAUSE)
@@ -171,11 +198,50 @@ class Sandbox:
         self._show = show
         self._new.set()
 
+    def _watched(self, by):
+        """One more (or one fewer) watches the film. From the first one on the
+        program takes its pictures fast, after the last at its own pace again."""
+        with self._pace:
+            self._watchers += by
+            try:
+                self._program.send_signal(signal.SIGUSR1 if self._watchers > 0 else signal.SIGUSR2)
+            except (OSError, ValueError):
+                pass  # the program has ended
+
+    def film(self, edge):
+        """The second display as a film, for the app's big live view: its
+        pictures as JPEG bytes, the newest right away and then each new one as
+        it comes, no wider or higher than `edge` pixels. One that came while
+        another was made is skipped, so the film never falls behind. It ends
+        with the second display, or when the watcher closes it."""
+        edge = min(max(int(edge), _FILM_EDGE[0]), _FILM_EDGE[1])
+        self._watched(+1)
+        try:
+            seen = sent = None
+            while self.alive():
+                with self._came:
+                    if self._frame is seen:
+                        self._came.wait(_FILM_IDLE)
+                    frame = self._frame
+                if frame is not None and frame is not seen:
+                    seen = frame
+                    try:
+                        sent = _jpeg(frame, edge, _FILM_QUALITY)
+                    except Exception:
+                        continue  # a picture that could not be made: the next one is tried
+                if sent is not None:
+                    yield sent
+        finally:
+            self._watched(-1)
+
     def alive(self):
         return self._program.poll() is None
 
-    def _ask(self, order, wait):
-        """One order and its answer: the words after "ok", or SandboxError."""
+    def ask(self, order, wait):
+        """Pass one order on to the program and wait up to `wait` seconds for
+        its answer: the words after "ok", or SandboxError with the reason.
+        The orders themselves are the controller tools' (a click, typed text,
+        the scan): this file only carries them."""
         with self._order:
             if not self.alive():
                 raise SandboxError("the second display has ended")
@@ -194,33 +260,25 @@ class Sandbox:
     def launch(self, app):
         """Start an app on the second display, by its name or the path of its
         .app. Gives its process id."""
-        return int(self._ask(f"run {app}", _RUN_WAIT).split()[1])
+        pid = int(self.ask(f"run {app}", _RUN_WAIT).split()[1])
+        if all(pid != known for _, known in self._apps):
+            self._apps.append((Path(str(app)).name.removesuffix(".app") or str(app), pid))
+        return pid
 
-    def click(self, x, y, clicks=1):
-        """`clicks` clicks of the left button at a point of the second
-        display, in the points all screens share (what a scan's rect holds).
-        The person's pointer does not move and nothing comes in front."""
-        return self._ask(f"click {float(x)} {float(y)} {int(clicks)}", _CLICK_WAIT)
-
-    def typewrite(self, text):
-        """Type a text into the app the agent last acted on (the one it last
-        clicked in, set a text in, or opened), at its caret. It rides on key
-        events handed to that app: the person's keyboard is not used. A line
-        end is the Return key."""
-        return self._ask("type " + str(text).encode("utf-8").hex(), _TYPE_WAIT)
-
-    def set_text(self, number, text):
-        """Put a text into element `number` of the last scan, in place of what
-        is in it. The element is clicked first, so the app's keyboard is in
-        it afterwards."""
-        return self._ask(f"set {int(number)} " + str(text).encode("utf-8").hex(), _TYPE_WAIT)
-
-    def scan(self):
-        """What there is to click or type in on the second display:
-        {"windows": [...], "elements": [...]}, as Mac_CUA.rs's served_scan
-        gives them. Every box is [x, y, width, height] in the points all
-        screens share."""
-        return json.loads(self._ask("scan", _SCAN_WAIT))
+    def opened(self):
+        """What is open on the second display: the names of the apps started
+        on it that still run, in the order they were started, each once."""
+        names = []
+        for name, pid in list(self._apps):
+            try:
+                os.kill(pid, 0)  # sends nothing: only asks whether the process is there
+            except ProcessLookupError:
+                continue         # it has ended
+            except OSError:
+                pass             # it is there, and not this user's to signal
+            if name not in names:
+                names.append(name)
+        return names
 
     def shot(self):
         """The newest picture of the second display, as a BMP file's bytes.
@@ -260,6 +318,13 @@ def sandbox():
         return _one
 
 
+def running():
+    """The app's Sandbox while it has one that runs, else None. Asking never
+    makes one: for those who only watch (the app's big live view)."""
+    one = _one
+    return one if one is not None and one.alive() else None
+
+
 def stop():
     """End the second display, when there is one."""
     global _one
@@ -270,63 +335,3 @@ def stop():
 
 
 atexit.register(stop)
-
-
-class SandboxScanner(UIElementScanner):
-    """The agent loop's scanner in a sandbox run: what can be clicked or typed
-    in on the second display, and its picture, in the form the Mac scan
-    (mac/tree/element.py) gives for the person's screen. The tree text and the
-    numbered boxes come from that scanner's own code, unchanged.
-
-    The elements are those the sandbox program finds in the apps it started:
-    nothing of the person's session is asked, and no app is brought in front.
-    An element holds no `ax_element`: a click on it goes by its place.
-
-    The app's screen box does not get the scan's picture: it gets the second
-    display live (`Sandbox.watch`), from the moment the scanner is made."""
-
-    def __init__(self, config=None, frontend_callback=None):
-        super().__init__(config or ELEMENT_CONFIG, frontend_callback=None)
-        self.sandbox = sandbox()
-        self.sandbox.watch(frontend_callback)
-
-    def scan_elements(self):
-        """Read the second display: its elements, then its picture."""
-        found = self.sandbox.scan()
-        x0, y0, wide, high = self.sandbox.place
-        self.element_tree, self.menu_bar_tree, self.second_layer_tree = [], [], []
-        self.elements_mapping, self.elements_to_draw, self.found_elements = {}, [], {}
-        self.element_index = 0
-        # The window in front, of the agent's own apps: the scan's top layer.
-        top = next((window for window in found["windows"] if window["ours"] and not window["popup"]), None)
-        self.top_layer_info = {"name": top["app"], "type": "app"} if top else None
-        self.application_name = top["app"] if top else "Desktop"
-        for element in found["elements"]:
-            left, top_y, width, height = element["box"]
-            rect = Rect(int(left), int(top_y), int(left + width), int(top_y + height))
-            number = element["n"]
-            self.element_tree.append({"index": number, "name": element["name"], "type": element["kind"],
-                                      "active": "True", "visibility": "full", "children": [],
-                                      "rect": rect, "visible_rect": rect})
-            self.elements_mapping[str(number)] = {
-                "element": None, "rect": rect, "visible_rect": rect, "name": element["name"],
-                "aria_role": "", "type": element["kind"], "value": None, "visibility": "full",
-                "clipped_by": None, "ax_element": None}
-            self.elements_to_draw.append({"rect": rect, "index": number, "depth": 0, "visibility": "full",
-                                          "source": ""})
-            self.element_index = max(self.element_index, number)
-
-        # The picture: the second display's own, with the numbered boxes drawn
-        # on it by the Mac scanner's code. A picture has `scale` pixels a point.
-        self._screenshot = self.sandbox.picture()
-        self._annotate_prep = self._annotate_thread = None
-        self._annotated_image_base64 = None
-        if self._screenshot is None:
-            return
-        self._scale = self._screenshot.width / wide if wide else 1.0
-        self._screen_size = (wide, high)
-        screen = {"x": x0, "y": y0, "width": wide, "height": high, "scale": self._scale}
-        self._annotate_canvas = self._make_annotation_canvas(screen)
-        if self._annotate_canvas:
-            self._draw_boxes(0)
-            self._encode_annotation()

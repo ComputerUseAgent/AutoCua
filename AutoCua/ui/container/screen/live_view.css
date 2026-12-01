@@ -1,0 +1,253 @@
+/* =====================================================================
+   The second screen, live (AutoCua SB; live_view.js). A run that works on
+   the second screen shows "LIVE" below its bot. A click on it opens the
+   screen box big, in its own place in the chat: it grows down from where
+   it is, to the frame's bottom at most, with that screen as a film in it
+   (LIVE and Collapse on the film's top right corner), and in the room on
+   its right the list of what is open on that screen. The left bar, the
+   message and the chat box stay as they are. Flat, no shadow. The grow
+   and the shrink move by transform only.
+   ===================================================================== */
+
+/* "LIVE": a red pill, a white dot that breathes while it shows. */
+.live-btn,
+.live-mark {
+    align-items: center;
+    gap: 3.5px;
+    border-radius: 999px;
+    background: #e5484d;
+    color: #fff;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: 0.08em;
+    white-space: nowrap;
+    user-select: none;
+}
+.live-mark { display: flex; }
+.live-dot {
+    flex: 0 0 auto;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: #fff;
+}
+@keyframes live-dot {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+}
+
+/* The button: a part of the live turn in the bottom container's row, below
+   the run's bot (chain_bot.css: outside the container on its left, its top on
+   the container's top) and centred under it. There only while the run is on
+   (sb-live), so it never takes room in a turn that holds a reply; seen from
+   the run's first picture (sb-shot, live_view.js). */
+.chat-turn.live > .live-btn {
+    grid-row: 5;
+    grid-column: 1;
+    position: relative;
+    z-index: 3;
+    justify-self: start;
+    align-self: start;
+    margin: calc(var(--reply-bot-h) + 5px) 0 0;
+    translate: calc((var(--reply-bot-w) - 100%) / 2) 0;
+    border: 0;
+    padding: 3px 6px 3px 5px;
+    font-size: 8px;
+    cursor: pointer;
+    display: none;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.3s ease, background-color 0.15s ease;
+}
+.chat-turn.live.sb-live > .live-btn { display: flex; }
+.chat-turn.live.sb-live.sb-shot > .live-btn {
+    opacity: 1;
+    pointer-events: auto;
+}
+.chat-turn.live > .live-btn:hover { background: #d93d42; }
+.chat-turn.live > .live-btn:active { background: #cf363b; }
+.chat-turn.live.sb-live.sb-shot .live-dot {
+    animation: live-dot 1.6s ease-in-out infinite;
+}
+/* It goes where the container goes: under a full-size stage (Skills). */
+.main-grid:has(.big-center-zone.active) .live-btn {
+    visibility: hidden;
+}
+
+/* Opened big (sb-open): the turn's screen is as wide as the row lets it be
+   beside the room for the list (--live-side), and no taller than the frame
+   leaves under the message (the chat is a size container: cqw, cqh). The
+   screen box, the room the bottom container makes for it and its height all
+   follow these two, as they do for the small screen (chat_scroll.css,
+   screen.css, agent.css). */
+.chat-turn.live.sb-open {
+    --live-side: clamp(128px, 20cqw, 190px);
+    --live-max-w: calc(100cqw - var(--reply-bot-w) - var(--reply-bot-gap) - 2px - 3 * var(--bl-pad-x) - var(--live-side));
+    --live-max-h: calc(100cqh - var(--turn-msg-h) - var(--msg-gap) - 2 * var(--bl-pad-y) - 2px);
+    --screen-w: max(120px, min(var(--live-max-w), calc(var(--live-max-h) * var(--screen-ar, 1.6))));
+    --screen-h: calc(var(--screen-w) / var(--screen-ar, 1.6));
+}
+/* The bottom container reaches the frame's right side then: the film, and
+   the room right of it. The chain and the tracking progress are out of the
+   page meanwhile (live_view.js has them measure themselves again after). */
+.chat-turn.live.sb-open > .agent-container:not(.show-reply) {
+    margin-right: 0;
+}
+.chat-turn.live.sb-open > .agent-container:not(.show-reply) > .tool-panel,
+.chat-turn.live.sb-open > .agent-container:not(.show-reply) > .tracking-panel {
+    display: none;
+}
+
+/* The room right of the film: what is open on the second screen, in the
+   tracking progress's own look (its caption, its dot, its type). */
+.agent-container > .live-opened { display: none; }     /* over agent.css's .bl-panel, which comes later */
+.chat-turn.live.sb-open > .agent-container:not(.show-reply) > .live-opened {
+    display: flex;
+    grid-column: 1 / -1;
+    animation: live-opened-in 0.3s ease 0.2s both;
+}
+@keyframes live-opened-in {
+    from { opacity: 0; }
+}
+.live-opened.is-empty { visibility: hidden; }
+.live-opened-label {
+    flex: 0 0 auto;
+    font-family: Georgia, 'Times New Roman', 'Iowan Old Style', serif;
+    font-style: italic;
+    font-size: clamp(9.5px, 0.95vw, 11.5px);
+    font-weight: 400;
+    letter-spacing: 0.01em;
+    color: rgba(60, 60, 60, 0.8);
+    user-select: none;
+}
+.live-opened-list {
+    display: flex;
+    flex-direction: column;
+    gap: clamp(8px, 1.5vh, 11px);
+    margin-top: clamp(10px, 1.9vh, 13px);
+    min-height: 0;
+    overflow: hidden;
+}
+.live-opened-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+        "Liberation Mono", "Courier New", monospace;
+    font-size: clamp(11px, 1.1vw, 12.5px);
+    line-height: 16px;
+    color: rgba(60, 60, 60, 0.85);
+    overflow-wrap: anywhere;
+}
+.live-opened-item::before {
+    content: "";
+    flex: 0 0 auto;
+    width: 8px;
+    height: 8px;
+    margin: 4px;
+    border-radius: 50%;
+    background: #9292d8;
+}
+
+/* The screen box, big: no moving background, the picture fills it to its
+   round corners, and it has the thin line. live_view.js moves it between its
+   two sizes from its top left corner. */
+.chat-turn.live > .screen-container {
+    transform-origin: 0 0;
+    transition: border-color 0.3s ease;
+}
+.chat-turn.live.sb-open > .screen-container {
+    border-color: rgba(0, 0, 0, 0.08);
+}
+.chat-turn.live.sb-open > .screen-container .cu-bg {
+    opacity: 0;
+}
+.chat-turn.live.sb-open > .screen-container .screenshot-frame {
+    inset: 0;
+}
+.chat-turn.live.sb-open > .screen-container .screenshot-frame .stream-image {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    border-radius: 0;
+}
+
+/* The film, over the screenshot, once its first picture is in (has-film on
+   the turn). Until then, and where there is no film, the screenshot shows:
+   it keeps taking the box's own pictures. */
+.screenshot-frame .live-film {
+    display: none;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+.chat-turn.live.has-film .screenshot-frame .live-film {
+    display: block;
+}
+
+/* On the film's top right corner: LIVE, then Collapse. In once the box has
+   grown, out as it goes back. */
+.screenshot-frame .live-bar {
+    position: absolute;
+    z-index: 2;
+    top: 10px;
+    right: 10px;
+    display: flex;
+    align-items: stretch;
+    gap: 6px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+}
+.chat-turn.live.sb-open .screenshot-frame .live-bar {
+    opacity: 1;
+    pointer-events: auto;
+    transition: opacity 0.25s ease 0.3s;
+}
+.live-bar .live-mark {
+    gap: 4px;
+    padding: 0 9px 0 8px;
+    font-size: 10px;
+}
+.live-bar .live-dot {
+    width: 5px;
+    height: 5px;
+}
+.live-collapse {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 0;
+    border: 0;
+    border-radius: 999px;
+    padding: 5px 10px 5px 8px;
+    background: rgba(24, 24, 27, 0.86);
+    color: #fff;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+}
+.live-collapse svg {
+    flex: 0 0 auto;
+    width: 10.5px;
+    height: 10.5px;
+}
+.live-collapse:hover { background: rgb(24, 24, 27); }
+.live-collapse:focus { outline: none; }
+.live-collapse:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .chat-turn.live.sb-live.sb-shot .live-dot { animation: none; }
+    .chat-turn.live.sb-open > .agent-container:not(.show-reply) > .live-opened { animation: none; }
+}

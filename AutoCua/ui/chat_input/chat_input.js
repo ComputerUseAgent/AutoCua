@@ -254,6 +254,10 @@
             // Not when Stop came first (its reply is already up).
             if (runBot && !document.querySelector('#agentContainer.show-reply')) {
                 if (window.screenStageStart) window.screenStageStart();
+                // On the second screen (AutoCua SB, the backend says so): the
+                // tool box is marked LIVE, and a click on that shows that
+                // screen big (live_view.js).
+                if (window.screenLive) window.screenLive(data.control === 'sandbox');
                 if (window.chainBot) window.chainBot.enter(runBot);
             }
             // First run commits the chat to this mode — lock the picker.

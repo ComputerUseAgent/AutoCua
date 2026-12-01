@@ -83,6 +83,14 @@ def _best_match(query, candidates):
     return None, None
 
 
+def find_app(app_name: str):
+    """The installed app a name stands for, as open_app picks it: (its name,
+    the path of its .app), or (None, None) when no app in the standard app
+    folders matches. "brave" is Brave Browser, "chrome" is Google Chrome.
+    It only reads the folders: nothing is started or brought in front."""
+    return _best_match(app_name, _index_applications())
+
+
 def _escape_for_applescript(s: str) -> str:
     """Escape backslashes and double quotes for safe interpolation into an AppleScript string."""
     return s.replace("\\", "\\\\").replace('"', '\\"')
@@ -178,8 +186,7 @@ def open_app(app_name: str) -> bool:
     # Index the standard app folders (now including /System/Applications, so
     # Apple's bundled apps like TextEdit/Calculator/Notes resolve) and match
     # by name. This is in-process and instant.
-    candidates = _index_applications()
-    display, path = _best_match(app_name, candidates)
+    display, path = find_app(app_name)
 
     # Fallback: ask Launch Services for an app registered in a non-standard
     # location the scan doesn't cover (e.g. Safari under /System/Volumes). This
