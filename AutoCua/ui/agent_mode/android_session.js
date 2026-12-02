@@ -45,14 +45,18 @@
         fetch('/api/android/deactivate', { method: 'POST' }).catch(function () {});
     }
 
+    // The strip's Mobile use pick (chat_input/sb_toggle.js): Real device or Simulation.
+    function simPicked() { return !!(window.agentDevice && window.agentDevice() === 'simulation'); }
+
     function activate(cb) {
         cb = cb || {};
         var my = ++gen;
         fetch('/api/android/activate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            // Wireless or Wired: the chat box's toggle (chat_input/link_toggle.js)
-            body: JSON.stringify({ link: window.phoneLink ? window.phoneLink() : 'wired' })
+            // Wireless or Wired: the chat box's toggle (chat_input/link_toggle.js).
+            // Simulation: the one emulator instead (booted now, or the one running).
+            body: JSON.stringify({ link: window.phoneLink ? window.phoneLink() : 'wired', sim: simPicked() })
         })
             .then(function (r) { return r.json(); })
             .then(function (d) {
@@ -196,8 +200,9 @@
     // Connect the picked phone: the pairing look, then activate().
     function connect() {
         if (!androidActive) return;              // switched away meanwhile
+        var sim = simPicked();
         pairState('pairing');
-        startPairingAnim();
+        startPairingAnim(sim ? 'Starting emulator' : undefined);
         activate({
             // Left meanwhile: a helper that came up anyway stops, unless
             // Computer use → Daisy chain is checking the phone now (daisy_session.js)
@@ -206,7 +211,7 @@
                 pairing = false;
                 pairState('');
                 // graceful: the current breath completes, THEN the glow settles
-                endPairingAnim('Device connected', 2200, true);
+                endPairingAnim(sim ? 'Emulator ready' : 'Device connected', 2200, true);
             },
             onFail: function (why) {
                 pairing = false;
@@ -273,16 +278,24 @@
     // helper is stopped first and the new one asked for only then, so the two
     // never cross on the backend, and a new way that fails leaves nothing
     // running.
-    document.addEventListener('phonelink:changed', function () {
-        if (!androidActive || pairing) return;
+    function again() {
         pairing = true;
         failed = false;
         pairState('pairing');
-        startPairingAnim();
+        startPairingAnim(simPicked() ? 'Starting emulator' : undefined);
         var my = ++gen;                          // an answer still on the way is dropped
         fetch('/api/android/deactivate', { method: 'POST' }).catch(function () {}).then(function () {
             if (my === gen) connect();
         });
+    }
+    document.addEventListener('phonelink:changed', function () {
+        if (!androidActive || pairing || simPicked()) return;   // an emulator has no cable or Wi-Fi
+        again();
+    });
+    // The strip's Real device / Simulation flipped (sb_toggle.js): the same,
+    // also while the other one is still starting.
+    document.addEventListener('agentdevice:changed', function () {
+        if (androidActive) again();
     });
 
     window.androidSession = { activate: activate, deactivate: deactivate, settle: settle };

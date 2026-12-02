@@ -113,11 +113,14 @@
                     os: (agentMode === 'mobile' || agentMode === 'computer') ? agentSub : null,
                     // ⚡/✨ toggle state lives only in the .quality class (read live at send)
                     speed: (flipToggle && !flipToggle.classList.contains('quality')) ? 'fast' : 'quality',
-                    // The strip's picker (sb_toggle.js): AutoCua SB runs Computer use
-                    // on a desktop of its own; Full control on the user's screen. Sent in
-                    // every mode it shows in (not Coder), so the backend can refuse a
-                    // mode AutoCua SB does not cover yet.
-                    control: (agentMode !== 'coder' && window.agentControl) ? window.agentControl() : 'full'
+                    // The strip's picker (sb_toggle.js), each in the mode it shows in.
+                    // Computer use: AutoCua SB runs on a desktop of its own, Full
+                    // control on the user's screen.
+                    control: (agentMode === 'computer' && window.agentControl) ? window.agentControl() : 'full',
+                    // Browser: Headless runs Chrome with no window.
+                    headless: !!(agentMode === 'browser' && window.agentHeadless && window.agentHeadless()),
+                    // Mobile use: 'hardware' (the paired phone) or 'simulation'.
+                    device: (agentMode === 'mobile' && window.agentDevice) ? window.agentDevice() : 'hardware'
                 })
             })
             .then(response => response.json())
