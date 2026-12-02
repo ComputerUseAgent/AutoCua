@@ -353,11 +353,87 @@ const TOOLS_FOCUS_HOLDER = "(function () {" +
   "return t.toLowerCase() + (ty ? '[type=' + ty + ']' : role ? '[role=' + role + ']' : '');" +
   "})()";
 
+/// input/service.rs IN_FRAME, verbatim: the vault's test answers it when an iframe holds
+/// the focus, and its field test is asked again inside that frame (toolsInFrames).
+const TOOLS_IN_FRAME = "<frame>";
+
+/// How long the frames get to answer toolsFrameFocus: a frame that never runs a script
+/// (an ad slot's javascript:false src) holds the whole call, as it holds a scan's read.
+const TOOLS_FRAMES_MS = 2000;
+
+/// The vault's field test (vault/service.rs focus_check, below its site line), run in
+/// every frame of the tab at once, another site's frame included. Each frame answers where
+/// it sits (its index in its parent's frames at each level, "" for the page) and, when an
+/// iframe of its own has the focus, which of its frames that is.
+function toolsFrameFocus(password, inFrame) {
+  var path = [], w = window;
+  try {
+    while (w !== w.parent) {
+      var up = w.parent, i = 0;
+      while (i < up.frames.length && up.frames[i] !== w) i++;
+      path.unshift(i);
+      w = up;
+    }
+  } catch (e) {
+    return null;
+  }
+  var a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  var child = -1, answer;
+  if (!a) {
+    answer = "nothing";
+  } else {
+    var t = a.tagName, ty = (a.getAttribute("type") || "").toLowerCase();
+    var what = t.toLowerCase() + (ty ? "[type=" + ty + "]" : "");
+    if (t === "IFRAME" || t === "FRAME") {
+      answer = inFrame;
+      for (var j = 0; j < window.frames.length; j++) if (window.frames[j] === a.contentWindow) { child = j; break; }
+    } else if (password) {
+      answer = t === "INPUT" && a.type === "password" ? "" : what + ", and a saved password goes only into a password field";
+    } else if (t === "INPUT" && !/^(button|submit|reset|checkbox|radio|file|image|range|color|hidden)$/.test(ty)) {
+      answer = "";
+    } else if (t === "TEXTAREA" || a.isContentEditable === true) {
+      answer = "";
+    } else {
+      var role = a.getAttribute("role");
+      answer = what + (!ty && role ? "[role=" + role + "]" : "");
+    }
+  }
+  return { path: path.join("."), child: child, answer: answer };
+}
+
+/// input/service.rs in_frames(), the extension's way: the field test's answer inside the
+/// frame that holds the focus, followed down from the page frame by frame. Another site's
+/// frame runs in a process the tab's debugger session does not reach, so the test goes in
+/// as a script, the way a scan reads every frame (element.js). null when the frames could
+/// not be read, or the page's focus is no longer on a frame (the next look decides).
+async function toolsInFrames(tabId, password) {
+  if (typeof password !== "boolean") return null; // an older vault sent no field test
+  const ran = chrome.scripting.executeScript({
+    target: { tabId, allFrames: true }, injectImmediately: true, func: toolsFrameFocus, args: [password, TOOLS_IN_FRAME],
+  });
+  const results = await Promise.race([ran.catch(() => null), toolsSleep(TOOLS_FRAMES_MS).then(() => null)]);
+  if (!results) return null;
+  const at = new Map();
+  for (const r of results) if (r && r.result && typeof r.result.path === "string") at.set(r.result.path, r.result);
+  let here = at.get("");
+  if (!here || here.answer !== TOOLS_IN_FRAME) return null;
+  for (let hop = 0; hop < 4; hop++) {
+    if (here.child < 0) return null;
+    here = at.get(here.path === "" ? String(here.child) : `${here.path}.${here.child}`);
+    if (!here) return null;
+    if (here.answer !== TOOLS_IN_FRAME) return here.answer;
+  }
+  return null;
+}
+
 /// input/service.rs focus_elsewhere(): null when a field has focus (or the page could
 /// not say), else what has it, after waiting up to TOOLS_FOCUS_WAIT_MS for it to land.
 /// `check` is the vault's stricter test when it sends one (controller/vault), else ours;
-/// the vault's fails closed, so a page that could not say takes nothing from it.
-async function toolsFocusElsewhere(tabId, check) {
+/// the vault's fails closed, so a page that could not say takes nothing from it, and
+/// when it answers TOOLS_IN_FRAME the field test runs inside the frame (`password`: the
+/// vault's value is a password).
+async function toolsFocusElsewhere(tabId, check, password) {
   const deadline = performance.now() + TOOLS_FOCUS_WAIT_MS;
   for (;;) {
     let holder = null;
@@ -368,6 +444,14 @@ async function toolsFocusElsewhere(tabId, check) {
       holder = null;
     }
     if (holder === null && check) holder = "a page the vault could not check";
+    if (holder === TOOLS_IN_FRAME) {
+      try {
+        holder = await toolsInFrames(tabId, password);
+      } catch (e) {
+        holder = null;
+      }
+      if (holder === null) holder = "a page inside the page that the vault could not read";
+    }
     if (!holder) return null;
     if (performance.now() >= deadline) return holder;
     await toolsSleep(30);
@@ -386,11 +470,11 @@ async function toolsKey(tabId, key, vk, text) {
 /// input/service.rs type_into_rect(): focus the field with a click (twice for a box that
 /// only wakes up on the first), select all through Chrome's editing channel, replace the
 /// selection in one insertText (a Backspace when there is nothing to type), Enter when asked.
-async function toolsTypeInto(tabId, rect, text, enter, check) {
+async function toolsTypeInto(tabId, rect, text, enter, check, password) {
   await toolsPress(tabId, rect, 0, 1);
-  if ((await toolsFocusElsewhere(tabId, check)) !== null) {
+  if ((await toolsFocusElsewhere(tabId, check, password)) !== null) {
     await toolsPress(tabId, rect, 0, 1);
-    const what = await toolsFocusElsewhere(tabId, check);
+    const what = await toolsFocusElsewhere(tabId, check, password);
     if (what !== null) {
       throw new Error(`the field did not take focus, nothing typed: focus is on ${what}. ` +
         "Something may be covering it, or it is not a text field");
@@ -1790,11 +1874,12 @@ async function toolsHandle(msg, line) {
       return { typed: true };
     }
     case "vault_input": {
-      // controller/vault: input's typing with the vault's own focus test. A type of
-      // its own, so a Chrome still running an older copy of this file refuses it
-      // (unknown request) rather than type with the looser test.
+      // controller/vault: input's typing with the vault's own focus test, and
+      // `password` for the field test inside a frame. A type of its own, so a Chrome
+      // still running an older copy of this file refuses it (unknown request) rather
+      // than type with the looser test.
       const tab = await toolsTab(msg);
-      await toolsTypeInto(tab.id, toolsRect(msg), String(msg.text), false, String(msg.focus));
+      await toolsTypeInto(tab.id, toolsRect(msg), String(msg.text), false, String(msg.focus), msg.password);
       return { typed: true };
     }
     case "keyboard": {

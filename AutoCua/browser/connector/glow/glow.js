@@ -78,6 +78,7 @@
     }));
     return stop;
   }
+  var ARROW = 'M8 4 C5 2 3 3 3 7 L4 24 C4 28 7 28 9 25 L13 20 C14 19 15 18 17 18 L24 18 C28 18 29 15 25 13 Z';
   function cursorSvg() {
     var svg = svgEl('svg', { viewBox: '0 0 32 32' });
     var defs = svgEl('defs', {});
@@ -86,10 +87,25 @@
     grad.appendChild(gradientStop('0.5', '#8f7bc9', '#8f7bc9;#d6ccf5;#b6a3eb;#8f7bc9'));
     grad.appendChild(gradientStop('1', '#d6ccf5', '#d6ccf5;#b6a3eb;#8f7bc9;#d6ccf5'));
     defs.appendChild(grad);
+    // The tint's soft edge: a 3px blur (4.17 of the 32 units, which are 23px
+    // wide). Its region reaches well past the arrow, or the blur is cut square.
+    var soft = svgEl('filter', {
+      id: 'AutoCua-cursor-soft', filterUnits: 'userSpaceOnUse',
+      x: '-16', y: '-16', width: '64', height: '64'
+    });
+    soft.appendChild(svgEl('feGaussianBlur', { stdDeviation: '4.17' }));
+    defs.appendChild(soft);
     svg.appendChild(defs);
+    // A very light black tint behind the arrow and a little around it, so the
+    // pale outline stands out on any page: the arrow's whole shape, 3px bigger
+    // all round (the wide line), black at 10%. The shape and softness of the
+    // agent's mouse on the second screen (MOUSE_TINT in Mac_CUA.rs), half as dark.
     svg.appendChild(svgEl('path', {
-      d: 'M8 4 C5 2 3 3 3 7 L4 24 C4 28 7 28 9 25 L13 20 C14 19 15 18 17 18 L24 18 C28 18 29 15 25 13 Z',
-      fill: 'none', stroke: 'url(#AutoCua-lavender-flow)', 'stroke-width': '2.5',
+      d: ARROW, fill: '#000', stroke: '#000', 'stroke-width': '10.85',
+      'stroke-linejoin': 'round', opacity: '0.1', filter: 'url(#AutoCua-cursor-soft)'
+    }));
+    svg.appendChild(svgEl('path', {
+      d: ARROW, fill: 'none', stroke: 'url(#AutoCua-lavender-flow)', 'stroke-width': '2.5',
       'stroke-linejoin': 'round', 'stroke-linecap': 'round'
     }));
     return svg;
@@ -299,6 +315,10 @@
   // that stay put are a phrase, and a phrase is the smallest thing that
   // carries a thought.
   var WORDS_PER_LINE = 5;
+  // px: the widest a line may be. Words that would make it wider wait for the
+  // next line; one word wider than this alone is cut here, fading out under
+  // the window's soft edge.
+  var LINE_MAX = 200;
   var MS_PER_CHAR = 28;      // the sweep's pace, spaces included
   var LINE_HOLD_MS = 800;    // how long a finished line stays before it clears
   var CLEAR_MS = 200;        // the line fading out as the bubble closes
@@ -325,7 +345,20 @@
   // The window's width with the whole line in view. offsetWidth, not the
   // bounding box: the bubble pops in scaled, and the box would be too.
   function lineWidth() {
-    return bubbleWord.offsetWidth + EDGE;
+    return Math.min(bubbleWord.offsetWidth, LINE_MAX) + EDGE;
+  }
+
+  // The next line off the queue: up to WORDS_PER_LINE words, fewer when they
+  // would be wider than LINE_MAX. Tried on the bubble's own text, so the font
+  // is the real one; the text is hidden while this runs, so no try is seen.
+  function nextLine() {
+    var n = 1;
+    while (n < WORDS_PER_LINE && n < words.length) {
+      bubbleWord.textContent = words.slice(0, n + 1).join(' ');
+      if (bubbleWord.offsetWidth > LINE_MAX) break;
+      n++;
+    }
+    return words.splice(0, n).join(' ');
   }
 
   // The line shown in full at once (a new document carrying it over).
@@ -366,7 +399,7 @@
       wordTimer = setTimeout(sayNext, reduceMotion ? 0 : CLEAR_MS);
       return;
     }
-    line = words.splice(0, WORDS_PER_LINE).join(' ');
+    line = nextLine();
     bubbleWord.textContent = line;
     bubbleWord.style.setProperty('opacity', '1', 'important');
     bubble.classList.add('AutoCua-bubble-on');

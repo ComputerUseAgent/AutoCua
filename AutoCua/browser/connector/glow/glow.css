@@ -178,6 +178,9 @@
     display: block !important;
     width: 100% !important;
     height: 100% !important;
+    /* The dark tint behind the arrow (glow.js cursorSvg) reaches past the
+       arrow's own box. */
+    overflow: visible !important;
     /* Lifts the outline off whatever it is standing on. The stroke is a pale
        lavender and so are plenty of pages; without a shadow it vanishes into
        them exactly when it matters. */
@@ -250,30 +253,32 @@
 
 /* The lavender sweep runs across the letters themselves. Painted as a clipped
    gradient rather than a colour, which is why the text has to be transparent
-   and inline-block: a clip needs a box to clip to. The gradient is a fixed
-   240px tile, not a share of the text's width: sized by the width, the sweep
-   stretched and jumped every time the text grew. background-image, not the
-   `background` shorthand: the shorthand also sets background-position, and
-   as !important that beats the shimmer's keyframes (an animation never
-   overrides an !important rule), so the sweep stood still. */
+   and inline-block: a clip needs a box to clip to. One light band at a time,
+   as the app's .t-shimmer: it crosses the line, runs on past its end, and
+   only then does the next one start. The band is a share of the line's
+   width: the line is laid in whole (glow.js sayNext), so it does not grow
+   under the band. background-image, not the `background` shorthand: the
+   shorthand also sets background-position, and as !important that beats the
+   shimmer's keyframes (an animation never overrides an !important rule), so
+   the sweep stood still. */
 .AutoCua-bubble-word {
     display: inline-block !important;
     white-space: nowrap !important;
     vertical-align: top !important;
     background-color: transparent !important;
-    background-image: linear-gradient(90deg, #8c73cd 0%, #ebdfff 50%, #8c73cd 100%) !important;
-    background-size: 240px 100% !important;
-    background-repeat: repeat-x !important;
+    background-image: linear-gradient(90deg, #8c73cd 40%, #ebdfff 50%, #8c73cd 60%) !important;
+    background-size: 400% 100% !important;
+    background-repeat: no-repeat !important;
     color: transparent !important;
     -webkit-background-clip: text !important;
     background-clip: text !important;
     transition: opacity 180ms ease !important;
-    animation: AutoCua-shimmer 1.2s linear infinite !important;
+    animation: AutoCua-shimmer 2s linear infinite !important;
 }
 
 @keyframes AutoCua-shimmer {
-    from { background-position: 0 0; }
-    to { background-position: 240px 0; }
+    from { background-position: 100% 0; }
+    to { background-position: 0% 0; }
 }
 
 /* Someone who asked the OS for less motion gets the glow as steady light

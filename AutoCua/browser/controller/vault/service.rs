@@ -19,8 +19,9 @@
 //! - the site comes from the tab's live url, https only (http on localhost),
 //!   and the page is checked again right before the value goes out: the
 //!   vault's own click may have followed a link, or a redirect landed;
-//! - the field that takes focus must be in the page itself, never in a frame:
-//!   a frame on github.com can be another site's page;
+//! - a field inside a frame takes it too, whatever site the frame's page is
+//!   from (a sign-in box or a checkout form is often another site's page);
+//!   the field test below runs inside that frame;
 //! - a password goes only into a password field;
 //! - a page that cannot answer those checks gets nothing.
 
@@ -31,7 +32,7 @@ use serde_json::{json, Map, Value};
 
 use crate::browser::agent::main_driver::view::py_str_of;
 use crate::browser::connector::{truthy, ScannerInner};
-use crate::browser::controller::input::service::type_into_rect;
+use crate::browser::controller::input::service::{type_into_rect, IN_FRAME};
 use crate::browser::controller::service::{
     err, label_for, rect_for, reject_viewport, resolve_element_id, scan_op, with_cursor, ActErr, ActResult,
 };
@@ -147,22 +148,27 @@ pub fn block(py: Python<'_>, url: &str) -> String {
 /// The vault's focus test, in FOCUS_HOLDER's shape (input/service.rs): "" when
 /// the field that has focus may take the value, else what has it and why not.
 /// It runs as the value is about to go out, so it checks the page's own site
-/// too, by site_of's rule.
+/// too, by site_of's rule. When an iframe holds the focus it answers
+/// IN_FRAME, and the same test runs again inside that frame, where only the
+/// field is tested: the frame's page may be any site's (Apple's sign-in box
+/// on idmsa.apple.com, a payment form). tools.js toolsFrameFocus is the
+/// extension's copy of the field part.
 fn focus_check(site: &str, password: bool) -> String {
     let site = serde_json::to_string(site).unwrap_or_default();
+    let in_frame = serde_json::to_string(IN_FRAME).unwrap_or_default();
     format!(
         "(function () {{\
             var site = {site}, h = location.hostname.toLowerCase().replace(/\\.$/, '');\
             var local = h === 'localhost' || h === '127.0.0.1' || h === '[::1]';\
             var secure = location.protocol === 'https:' || (local && location.protocol === 'http:');\
-            if (!secure || !(h === site || h.endsWith('.' + site)))\
+            if (window === window.top && (!secure || !(h === site || h.endsWith('.' + site))))\
                 return 'a page on ' + (h || location.protocol) + ', and the vault types only on ' + site;\
             var a = document.activeElement;\
             while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;\
             if (!a) return 'nothing';\
             var t = a.tagName, ty = (a.getAttribute('type') || '').toLowerCase();\
             var what = t.toLowerCase() + (ty ? '[type=' + ty + ']' : '');\
-            if (t === 'IFRAME' || t === 'FRAME') return what + ', a page inside the page that can be another site, and the vault never types there';\
+            if (t === 'IFRAME' || t === 'FRAME') return {in_frame};\
             if ({password}) return t === 'INPUT' && a.type === 'password' ? '' : what + ', and a saved password goes only into a password field';\
             if (t === 'INPUT' && !/^(button|submit|reset|checkbox|radio|file|image|range|color|hidden)$/.test(ty)) return '';\
             if (t === 'TEXTAREA' || a.isContentEditable === true) return '';\
@@ -232,13 +238,16 @@ pub fn fill(
     };
     let rect = rect_for(elements, idx)?;
     remember(&secret);
-    let check = focus_check(&site, name.to_ascii_lowercase().contains("password"));
+    let password = name.to_ascii_lowercase().contains("password");
+    let check = focus_check(&site, password);
     with_cursor(py, scanner, &rect, move |s| {
         if s.bridged() {
             // Extension mode: input's typing (tools.js), with this focus test
-            // in place of its own.
+            // in place of its own. `password` is for the field test inside a
+            // frame, which the extension runs from its own copy.
             return s
-                .bridge_call(json!({"type": "vault_input", "rect": rect, "text": secret, "focus": check}))
+                .bridge_call(json!({"type": "vault_input", "rect": rect, "text": secret, "focus": check,
+                                    "password": password}))
                 .map(|_| ());
         }
         s.with_tab(|cdp, sess| type_into_rect(cdp, sess, &rect, &secret, false, &check))

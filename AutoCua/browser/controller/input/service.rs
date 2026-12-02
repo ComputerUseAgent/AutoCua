@@ -46,15 +46,87 @@ const FOCUS_HOLDER: &str = "(function () {\
     return t.toLowerCase() + (ty ? '[type=' + ty + ']' : role ? '[role=' + role + ']' : '');\
 })()";
 
+/// What a focus test answers when an iframe holds the focus and the test
+/// wants the field inside it checked: `in_frames` then asks the same test
+/// inside that frame. Only the vault's test answers this (FOCUS_HOLDER takes
+/// an iframe as a field).
+pub(crate) const IN_FRAME: &str = "<frame>";
+
+/// What has focus, read through shadow roots, as an object: the iframe a
+/// test answered IN_FRAME for.
+const FOCUSED: &str = "(function () {\
+    var a = document.activeElement;\
+    while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;\
+    return a;\
+})()";
+
+/// `check`'s answer inside the frame that holds the focus, followed from
+/// frame to frame (a frame in a frame). Each frame is read in an isolated
+/// world, so the page's own scripts never see the test. A frame from another
+/// site runs in a process of its own: it is reached through a session of its
+/// own, let go again before this returns. None when a frame cannot be read.
+fn in_frames(cdp: &mut Cdp, sess: &str, check: &str) -> Option<String> {
+    let mut own = Vec::new();
+    let answer = walk_frames(cdp, sess, check, &mut own);
+    for s in own {
+        let _ = cdp.rpc("Target.detachFromTarget", json!({"sessionId": s}), None, 5.0);
+    }
+    answer
+}
+
+/// in_frames' walk. `own` collects the sessions it opened.
+fn walk_frames(cdp: &mut Cdp, sess: &str, check: &str, own: &mut Vec<String>) -> Option<String> {
+    let mut at = sess.to_string(); // the session the document being read is in
+    let mut world: Option<i64> = None; // None: the top page's own world
+    for _ in 0..4 {
+        let mut p = json!({"expression": FOCUSED, "returnByValue": false});
+        if let Some(id) = world {
+            p["contextId"] = json!(id);
+        }
+        let held = cdp.rpc("Runtime.evaluate", p, Some(&at), 5.0).ok()?;
+        let object = held.get("result")?.get("objectId")?.as_str()?.to_string();
+        let node = cdp.rpc("DOM.describeNode", json!({"objectId": object}), Some(&at), 5.0);
+        let _ = cdp.rpc("Runtime.releaseObject", json!({"objectId": object}), Some(&at), 5.0);
+        let frame = node.ok()?.get("node")?.get("frameId")?.as_str()?.to_string();
+        let world_in = json!({"frameId": frame, "worldName": "AutoCua-vault"});
+        let made = match cdp.rpc("Page.createIsolatedWorld", world_in.clone(), Some(&at), 5.0) {
+            Ok(made) => made,
+            Err(_) => {
+                // Not in this process: another site's frame, whose target id is its frame id.
+                let attached = cdp
+                    .rpc("Target.attachToTarget", json!({"targetId": frame, "flatten": true}), None, 5.0)
+                    .ok()?;
+                at = attached.get("sessionId")?.as_str()?.to_string();
+                own.push(at.clone());
+                cdp.rpc("Page.createIsolatedWorld", world_in, Some(&at), 5.0).ok()?
+            }
+        };
+        let id = made.get("executionContextId")?.as_i64()?;
+        let answer = cdp
+            .rpc("Runtime.evaluate", json!({"expression": check, "returnByValue": true, "contextId": id}), Some(&at), 5.0)
+            .ok()?
+            .get("result")?
+            .get("value")?
+            .as_str()?
+            .to_string();
+        if answer != IN_FRAME {
+            return Some(answer);
+        }
+        world = Some(id);
+    }
+    None
+}
+
 /// Wait up to FOCUS_WAIT_MS for a field to have focus. None when one has
 /// it, or when the page could not say (no script context: the typing goes
 /// ahead as it always did); Some(what) names what has it instead. `check`
 /// is the FOCUS_HOLDER-style expression that decides; the vault's own one
-/// fails closed, so a page that could not say takes nothing from it.
+/// fails closed, so a page that could not say takes nothing from it, and
+/// when it answers IN_FRAME it decides again inside the frame.
 fn focus_elsewhere(cdp: &mut Cdp, sess: &str, check: &str) -> Option<String> {
     let deadline = Instant::now() + Duration::from_millis(FOCUS_WAIT_MS);
     loop {
-        let holder = cdp
+        let mut holder = cdp
             .rpc(
                 "Runtime.evaluate",
                 json!({"expression": check, "returnByValue": true}),
@@ -64,6 +136,11 @@ fn focus_elsewhere(cdp: &mut Cdp, sess: &str, check: &str) -> Option<String> {
             .ok()
             .and_then(|r| r.get("result")?.get("value")?.as_str().map(str::to_string))
             .or_else(|| (check != FOCUS_HOLDER).then(|| "a page the vault could not check".to_string()));
+        if holder.as_deref() == Some(IN_FRAME) {
+            holder = Some(in_frames(cdp, sess, check).unwrap_or_else(|| {
+                "a page inside the page that the vault could not read".to_string()
+            }));
+        }
         match holder {
             Some(what) if !what.is_empty() => {
                 if Instant::now() >= deadline {
