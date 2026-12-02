@@ -2092,8 +2092,8 @@ const MOUSE_COLOURS: [[f64; 3]; 3] = [[182.0, 163.0, 235.0], [143.0, 123.0, 201.
 /// deviation, and Core Graphics takes about twice that as its blur.
 const MOUSE_SHADOW: (f64, f64, f64, f64) = (1.0, 3.0, 8.0, 0.25);
 /// A dark tint behind the arrow and a little around it, so that its pale
-/// outline stands out on a light page too. The browser's cursor has the
-/// same one (glow.js `cursorSvg`). It is the arrow's whole shape in black, at this
+/// outline stands out on a light page too. The browser's cursor has one of
+/// the same shape, half as dark (glow.js `cursorSvg`). It is the arrow's whole shape in black, at this
 /// share of full black, made this many points bigger all around, its edge
 /// then made soft over this many points (a standard deviation).
 const MOUSE_TINT: (f64, f64, f64) = (0.2, 3.0, 3.0);

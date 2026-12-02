@@ -96,13 +96,13 @@
     soft.appendChild(svgEl('feGaussianBlur', { stdDeviation: '4.17' }));
     defs.appendChild(soft);
     svg.appendChild(defs);
-    // A soft black tint behind the arrow and a little around it, so the pale
-    // outline stands out on any page: the arrow's whole shape, 3px bigger all
-    // round (the wide line), black at 20%. The same tint as the agent's mouse
-    // on the second screen (MOUSE_TINT in Mac_CUA.rs).
+    // A very light black tint behind the arrow and a little around it, so the
+    // pale outline stands out on any page: the arrow's whole shape, 3px bigger
+    // all round (the wide line), black at 10%. The shape and softness of the
+    // agent's mouse on the second screen (MOUSE_TINT in Mac_CUA.rs), half as dark.
     svg.appendChild(svgEl('path', {
       d: ARROW, fill: '#000', stroke: '#000', 'stroke-width': '10.85',
-      'stroke-linejoin': 'round', opacity: '0.2', filter: 'url(#AutoCua-cursor-soft)'
+      'stroke-linejoin': 'round', opacity: '0.1', filter: 'url(#AutoCua-cursor-soft)'
     }));
     svg.appendChild(svgEl('path', {
       d: ARROW, fill: 'none', stroke: 'url(#AutoCua-lavender-flow)', 'stroke-width': '2.5',
