@@ -747,7 +747,9 @@ body.left-bar-animating .chat-container-wrapper {
 /* The picker's rows: the mode picker's own trigger (.agent-btn, agent_mode.css)
    with the side's mark and name in its colour. Closed, the row that is not on
    has no height, so the strip is one row. Which two rows the strip has:
-   data-group (Coder's Auto / Manual, or AutoCua SB / Full control). */
+   data-group (Full control / AutoCua SB in Computer use, Headful / Headless
+   in Browser, Real device / Simulation in Mobile use, Auto / Manual in
+   Coder). */
 .sb-options {
     display: flex;
     flex-direction: column;
@@ -779,6 +781,8 @@ body.left-bar-animating .chat-container-wrapper {
                 opacity 0.2s ease, background-color 0.2s ease;
 }
 .agent-response-strip[data-group="control"] .sb-option[data-group="control"],
+.agent-response-strip[data-group="browser"] .sb-option[data-group="browser"],
+.agent-response-strip[data-group="phone"] .sb-option[data-group="phone"],
 .agent-response-strip[data-group="input"] .sb-option[data-group="input"] { display: flex; }
 .agent-response-strip:not(.open) .sb-option:not(.selected) {
     height: 0;
@@ -803,6 +807,15 @@ body.left-bar-animating .chat-container-wrapper {
 .sb-option[data-value="auto"] .sb-auto-face { fill: #ede9fe; }
 .sb-option[data-value="manual"] { color: #2563eb; }
 .sb-option[data-value="manual"] .sb-keys-body { fill: #dbeafe; }
+/* The real thing in Full control's orange, the stand-in in AutoCua SB's teal. */
+.sb-option[data-value="headful"],
+.sb-option[data-value="hardware"] { color: #ea580c; }
+.sb-option[data-value="headful"] .sb-win-body,
+.sb-option[data-value="hardware"] .sb-phone-body { fill: #ffedd5; }
+.sb-option[data-value="headless"],
+.sb-option[data-value="simulation"] { color: #0d9488; }
+.sb-option[data-value="headless"] .sb-win-ghost,
+.sb-option[data-value="simulation"] .sb-phone-ghost { fill: #ccfbf1; }
 
 /* At a row's right, in one place: the pickers' caret while the strip is
    closed; it turns over and goes as the strip comes up, and the tick springs

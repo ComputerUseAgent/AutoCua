@@ -1606,11 +1606,22 @@ def api_ios_paired_remove():
 
 @app.route('/api/ios/activate', methods=['POST'])
 def api_ios_activate():
-    """Apple logo ON: fresh WDA session on the paired device (no reinstall)."""
+    """Apple logo ON: fresh WDA session on the paired device (no reinstall).
+    With {"sim": true} (the strip's Simulation): the iOS Simulator instead."""
     from flask import request
     try:
         data = request.get_json(silent=True) or {}
         from AutoCua.ios_connector.session import wda_session
+        if data.get("sim"):
+            # One simulator, the same one every time: sim_session is one per
+            # app, and a live one answers 'connected' at once. The paired
+            # iPhone's session goes first: both serve WDA on the same port.
+            if not IS_MAC:
+                return jsonify({"ok": False, "state": "error", "error": "The iOS Simulator needs a Mac"})
+            from AutoCua.ios_connector.sim_session import sim_session
+            wda_session.deactivate()
+            return jsonify(sim_session.activate())
+        _stop_simulator()   # Real device: a simulator from Simulation goes first
         # The chat box's Wireless / Wired toggle: Wi-Fi through Xcode, or the cable
         link = data.get("link")
         return jsonify(wda_session.activate(data.get("udid"), link=link if link in ("wireless", "wired") else None))
@@ -1624,6 +1635,12 @@ def api_ios_session_status():
     """Session state — 'connected' means WDA really answers on port 8100."""
     try:
         from AutoCua.ios_connector.session import wda_session
+        if IS_MAC:
+            # Simulation's simulator while one is up ('disconnected' when none is)
+            from AutoCua.ios_connector.sim_session import sim_session
+            sim = sim_session.status()
+            if sim.get("state") != "disconnected":
+                return jsonify(sim)
         return jsonify(wda_session.status())
     except Exception:
         debug_exception("api_ios_session_status")
@@ -1632,9 +1649,10 @@ def api_ios_session_status():
 
 @app.route('/api/ios/deactivate', methods=['POST'])
 def api_ios_deactivate():
-    """Apple logo OFF: stop the session."""
+    """Apple logo OFF: stop the session, the phone's or the simulator's."""
     try:
         from AutoCua.ios_connector.session import wda_session
+        _stop_simulator()
         return jsonify(wda_session.deactivate())
     except Exception:
         debug_exception("api_ios_deactivate")
@@ -1736,11 +1754,16 @@ def api_android_paired_remove():
 @app.route('/api/android/activate', methods=['POST'])
 def api_android_activate():
     """Android pick ON: the helper on the newest connected phone, the way the
-    chat box's Wireless / Wired toggle says ({"link": "wireless" | "wired"})."""
+    chat box's Wireless / Wired toggle says ({"link": "wireless" | "wired"}).
+    With {"sim": true} (the strip's Simulation): on the one emulator instead."""
     from flask import request
     try:
         from AutoCua.android_connector.session import android_session
-        link = (request.get_json(silent=True) or {}).get("link")
+        data = request.get_json(silent=True) or {}
+        if data.get("sim"):
+            return jsonify(_start_emulator())
+        _stop_emulator()    # Real device: an emulator from Simulation goes first
+        link = data.get("link")
         return jsonify(android_session.confirm(keep=True, link=link if link in ("wireless", "wired") else None))
     except Exception:
         debug_exception("api_android_activate")
@@ -2375,11 +2398,14 @@ def _start_agent_run(data, via=None, hooks=None):
         if sb_run and not (IS_WINDOWS or IS_MAC):
             return jsonify({'error': 'AutoCua SB runs on Windows and macOS only for now. '
                                      'Pick Full control to run on this computer.'}), 400
-        # The strip shows the picker in Browser too, and the browser agent's
-        # window would take the user's screen: refused the same way.
-        if sb_asked and agent_mode == 'browser':
-            return jsonify({'error': 'AutoCua SB works with Computer use only for now. '
-                                     'Pick Full control to run Browser.'}), 400
+        # The strip's picker in Browser: Headless runs Chrome with no window;
+        # Headful, the default, in a window as always. Every headless run
+        # takes the one headless Chrome on port 9222 (launch_chrome_impl
+        # attaches to a Chrome already there), so there is never a second.
+        # In Mobile use, Real device / Simulation needs nothing here: the pick
+        # itself connected the phone or started the one simulator or emulator
+        # (/api/ios/activate, /api/android/activate), and the run takes that.
+        headless = agent_mode == 'browser' and bool(data.get('headless'))
         run_pkg = ('ios' if (agent_mode == 'mobile' and device_os == 'ios')
                    else 'android' if (agent_mode == 'mobile' and device_os == 'android')
                    else 'browser' if agent_mode == 'browser'
@@ -2632,6 +2658,8 @@ def _start_agent_run(data, via=None, hooks=None):
                     prior_history=prior_history,   # None for a fresh chat
                     speed=speed,                   # ⚡ fast / ✨ quality (all platforms)
                     **daisy,
+                    # Browser only: the strip's Headless (Chrome with no window).
+                    **({"headless": True} if headless else {}),
                 )
                 # The page shows the phone in the iOS agent's box: no phone window
                 if run_pkg == 'mac':
@@ -2640,7 +2668,8 @@ def _start_agent_run(data, via=None, hooks=None):
                 # Browser: Chrome came up maximised during the construction
                 # above and took the screen with it. Hand the front back to the
                 # app — see raise_app_window for why that is safe here.
-                if run_pkg == 'browser':
+                # A headless Chrome has no window to take it.
+                if run_pkg == 'browser' and not headless:
                     raise_app_window()
 
                 monitor_thread = threading.Thread(target=monitor_milestones)
@@ -3830,6 +3859,7 @@ def _release_iphone():
         wda_session.deactivate()
     except Exception:
         debug_exception("release iphone")
+    _stop_simulator()
 
 
 def _release_android():
@@ -3839,6 +3869,65 @@ def _release_android():
         android_session.deactivate()
     except Exception:
         debug_exception("release android")
+    _stop_emulator()
+
+
+def _stop_simulator():
+    """Shut down the iOS Simulator that Simulation started, if one runs."""
+    if not IS_MAC:
+        return
+    try:
+        from AutoCua.ios_connector.sim_session import sim_session
+        sim_session.deactivate()
+    except Exception:
+        debug_exception("stop simulator")
+
+
+# Simulation on Android: ONE emulator, booted at the first pick and kept for
+# the runs after it, until Android is left, New chat or the app closes.
+_emulator = {"session": None}
+_emulator_lock = threading.Lock()
+
+
+def _start_emulator():
+    """The emulator up (booted now, or the one already running) and the phone
+    helper on it, as /api/android/activate answers for a phone."""
+    from AutoCua.android_connector.session import SERIAL_ENV, android_session
+    with _emulator_lock:
+        emu = _emulator["session"]
+        if emu is None or emu.proc is None or emu.proc.poll() is not None:
+            android_session.deactivate()   # a real phone's helper goes first
+            from AutoCua.android_connector.emulator import EmulatorSession
+            emu = EmulatorSession()
+            res = emu.activate()
+            if not res.get("ok"):
+                return {"ok": False, "state": "error", "error": res.get("error") or "the emulator did not start"}
+            _emulator["session"] = emu
+        if android_session.serial not in (None, emu.serial):
+            android_session.deactivate()   # still on a real phone
+        # The screen reader starts the helper again mid-run on this serial,
+        # so a phone plugged in too is never taken; no Wi-Fi for an emulator.
+        os.environ[SERIAL_ENV] = emu.serial
+        android_session.link = None
+        return android_session.activate(emu.serial)
+
+
+def _stop_emulator():
+    """Stop Simulation's emulator, if one runs, and unpin its serial."""
+    from AutoCua.android_connector.session import SERIAL_ENV
+    with _emulator_lock:
+        emu, _emulator["session"] = _emulator["session"], None
+    if emu is None:
+        return
+    if os.environ.get(SERIAL_ENV) == emu.serial:
+        os.environ.pop(SERIAL_ENV, None)
+    try:
+        from AutoCua.android_connector.session import android_session
+        if android_session.serial == emu.serial:
+            android_session.deactivate()   # its helper goes with it
+        emu.deactivate()
+    except Exception:
+        debug_exception("stop emulator")
 
 
 @app.route('/api/open-github', methods=['POST'])

@@ -10,18 +10,24 @@
 //   - Coder: Auto / Manual, who types in the terminal. agent_mode.js keeps
 //     that and is its one writer: a pick asks it ('shellinput:set'), and the
 //     picker shows what the composer's data-shell-input says.
-//   - the other modes: AutoCua SB / Full control, where the agent works.
+//   - Computer use: AutoCua SB / Full control, where the agent works.
 //     AutoCua SB is the sandbox, a desktop of its own, so your mouse,
 //     keyboard and screen stay yours. Full control, the default, is your own
-//     screen, as it always was. UI only for now: nothing reads it yet. It is
-//     kept here; window.agentControl() gives it ('sandbox' or 'full'), and a
-//     change fires 'agentcontrol:changed', for the parts that will.
+//     screen, as it always was. It is kept here; window.agentControl() gives
+//     it ('sandbox' or 'full'), and a change fires 'agentcontrol:changed'.
+//   - Browser: Headful (the default, Chrome in a window) / Headless (Chrome
+//     with no window). window.agentHeadless() gives true for Headless.
+//   - Mobile use: Real device (the default, the paired phone) / Simulation
+//     (one iOS Simulator or Android emulator). window.agentDevice() gives
+//     'hardware' or 'simulation', and a change fires 'agentdevice:changed'.
 (function () {
     'use strict';
 
-    var control = 'full';
+    var control = 'full', browser = 'headful', phone = 'hardware';
 
     window.agentControl = function () { return control; };
+    window.agentHeadless = function () { return browser === 'headless'; };
+    window.agentDevice = function () { return phone; };
 
     function strip() { return document.getElementById('agentResponseStrip'); }
     function composer() { return document.querySelector('.input-area-wrapper'); }
@@ -29,9 +35,15 @@
     // The pair the strip shows now, and the side that is on in a pair.
     function group() {
         var box = composer();
-        return box && box.dataset.agentMode === 'coder' ? 'input' : 'control';
+        var mode = box && box.dataset.agentMode;
+        return mode === 'coder' ? 'input'
+            : mode === 'browser' ? 'browser'
+            : mode === 'mobile' ? 'phone'
+            : 'control';
     }
     function side(pair) {
+        if (pair === 'browser') return browser;
+        if (pair === 'phone') return phone;
         if (pair !== 'input') return control;
         var box = composer();
         return box && box.dataset.shellInput === 'manual' ? 'manual' : 'auto';
@@ -75,6 +87,14 @@
             // answers the event).
             if (side('input') === 'auto') { if (box && !box.disabled) box.focus(); }
             else document.dispatchEvent(new CustomEvent('shellinput:changed', { detail: { mode: 'manual' } }));
+        } else if (row.dataset.group === 'browser') {
+            browser = row.dataset.value;
+        } else if (row.dataset.group === 'phone') {
+            if (row.dataset.value !== phone) {
+                phone = row.dataset.value;
+                // the iOS / Android pick connects again, the new way (ios_session.js, android_session.js)
+                document.dispatchEvent(new CustomEvent('agentdevice:changed', { detail: { device: phone } }));
+            }
         } else if (row.dataset.value !== control) {
             control = row.dataset.value;
             document.dispatchEvent(new CustomEvent('agentcontrol:changed', { detail: { control: control } }));

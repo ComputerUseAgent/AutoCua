@@ -40,6 +40,33 @@ const SB_MANUAL = (
         <path d="M8 12h.01" /><path d="M12 12h.01" /><path d="M16 12h.01" /><path d="M7 16h10" />
     </svg>
 );
+// Browser's Headful / Headless: a browser window, and the same window dashed
+// (no window on screen). Mobile use's Real device / Simulation: a phone, and
+// the same phone dashed.
+const SB_WINDOW = (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect className="sb-win-body" x="3" y="4" width="18" height="16" rx="2" />
+        <path d="M3 9h18" /><path d="M6.5 6.5h.01" /><path d="M9.5 6.5h.01" />
+    </svg>
+);
+const SB_NO_WINDOW = (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect className="sb-win-ghost" x="3" y="4" width="18" height="16" rx="2" strokeDasharray="3 3" />
+        <path d="M3 9h18" strokeDasharray="3 3" />
+    </svg>
+);
+const SB_PHONE = (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect className="sb-phone-body" x="6" y="2" width="12" height="20" rx="2.5" />
+        <path d="M11 18h2" />
+    </svg>
+);
+const SB_SIM_PHONE = (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect className="sb-phone-ghost" x="6" y="2" width="12" height="20" rx="2.5" strokeDasharray="3 3" />
+        <path d="M11 18h2" />
+    </svg>
+);
 // At a row's right, in one place: the pickers' caret while the strip is
 // closed, the tick on the side that is on while it is open.
 const SB_MARK = (
@@ -79,14 +106,19 @@ export function ChatInput() {
                 with the caret of the model and mode pickers. A click turns the caret
                 over and the whole strip comes up a little: the other row stands with
                 it, one under the other, the tick on the one that is on. Picking one
-                brings the strip back down (sb_toggle.js). Which two rows: Coder's
-                Auto / Manual in Coder, AutoCua SB / Full control in the other modes
-                (data-group, set by sb_toggle.js). */}
+                brings the strip back down (sb_toggle.js). Which two rows, by the mode
+                (data-group, set by sb_toggle.js): Full control / AutoCua SB in
+                Computer use, Headful / Headless in Browser, Real device / Simulation
+                in Mobile use, Auto / Manual in Coder. */}
             <div className="agent-response-strip" id="agentResponseStrip" data-group="control" data-control="full">
                 <div className="sb-row">
                     <div className="sb-options" id="sbPick" role="menu">
                         <button className="sb-option selected" data-group="control" data-value="full" role="menuitemradio" aria-checked="true" type="button">{SB_PC}<span>Full control</span>{SB_MARK}</button>
                         <button className="sb-option" data-group="control" data-value="sandbox" role="menuitemradio" aria-checked="false" type="button">{SB_BOX}<span>AutoCua SB</span>{SB_MARK}</button>
+                        <button className="sb-option selected" data-group="browser" data-value="headful" role="menuitemradio" aria-checked="true" type="button">{SB_WINDOW}<span>Headful</span>{SB_MARK}</button>
+                        <button className="sb-option" data-group="browser" data-value="headless" role="menuitemradio" aria-checked="false" type="button">{SB_NO_WINDOW}<span>Headless</span>{SB_MARK}</button>
+                        <button className="sb-option selected" data-group="phone" data-value="hardware" role="menuitemradio" aria-checked="true" type="button">{SB_PHONE}<span>Real device</span>{SB_MARK}</button>
+                        <button className="sb-option" data-group="phone" data-value="simulation" role="menuitemradio" aria-checked="false" type="button">{SB_SIM_PHONE}<span>Simulation</span>{SB_MARK}</button>
                         <button className="sb-option selected" data-group="input" data-value="auto" role="menuitemradio" aria-checked="true" type="button">{SB_AUTO}<span>Auto</span>{SB_MARK}</button>
                         <button className="sb-option" data-group="input" data-value="manual" role="menuitemradio" aria-checked="false" type="button">{SB_MANUAL}<span>Manual</span>{SB_MARK}</button>
                     </div>

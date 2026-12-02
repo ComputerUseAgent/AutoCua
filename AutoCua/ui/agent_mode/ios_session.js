@@ -92,6 +92,9 @@
     // free or relabel the chat box for a pick that is over.
     var gen = 0;
 
+    // The strip's Mobile use pick (chat_input/sb_toggle.js): Real device or Simulation.
+    function simPicked() { return !!(window.agentDevice && window.agentDevice() === 'simulation'); }
+
     function activate(cb) {
         cb = cb || {};
         stopPoll();
@@ -104,12 +107,15 @@
         }
         // Wireless or Wired: the chat box's toggle (chat_input/link_toggle.js).
         // Over Wi-Fi Xcode builds and starts WebDriverAgent, so it gets longer.
+        // Simulation (the strip's pick): the iOS Simulator, whose first start
+        // builds WebDriverAgent for it, which takes minutes.
         var link = window.phoneLink ? window.phoneLink() : 'wired';
-        var wait = link === 'wireless' ? 180 : 90;
+        var sim = simPicked();
+        var wait = sim ? 600 : link === 'wireless' ? 180 : 90;
         fetch('/api/ios/activate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ link: link })   // backend picks the newest paired device it reaches
+            body: JSON.stringify({ link: link, sim: sim })   // backend picks the newest paired device it reaches
         }).then(function (r) { return r.json(); }).then(function (d) {
             // iOS left meanwhile: a session that came up anyway goes again,
             // unless Computer use → Daisy chain uses the iPhone now (daisy_session.js)
@@ -290,8 +296,9 @@
 
     // Connect the picked iPhone: the pairing look, then activate().
     function connect() {
+        var sim = simPicked();
         pairState('pairing');
-        startPairingAnim();
+        startPairingAnim(sim ? 'Starting simulator' : undefined);
         activate({
             onRepair: function () {
                 // free Apple ID signing lasts 7 days; say why this takes a minute
@@ -301,7 +308,7 @@
                 pairing = false;
                 pairState('');
                 // graceful: the current breath completes, THEN the glow settles
-                endPairingAnim('Device connected', 2200, true);
+                endPairingAnim(sim ? 'Simulator ready' : 'Device connected', 2200, true);
             },
             onFail: function (why, code) {
                 pairing = false;
@@ -344,18 +351,26 @@
     // picked iPhone connects again, the new way, also after one that did not
     // pair. Its session is stopped first and the new one asked for only then,
     // so the two never cross on the backend (android_session.js does the same).
-    document.addEventListener('phonelink:changed', function () {
-        if (!iosActive || pairing) return;
+    function again() {
         pairing = true;
         failed = false;
         stopPoll();
         stopRepair();
         var my = ++gen;                          // an answer still on the way is dropped
         pairState('pairing');
-        startPairingAnim();
+        startPairingAnim(simPicked() ? 'Starting simulator' : undefined);
         fetch('/api/ios/deactivate', { method: 'POST' }).catch(function () {}).then(function () {
             if (my === gen && iosActive) connect();
         });
+    }
+    document.addEventListener('phonelink:changed', function () {
+        if (!iosActive || pairing || simPicked()) return;   // a simulator has no cable or Wi-Fi
+        again();
+    });
+    // The strip's Real device / Simulation flipped (sb_toggle.js): the same,
+    // also while the other one is still starting (its start is called off).
+    document.addEventListener('agentdevice:changed', function () {
+        if (iosActive) again();
     });
 
     // New chat and a reopened chat set the picker SILENTLY (chat.js): off
