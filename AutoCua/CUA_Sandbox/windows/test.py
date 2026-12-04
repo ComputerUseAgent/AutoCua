@@ -320,7 +320,8 @@ def once(service, calls, shot, scan, wait):
             sandbox.shot().save(path)
             print(f"picture of the second desktop: {path}")
         if scan:
-            scanner = service.SandboxScanner()
+            from AutoCua.windows.tree.element import SandboxScanner   # the agent's own scanner of the second desktop
+            scanner = SandboxScanner()
             scanner.scan_elements()
             tree, picture, _ = scanner.get_scan_data()
             path = debug_file(scan)

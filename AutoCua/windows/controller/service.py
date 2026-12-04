@@ -1284,6 +1284,18 @@ class ControllerService:
                 "message": str(e)
             }
 
+    # ---- AutoCua SB (a sandbox run): the tools' orders to the second desktop.
+    # The sandbox itself (CUA_Sandbox/windows/service.py) only carries an order to its thread.
+    # What typed text does there is the tools' own code, in tool/sandbox_tools.rs, which is
+    # built into the app's Rust module with the sandbox (Win_CUA.rs takes it in).
+
+    def _sandbox_type(self, text):
+        """AutoCua SB: type a text into the app in front on the second desktop,
+        where its cursor is. It goes as messages to that app: the user's
+        keyboard is not used. A line end is the Enter key, a tab the Tab key."""
+        from ...CUA_Sandbox.windows.service import sandbox
+        return sandbox().ask("type " + str(text).encode("utf-8").hex())
+
     def typewrite(self, text):
         """
         Type text directly into currently focused location (no element targeting).
@@ -1302,7 +1314,7 @@ class ControllerService:
             # there reads each character before the next goes, so a long text
             # takes the time the app needs: it goes in pieces, and Stop is
             # looked at between them (the loop below looks at every character).
-            from ...CUA_Sandbox.windows.service import sandbox, SandboxError
+            from ...CUA_Sandbox.windows.service import SandboxError
             if not text:
                 return {"status": "error", "action": "typewrite", "message": "typewrite needs the text to type"}
             typed = str(text).replace("\r\n", "\n")
@@ -1310,7 +1322,7 @@ class ControllerService:
                 if self.stop_event and self.stop_event.is_set():
                     return {"status": "stopped", "action": "typewrite", "message": "Stopped by user"}
                 try:
-                    sandbox().typewrite(typed[start:start + 200])
+                    self._sandbox_type(typed[start:start + 200])
                 except SandboxError as e:
                     before = f" ({start} characters of the text were typed before that)" if start else ""
                     return {"status": "error", "action": "typewrite", "text": text, "message": f"{e}{before}"}

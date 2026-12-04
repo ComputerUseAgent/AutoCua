@@ -24,6 +24,7 @@ from PIL import Image, ImageGrab, ImageDraw, ImageFont
 import numpy as np
 import os
 import io
+import json
 import base64
 import threading
 from collections import namedtuple
@@ -3679,8 +3680,8 @@ class UIElementScanner:
     
     def _grab_screen(self):
         """The picture the scan's boxes are drawn on: the whole primary
-        screen. AutoCua SB's scanner (CUA_Sandbox/windows/service.py) gives
-        the second desktop's instead."""
+        screen. AutoCua SB's scanner (SandboxScanner, at the end of this
+        file) gives the second desktop's instead."""
         return ImageGrab.grab()
 
     def _get_tree_text_recursive(self, tree_list, depth):
@@ -3735,6 +3736,88 @@ class UIElementScanner:
                 result += self._get_tree_text_recursive(item["children"], depth + 1)
         
         return result
+
+
+# ---------------------------------------------------------------- AutoCua SB (a sandbox run)
+
+# Explorer's own windows on the second desktop: not the app the agent works in.
+_SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
+
+
+def _app_window(window):
+    """An app's own window in the second desktop's scan, as Win_CUA.rs's is_app_window counts them."""
+    left, top, right, bottom = window["box"]
+    return bool(window["title"].strip() and right - left >= 100 and bottom - top >= 100
+                and window["class"] not in _SHELL_CLASSES)
+
+
+class SandboxScanner(UIElementScanner):
+    """The agent loop's scanner in an AutoCua SB run: what can be clicked or
+    typed in on the second desktop, and its picture, in the same form the
+    Windows scan above gives for your screen. The tree text, the numbered
+    boxes, the JPEG for the model and the preview for the app's screen box
+    all come from get_scan_data there, unchanged.
+
+    The elements are those the "scan" order of the controller's tools finds
+    (windows/controller/tool/sandbox_tools.rs): nothing of your own desktop is
+    asked. An element holds no `element`: a tool acts on it by its place."""
+
+    def __init__(self, config=None, frontend_callback=None):
+        super().__init__(config or ELEMENT_CONFIG, frontend_callback=frontend_callback)
+        from ...CUA_Sandbox.windows.service import sandbox   # only an AutoCua SB run makes the second desktop
+        self.sandbox = sandbox()
+        self._picture = None
+
+    def scan_elements(self):
+        """Read the second desktop: its windows and elements, then its picture."""
+        # {"windows": [...], "elements": [...]}, every box [left, top, right, bottom] in screen pixels.
+        found = json.loads(self.sandbox.ask("scan"))
+        x0, y0 = self.sandbox.screen["x0"], self.sandbox.screen["y0"]
+        self.top_layer_tree, self.second_layer_tree, self.taskbar_tree = [], [], []
+        self.top_layer_info = self.second_layer_info = None
+        self.elements_mapping, self.elements_to_draw = {}, []
+        self.element_index = 0
+        # It has no taskbar of its own: the tree says so instead of listing one.
+        self.taskbar_visible = False
+        self.taskbar_hidden_reason = "AutoCua SB: the agent's own desktop has no taskbar"
+
+        windows = {window["hwnd"]: window for window in found["windows"]}
+        top = next((window for window in found["windows"] if _app_window(window)), None)
+        self.top_layer_info = {"name": top["title"], "type": "app", "hwnd": top["hwnd"]} if top else None
+        self.application_name = top["title"] if top else "Desktop"
+        for element in found["elements"]:
+            left, top_y, right, bottom = element["box"]
+            rect = Rect(left, top_y, right, bottom)
+            item = {"index": element["n"], "name": element["name"], "type": element["kind"],
+                    "active": "True", "visibility": "full", "children": [], "element": None,
+                    "rect": rect, "visible_rect": rect}
+            in_top = top is not None and element["window"] == top["hwnd"]
+            if in_top or top is None:
+                self.top_layer_tree.append(item)
+            else:
+                if self.second_layer_info is None:
+                    other = windows.get(element["window"], {})
+                    shell = other.get("class") in _SHELL_CLASSES
+                    self.second_layer_info = {"name": "Desktop" if shell else other.get("title") or "Desktop",
+                                              "type": "app"}
+                self.second_layer_tree.append(item)
+            self.elements_mapping[str(element["n"])] = {
+                "element": None, "rect": rect, "visible_rect": rect, "name": element["name"],
+                "aria_role": "", "type": element["kind"], "value": None, "visibility": "full",
+                "clipped_by": None}
+            # The picture starts at (x0, y0) of the screen: the boxes are drawn on it.
+            self.elements_to_draw.append({"rect": Rect(left - x0, top_y - y0, right - x0, bottom - y0),
+                                          "index": element["n"], "depth": 0, "visibility": "full",
+                                          "source": ""})
+            self.element_index = max(self.element_index, element["n"])
+        self._picture = self.sandbox.shot()
+
+    def _grab_screen(self):
+        """The picture get_scan_data draws on: the second desktop's, taken by the scan."""
+        if self._picture is None:
+            self._picture = self.sandbox.shot()
+        return self._picture
+
 
 # ========== MAIN PROGRAM ==========
 def main():

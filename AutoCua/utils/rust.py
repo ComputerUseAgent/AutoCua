@@ -82,13 +82,20 @@ else:
 
 # Directories under an agent's folder that hold no crate sources.
 _NOT_SOURCE = {"target", "tests", "scratchpad", "__pycache__"}
-# A .rs under an agent's folder that is no source of the crate: what the Mac
-# controller's tools do on the second display. rustc builds it into the
-# sandbox program with CUA_Sandbox/mac/Mac_CUA.rs, which takes it in
+# A .rs under an agent's folder that the walk below leaves out: what a
+# controller's tools do on AutoCua SB's second display or desktop, one file per
+# system (mac/controller/tool and windows/controller/tool).
+# The Mac's is no source of the crate: rustc builds it into the sandbox
+# program with CUA_Sandbox/mac/Mac_CUA.rs, which takes it in
 # (CUA_Sandbox/mac/service.py builds that). Counted here, a newer copy of it
 # would call the module stale on every start, and no build of the crate
 # would ever bring it up to date.
+# The Windows one IS a source of the crate, on Windows only:
+# CUA_Sandbox/windows/Win_CUA.rs takes it in, and lib.rs names that file for
+# Windows builds alone. So it counts on Windows (_rust_sources names it) and,
+# for the reason above, nowhere else.
 _NOT_OF_THE_CRATE = {"sandbox_tools.rs"}
+_WINDOWS_SANDBOX_TOOLS = _PACKAGE / "windows" / "controller" / "tool" / "sandbox_tools.rs"
 
 
 def _rust_sources():
@@ -110,6 +117,8 @@ def _rust_sources():
                 yield from (source for source in entry.rglob("*.rs") if source.name not in _NOT_OF_THE_CRATE)
             elif entry.suffix == ".rs" and entry.name not in _NOT_OF_THE_CRATE:
                 yield entry
+    if sys.platform == "win32":
+        yield _WINDOWS_SANDBOX_TOOLS
 
 
 def _ensure_built(crate_dir, what, others):

@@ -597,10 +597,12 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
     // for.
     me.setattr("daisy_chain", args.daisy_chain.is_truthy()?)?;
     // AutoCua SB (the chat box's picker): the agent works on a second desktop
-    // of its own, through the sandbox's scanner (SandboxScanner) and the
-    // controller's sandbox tools (AutoCua/CUA_Sandbox/windows/service.py).
-    // "full", the default, is the user's own screen, as it always was. Only
-    // Windows binds a SandboxScanner, and the app asks for one only there.
+    // of its own, through that system's SandboxScanner (windows/tree/element.py,
+    // mac/tree/element.py) and the AutoCua SB branches of its controller's
+    // tools (windows/controller, mac/controller). The desktop itself is made
+    // in AutoCua/CUA_Sandbox. "full", the default, is the user's own screen,
+    // as it always was. Windows and the Mac bind a SandboxScanner, and the
+    // app asks for one only there.
     let sandbox = args.control.extract::<String>().is_ok_and(|c| c.trim().eq_ignore_ascii_case("sandbox"));
     me.setattr("control", if sandbox { "sandbox" } else { "full" })?;
 

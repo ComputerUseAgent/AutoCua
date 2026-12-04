@@ -150,13 +150,15 @@ class HotkeyService:
         try:
             if self.sandbox:
                 # AutoCua SB: the same shortcut, pressed in the app in front
-                # on the agent's own desktop (CUA_Sandbox/windows). The key
+                # on the agent's own desktop. The sandbox (CUA_Sandbox/windows)
+                # only carries the order: what the key does there is the
+                # tools' own code (tool/sandbox_tools.rs, device_key). The key
                 # limit is checked there too. Refused there, in words: a
                 # Windows-key shortcut and the ones Windows itself handles
                 # (they act on the user's own desktop), and copy, cut and
                 # paste (the clipboard is the user's own).
                 from ....CUA_Sandbox.windows.service import sandbox
-                sandbox().hotkey(str(shortcut or ""))
+                sandbox().ask("key " + str(shortcut or ""))
                 return {"status": "success", "action": "hotkey", "shortcut": shortcut}
 
             # Check for UAC shortcuts — route to kernel driver
