@@ -37,9 +37,9 @@ so start() runs this module's CLI as a child process with a loop of its own,
 and stop() ends it. The child also leaves by itself if the agent dies
 without calling stop().
 
-The geometry below is generated rather than traced from the demo's SVG,
-because that path is not symmetric. Everything is defined as one half and
-mirrored, so symmetry is exact by construction.
+The arrow is the browser agent's own: the same path that
+browser/connector/glow/glow.js draws, so the agent's pointer has one shape
+and one tilt wherever it shows.
 
 This module is also runnable, which is how you recover a cursor left behind
 by a hard kill (Task Manager), since that skips every cleanup path:
@@ -76,30 +76,39 @@ _COMPILED = bool(getattr(sys, "frozen", False)) or "__compiled__" in globals()
 # ----------------------------------------------------------------------------
 # shape
 #
-# The arrow is generated from geometry rather than copied from the demo's SVG
-# path, because that path is not symmetric: its right wing is 18% longer than
-# its bottom wing, its notch sits 2.6 degrees off the axis, and its tip curve
-# is not a symmetric fillet, which is what made the tip bulge. Everything below
-# is defined as one half and mirrored, so symmetry is exact by construction.
+# The arrow is the browser agent's, point for point: ARROW is the path that
+# browser/connector/glow/glow.js draws (its ARROW), in the same 32-unit box
+# and with the same line, so the agent's pointer has one shape and one tilt
+# wherever it shows. Change one and change the other.
 # ----------------------------------------------------------------------------
 
-VIEWBOX = 32.0
-AXIS_DEG = 57.3         # direction the arrow points (its axis of symmetry)
-HALF_ANGLE_DEG = 29.4   # half the spread between the two wings
-WING = 30.0             # tip -> wing tip, identical on both sides
-NOTCH = 18.9            # tip -> the concave notch between the wings
-R_TIP = 3.4             # corner fillet radii
-R_WING = 2.4
-R_NOTCH = 4.6
+ARROW_BOX = 32.0        # the box the path is written in (the browser's viewBox)
+ARROW = "M8 4 C5 2 3 3 3 7 L4 24 C4 28 7 28 9 25 L13 20 C14 19 15 18 17 18 L24 18 C28 18 29 15 25 13 Z"
+# The whole picture, in those units. The browser shows the arrow's 32 units in
+# 23px (glow.css). On Windows the picture is CURSOR_PX wide on a 100% screen
+# and grows with the screen's scale (cursor_size), and the arrow's box is 23 of
+# those pixels, in the middle: the arrow is the browser's size at every scale,
+# and the room round it is what the tint below needs to fade out.
+CURSOR_PX = 40
+VIEWBOX = ARROW_BOX * CURSOR_PX / 23 if IS_WIN else ARROW_BOX
+AXIS_DEG = 57.3         # the way the arrow points: halfway between its two outer edges
 STROKE = 2.5
-MARGIN = 2.8            # room for the stroke and the shadow
 
 PALETTE = [(184, 167, 240), (143, 123, 201), (212, 203, 250)]  # b8a7f0 8f7bc9 d4cbfa
 
 # (dx, dy, blur, alpha) in 32-unit space: a soft halo all round, plus a light drop
-SHADOW_DROP = 0.58      # offset along the axis, so the shadow stays symmetric too
+SHADOW_DROP = 0.58      # offset the way the arrow points, so it falls alike on both tails
 SHADOW_LAYERS = [(0.0, 0.0, 0.85, 0.16), (SHADOW_DROP, 1.25, 0.20)]
 SHADOW_RGB = (44, 30, 78)
+
+# Windows only, as it needs the room round the arrow: a very light black tint
+# behind the arrow and a little around it, so the pale outline stands out on
+# any background. The browser agent's arrow has the same one (glow.js
+# cursorSvg): the arrow's whole shape, drawn with a line wide enough to make it
+# 3px bigger all round, black at 10%, with a 3px soft edge.
+TINT_LINE = 10.85
+TINT_BLUR = 4.17
+TINT_ALPHA = 0.10 if IS_WIN else 0.0
 
 FRAMES = 24
 CYCLE_SECONDS = 2.0
@@ -128,66 +137,44 @@ CLICK_STEP_MS = 30
 POLL_SECONDS = 0.016
 
 
-def _fillet(prev, v, nxt, r, steps=28):
-    """A true circular fillet at vertex v, symmetric about the corner bisector."""
-    ux, uy = prev[0] - v[0], prev[1] - v[1]
-    wx, wy = nxt[0] - v[0], nxt[1] - v[1]
-    lu, lw = math.hypot(ux, uy), math.hypot(wx, wy)
-    ux, uy, wx, wy = ux / lu, uy / lu, wx / lw, wy / lw
-    half = math.acos(max(-1.0, min(1.0, ux * wx + uy * wy))) / 2.0
-    d = min(r / math.tan(half), lu * 0.5, lw * 0.5)
-    r_eff = d * math.tan(half)
-    bx, by = ux + wx, uy + wy
-    lb = math.hypot(bx, by)
-    cx = v[0] + bx / lb * (r_eff / math.sin(half))
-    cy = v[1] + by / lb * (r_eff / math.sin(half))
-    a1 = math.atan2(v[1] + uy * d - cy, v[0] + ux * d - cx)
-    a2 = math.atan2(v[1] + wy * d - cy, v[0] + wx * d - cx)
-    da = (a2 - a1 + math.pi) % (2 * math.pi) - math.pi
-    return [(cx + r_eff * math.cos(a1 + da * i / steps),
-             cy + r_eff * math.sin(a1 + da * i / steps)) for i in range(steps + 1)]
+def build_shape(steps=40):
+    """ARROW as a closed outline in the picture, plus the hotspot at the tip of the ink."""
+    pad = (VIEWBOX - ARROW_BOX) / 2           # the path's box sits in the middle of the picture
+    words = ARROW.replace("M", "M ").replace("L", "L ").replace("C", "C ").split()
+    pts, i = [], 0
+    while i < len(words):
+        if words[i] == "Z":                   # closed: back to the start
+            pts.append(pts[0])
+            i += 1
+            continue
+        n = 6 if words[i] == "C" else 2       # a curve: two control points, then its end
+        v = [float(w) + pad for w in words[i + 1:i + 1 + n]]
+        if n == 6:
+            (x0, y0), (x1, y1, x2, y2, x3, y3) = pts[-1], v
+            for k in range(1, steps + 1):
+                t = k / steps
+                u = 1 - t
+                pts.append((u ** 3 * x0 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t ** 3 * x3,
+                            u ** 3 * y0 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t ** 3 * y3))
+        else:                                 # M or L: a corner
+            pts.append((v[0], v[1]))
+        i += 1 + n
 
-
-def build_shape():
-    """Closed outline in the 32-unit box, plus the hotspot at the tip of the ink."""
-    th = math.radians(HALF_ANGLE_DEG)
-    tip_v = (0.0, 0.0)
-    wing_a = (WING * math.cos(th),  WING * math.sin(th))
-    notch_v = (NOTCH, 0.0)
-    wing_b = (WING * math.cos(th), -WING * math.sin(th))   # the mirror of wing_a
-    verts = [tip_v, wing_a, notch_v, wing_b]
-    radii = [R_TIP, R_WING, R_NOTCH, R_WING]
-
-    pts = []
-    for i, (v, r) in enumerate(zip(verts, radii)):
-        pts += _fillet(verts[i - 1], v, verts[(i + 1) % 4], r)
-    pts.append(pts[0])
-
-    inset = R_TIP / math.sin(th) - R_TIP      # where the tip arc sits behind the apex
-
+    # The tip of the ink: the outline's foremost point the way the arrow
+    # points, moved out by half the line's width.
     a = math.radians(AXIS_DEG)
     ca, sa = math.cos(a), math.sin(a)
-    rot = lambda p: (p[0] * ca - p[1] * sa, p[0] * sa + p[1] * ca)
-    pts = [rot(p) for p in pts]
-    tip = rot((inset, 0.0))
-
-    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-    s = (VIEWBOX - 2 * MARGIN) / max(max(xs) - min(xs), max(ys) - min(ys))
-    ox = (VIEWBOX - (max(xs) - min(xs)) * s) / 2 - min(xs) * s
-    oy = (VIEWBOX - (max(ys) - min(ys)) * s) / 2 - min(ys) * s
-    fit = lambda p: (p[0] * s + ox, p[1] * s + oy)
-
-    tip = fit(tip)
-    return [fit(p) for p in pts], (tip[0] - ca * STROKE / 2, tip[1] - sa * STROKE / 2)
+    tip = min(pts, key=lambda p: p[0] * ca + p[1] * sa)
+    return pts, (tip[0] - ca * STROKE / 2, tip[1] - sa * STROKE / 2)
 
 
 OUTLINE, TIP = build_shape()
 
-# The gradient runs along the axis of symmetry, not on a fixed 45 degree
+# The gradient runs the way the arrow points, not on a fixed 45 degree
 # diagonal. On a diagonal the two tails land on different parts of the ramp, so
 # one gets the pale end of the palette, loses contrast against the background and
-# reads as the shorter tail. Projected on the axis, mirrored points get the same
-# colour and both tails match at every moment of the cycle.
+# reads as the shorter tail. Projected on the axis, points as far down either
+# tail get the same colour at every moment of the cycle.
 _AXIS = (math.cos(math.radians(AXIS_DEG)), math.sin(math.radians(AXIS_DEG)))
 _PROJ = [x * _AXIS[0] + y * _AXIS[1] for x, y in OUTLINE]
 PROJ_MIN, PROJ_SPAN = min(_PROJ), max(_PROJ) - min(_PROJ)
@@ -222,28 +209,34 @@ def _resample(pts, step):
 _MASK_CACHE = {}
 
 
-def stroke_mask(size, ss):
+def stroke_mask(size, ss, width=STROKE, filled=False):
     """
-    The stroked outline as an 8-bit mask.
+    The stroked outline as an 8-bit mask; with filled, the inside as well.
 
     Pillow's line(joint="curve") leaves hairline gaps at the joints and varies
     the width slightly, so the stroke is built the way a vector renderer defines
     one: a disc of the stroke diameter stamped along the path. Same for every
     frame, so it is cached.
     """
-    key = (size, ss)
+    key = (size, ss, width, filled)
     if key in _MASK_CACHE:
         return _MASK_CACHE[key]
 
     canvas = size * ss
     scale = canvas / VIEWBOX
-    r = STROKE * scale / 2.0
+    r = width * scale / 2.0
     pts = _resample([(x * scale, y * scale) for x, y in OUTLINE], max(0.4, r / 12.0))
 
     mask = Image.new("L", (canvas, canvas), 0)
     d = ImageDraw.Draw(mask)
+    if filled:
+        d.polygon(pts, fill=255)
+    # Pillow fills from the pixel the box starts in to the pixel it ends in,
+    # both counted: a disc one pixel wider than its box. Half a pixel off each
+    # side gives the disc its own width, and the line the width asked for.
+    h = r - 0.5
     for x, y in pts:
-        d.ellipse((x - r, y - r, x + r, y + r), fill=255)
+        d.ellipse((x - h, y - h, x + h, y + h), fill=255)
 
     _MASK_CACHE[key] = mask
     return mask
@@ -275,21 +268,25 @@ def _gradient(phase, n=64):
     return img
 
 
-_BASE_CACHE = {}
+_UNDER_CACHE = {}
 
 
-def _base_frame(size, ss, phase):
-    """The full-size cursor at supersampled resolution. Cached per frame."""
-    key = (size, ss, round(phase, 6))
-    if key in _BASE_CACHE:
-        return _BASE_CACHE[key]
+def _under_layers(size, ss):
+    """
+    What lies under the arrow, from the top down: the shadows, then the tint.
+    Each is a colour and the mask it is laid on with.
+
+    None of it changes with the arrow's colour, and the blurs are the slow part
+    of a frame, so it is made once for all the frames of a size.
+    """
+    key = (size, ss)
+    if key in _UNDER_CACHE:
+        return _UNDER_CACHE[key]
 
     canvas = size * ss
     scale = canvas / VIEWBOX
     mask = stroke_mask(size, ss)
-
-    layer = _gradient(phase).resize((canvas, canvas), Image.BILINEAR).convert("RGBA")
-    layer.putalpha(mask)
+    layers = []
 
     for layer_spec in SHADOW_LAYERS:
         if len(layer_spec) == 4:
@@ -301,9 +298,35 @@ def _base_frame(size, ss, phase):
         haze = haze.point(lambda a, k=alpha: int(a * k))
         shifted = Image.new("L", (canvas, canvas), 0)
         shifted.paste(haze, (round(dx * scale), round(dy * scale)))
-        shadow = Image.new("RGBA", (canvas, canvas), SHADOW_RGB + (0,))
-        shadow.putalpha(shifted)
-        layer = Image.alpha_composite(shadow, layer)
+        layers.append((SHADOW_RGB, shifted))
+
+    if TINT_ALPHA:                              # under everything else
+        soft = stroke_mask(size, ss, TINT_LINE, filled=True).filter(
+            ImageFilter.GaussianBlur(TINT_BLUR * scale))
+        layers.append(((0, 0, 0), soft.point(lambda a: int(a * TINT_ALPHA))))
+
+    _UNDER_CACHE[key] = layers
+    return layers
+
+
+_BASE_CACHE = {}
+
+
+def _base_frame(size, ss, phase):
+    """The full-size cursor at supersampled resolution. Cached per frame."""
+    key = (size, ss, round(phase, 6))
+    if key in _BASE_CACHE:
+        return _BASE_CACHE[key]
+
+    canvas = size * ss
+
+    layer = _gradient(phase).resize((canvas, canvas), Image.BILINEAR).convert("RGBA")
+    layer.putalpha(stroke_mask(size, ss))
+
+    for rgb, alpha in _under_layers(size, ss):
+        under = Image.new("RGBA", (canvas, canvas), rgb + (0,))
+        under.putalpha(alpha)
+        layer = Image.alpha_composite(under, layer)
 
     _BASE_CACHE[key] = layer
     return layer
@@ -327,7 +350,10 @@ def render_frame(size, phase, ss=8, zoom=1.0):
         out.paste(small, (round(tx * (1 - zoom)), round(ty * (1 - zoom))))
         base = out
 
-    return base.resize((size, size), Image.LANCZOS)
+    # The last shrink. A sharp filter rings beside a thin bright line; with the
+    # tint under the line that ring eats the tint and shows as a pale rim. So
+    # with a tint it is plain averaging, which is how a browser fills an edge.
+    return base.resize((size, size), Image.BOX if TINT_ALPHA else Image.LANCZOS)
 
 
 def _ramp(t):
@@ -431,6 +457,7 @@ if IS_WIN:
                                    wintypes.UINT, ctypes.c_void_p]
     gdi32.CreateBitmap.restype = wintypes.HBITMAP
     gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    gdi32.GetDeviceCaps.argtypes = [wintypes.HDC, ctypes.c_int]
 
     user32.CreateIconIndirect.argtypes = [ctypes.POINTER(ICONINFO)]
     user32.CreateIconIndirect.restype = wintypes.HICON
@@ -443,7 +470,7 @@ if IS_WIN:
                                              ctypes.c_void_p, wintypes.UINT]
 
     SPI_SETCURSORS = 0x0057
-    SM_CXCURSOR = 13
+    LOGPIXELSX = 88
 
     OCR = {
         "normal": 32512, "ibeam": 32513, "wait": 32514, "cross": 32515,
@@ -511,6 +538,21 @@ if IS_WIN:
     gdi32.DeleteDC.argtypes = [wintypes.HDC]
     kernel32.GetModuleHandleW.restype = wintypes.HINSTANCE
     kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+
+
+def cursor_size():
+    """The cursor picture's side in pixels: CURSOR_PX on a 100% screen, grown
+    with the screen's scale.
+
+    Not the system's own cursor square (SM_CXCURSOR): that one grows in steps
+    (32px up to 149%, 48px up to 199%, 64px up to 299%), so on a 125% screen
+    the arrow would be a fifth smaller than the browser's. Windows shows a
+    cursor picture of any size as it is.
+    """
+    dc = user32.GetDC(None)
+    dpi = gdi32.GetDeviceCaps(dc, LOGPIXELSX) or 96
+    user32.ReleaseDC(None, dc)
+    return round(CURSOR_PX * dpi / 96)
 
 
 def make_hcursor(img, hotspot):
@@ -1376,7 +1418,7 @@ def _run_windows(stop_ev, glow_on, cursor_on):
         targets = [OCR[k] for k in DEFAULT_TARGETS]
         n, zooms = FRAMES, CLICK_STEPS
         if cursor_on:
-            size = user32.GetSystemMetrics(SM_CXCURSOR) or 32
+            size = cursor_size()
             hotspot = hotspot_for(size)
             # handles[level][phase]; level 0 rests, the last level is pressed
             handles = [[make_hcursor(render_frame(size, i / n, zoom=z), hotspot)
@@ -1524,7 +1566,8 @@ def main():
                     help="save a mock screen showing the glow, change nothing")
     ap.add_argument("--restore", action="store_true",
                     help="just put the default cursors back and exit")
-    ap.add_argument("--size", type=int, default=0, help="cursor size in px (default: system)")
+    ap.add_argument("--size", type=int, default=0,
+                    help="cursor picture size in px (default: by the screen's scale)")
     ap.add_argument("--preview", metavar="FILE.png",
                     help="save a big PNG of the cursor instead of using it")
     # set by start() for the macOS terminal-mode child: exit once that pid is gone
@@ -1646,7 +1689,7 @@ def main():
             print("\nGlow off.")
         return
 
-    size = args.size or user32.GetSystemMetrics(SM_CXCURSOR) or 32
+    size = args.size or cursor_size()
     targets = [OCR[k] for k in (OCR if args.all else DEFAULT_TARGETS)]
     hotspot = hotspot_for(size)
 
