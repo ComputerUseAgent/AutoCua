@@ -1974,12 +1974,15 @@ def sandbox_live():
     (DesktopWindow). `edge` is how many pixels the view's longer side can show.
 
     Only while a run has made the second display: asking never makes one. On
-    macOS for now; elsewhere the page shows the screen box's own pictures."""
+    macOS and Windows; elsewhere the page shows the screen box's own pictures."""
     from flask import request, Response
     one = None
-    if IS_MAC:
+    if IS_MAC or IS_WINDOWS:
         try:
-            from AutoCua.CUA_Sandbox.mac.service import running
+            if IS_MAC:
+                from AutoCua.CUA_Sandbox.mac.service import running
+            else:
+                from AutoCua.CUA_Sandbox.windows.service import running
             one = running()
         except Exception:
             debug_exception("sandbox live")
@@ -1990,15 +1993,19 @@ def sandbox_live():
     except ValueError:
         edge = 1920
 
+    # A picture's first lines: the line that ends the one before, and its own header.
+    head = b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
+
     def pictures():
         film = one.film(edge)
         try:
-            # Each picture goes out with the line that ends it, so the page
-            # shows it at once and not when the next one starts.
-            yield b"--frame\r\n"
+            # Each picture goes out with the first lines of the next one. The
+            # page shows a picture only once it has those: with the ending
+            # line alone it showed each one a picture late, up to a second on
+            # a screen that stands still (measured in Chromium, 2026-12-05).
+            yield head
             for jpeg in film:
-                yield (b"Content-Type: image/jpeg\r\nContent-Length: " + str(len(jpeg)).encode("ascii")
-                       + b"\r\n\r\n" + jpeg + b"\r\n--frame\r\n")
+                yield jpeg + b"\r\n" + head
         finally:
             film.close()   # the page left: the second display goes back to its own pace
 

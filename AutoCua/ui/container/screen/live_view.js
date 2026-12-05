@@ -12,9 +12,9 @@
 //                           or the box is plain again (run_bot.js)
 // The film is the backend's own stream of that screen (/api/sandbox/live,
 // ui/service.py): one request that keeps sending pictures, so they do not
-// ride on the scripts that drive the page. Where there is none (Windows, for
-// now) the big box shows the screen box's own pictures, as they come. The
-// list is asked from /api/sandbox/opened while the box is open.
+// ride on the scripts that drive the page. Where there is none, or it breaks,
+// the big box shows the screen box's own pictures, as they come. The list is
+// asked from /api/sandbox/opened while the box is open (a Mac gives one).
 // =====================================================================
 (function () {
     'use strict';
