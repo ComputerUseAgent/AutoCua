@@ -3790,12 +3790,19 @@ def _sandbox_scan(seen):
             except comtypes.COMError:
                 elements = []                       # it could not be read: the scan goes on without it
             for element in elements:
-                kind = element.CachedControlType
-                if element.CachedIsOffscreen or kind in _SB_WHOLE_AREAS:
+                try:
+                    kind = element.CachedControlType
+                    if element.CachedIsOffscreen or kind in _SB_WHOLE_AREAS:
+                        continue
+                    if kind not in _SB_CLICKABLE and not element.CachedIsKeyboardFocusable:
+                        continue
+                    r = element.CachedBoundingRectangle
+                    name = element.CachedName or ""
+                except comtypes.COMError:
+                    # It went away while it was read: UI Automation's "element not available", whose text is
+                    # "An event was unable to invoke any of the subscribers". The scan of your screen leaves such
+                    # an element out, and so does this one: the error ended a run in Brave before.
                     continue
-                if kind not in _SB_CLICKABLE and not element.CachedIsKeyboardFocusable:
-                    continue
-                r = element.CachedBoundingRectangle
                 place = (max(r.left, w.left), max(r.top, w.top), min(r.right, w.right), min(r.bottom, w.bottom))
                 cx, cy = (place[0] + place[2]) // 2, (place[1] + place[3]) // 2
                 if (place[2] - place[0] < 4 or place[3] - place[1] < 4
@@ -3803,7 +3810,7 @@ def _sandbox_scan(seen):
                     continue
                 if place not in places:
                     places.add(place)
-                    items.append({"kind": _SB_KINDS.get(kind, "Other"), "name": element.CachedName or "",
+                    items.append({"kind": _SB_KINDS.get(kind, "Other"), "name": name,
                                   "box": list(place), "window": hwnd})
             above.append((w.left, w.top, w.right, w.bottom))
         return items
