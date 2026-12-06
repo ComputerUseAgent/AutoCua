@@ -3760,7 +3760,9 @@ _SB_KINDS = {50000: "Button", 50002: "CheckBox", 50003: "ComboBox", 50004: "Edit
              50025: "Custom", 50026: "Group", 50027: "Thumb", 50028: "DataGrid", 50029: "DataItem",
              50030: "Document", 50031: "SplitButton", 50032: "Window", 50033: "Pane", 50037: "TitleBar"}
 _SB_CLICKABLE = {50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 50019, 50024, 50029, 50031}
-_SB_WHOLE_AREAS = {50030, 50032, 50033}         # Document, Window, Pane
+# A Document (a text area, such as Notepad's) is not one of them: the scan of the user's screen lists it too,
+# and input writes in it.
+_SB_WHOLE_AREAS = {50032, 50033}                # Window, Pane
 
 
 def _sandbox_scan(seen):

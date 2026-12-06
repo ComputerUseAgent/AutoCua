@@ -546,6 +546,13 @@ def _sb_type(text):
     return _sb_title(top)
 
 
+def _sb_is_winui(hwnd):
+    """A window of WinUI content: what is drawn in it takes no mouse messages, and it is drawn over the plain
+    windows beside it."""
+    kind = _sb_class(hwnd)
+    return kind.startswith("Microsoft.UI.Content.") or kind == "Windows.UI.Composition.DesktopWindowContentBridge"
+
+
 def _sb_window_at(hwnd, x, y, greyed, depth=0):
     """The window inside `hwnd` that takes a click at a point, and the part of it there, found the way
     Windows finds it for a real click: the windows inside come first, the one on top first; one that is
@@ -555,10 +562,16 @@ def _sb_window_at(hwnd, x, y, greyed, depth=0):
     A plainer walk took the group box for every control inside one (24 of 47 places on Remote Desktop
     Connection, measured), and a click on a group box does nothing."""
     if depth < 64 and _sb_holds(hwnd, x, y, inside=True):      # a window shows the windows inside it only in its own inside
-        child = _user32.GetWindow(hwnd, 5)                     # its first child: the one on top
+        children, child = [], _user32.GetWindow(hwnd, 5)       # its first child: the one on top
         for _ in range(5000):
             if not child:
                 break
+            children.append(child)
+            child = _user32.GetWindow(child, 2)
+        # WinUI content is drawn over the plain windows beside it, whatever their order: Notepad's find bar is
+        # a WinUI window that comes after its text area's window, and is shown over it (measured). So the
+        # WinUI ones come first.
+        for child in sorted(children, key=lambda child: not _sb_is_winui(child)):
             if _user32.IsWindowVisible(child) and _sb_holds(child, x, y) and not _sb_click_through(child):
                 if not _user32.IsWindowEnabled(child):
                     greyed.append(child)
@@ -566,7 +579,6 @@ def _sb_window_at(hwnd, x, y, greyed, depth=0):
                     found = _sb_window_at(child, x, y, greyed, depth + 1)
                     if found:
                         return found
-            child = _user32.GetWindow(child, 2)
     part = _sb_ask(hwnd, _WM_NCHITTEST, 0, _sb_word(x, y))
     if part is None:
         raise _NotDone(f"{_sb_name(hwnd)} does not answer")
@@ -790,7 +802,7 @@ def _sb_click_menu_item(menu, x, y):
     return "clicked the menu item"
 
 
-def _sb_press_at(top, x, y, right=False):
+def _sb_press_at(top, x, y, right=False, within=None):
     """A click on WinUI content: the element at the point is pressed through UI Automation, or the first one
     around it that can be (the point is often on the picture inside a button, or on the words inside a menu
     item: neither can be pressed itself). What a click does to it is done by its meaning: it is pressed,
@@ -843,6 +855,21 @@ def _sb_press_at(top, x, y, right=False):
         uia = comtypes.CoCreateInstance(api.CUIAutomation._reg_clsid_, interface=api.IUIAutomation,
                                         clsctx=comtypes.CLSCTX_INPROC_SERVER)
         element, walker = uia.ElementFromPoint(api.tagPOINT(x, y)), uia.ControlViewWalker
+        native = element.CurrentNativeWindowHandle if element else None
+        if within and native and native != within and not _sb_is_inside(native, within):
+            # UI Automation looks by the order of the windows, not by what is drawn over what: at a point of
+            # Notepad's find box it gave the text area under it (measured). The element is then looked for in
+            # the WinUI window the click is in (`within`): the last one there that holds the point, the
+            # innermost.
+            cache = uia.CreateCacheRequest()
+            for read_too in (30001, 30022):         # box, off screen
+                cache.AddProperty(read_too)
+            found = uia.ElementFromHandle(within).FindAllBuildCache(4, uia.CreateTrueCondition(), cache)
+            for i in range(found.Length if found else 0):
+                inner = found.GetElement(i)
+                box = inner.CachedBoundingRectangle
+                if not inner.CachedIsOffscreen and box.left <= x < box.right and box.top <= y < box.bottom:
+                    element = inner
         for _ in range(8):
             if not element or element.CurrentControlType == 50032:      # the app's window itself: nothing there takes a click
                 break
@@ -936,14 +963,13 @@ def _sb_click_part(top, target, part, x, y, clicks, takes, right=False):
                        "pressed in AutoCua SB")
     if part != _CLIENT:
         raise _NotDone(f"there is nothing to click at that place: it is the edge of {title}")
-    kind = _sb_class(target)
-    if kind.startswith("Microsoft.UI.Content.") or kind == "Windows.UI.Composition.DesktopWindowContentBridge":
+    if _sb_is_winui(target):
         # WinUI content: what is drawn in it takes no mouse messages.
         if clicks > 1:
             raise _NotDone(f"only a single click can be made in {title} in AutoCua SB so far: it is a WinUI app, "
                            "which is pressed, not clicked")
         _sb_bring_forward(top)
-        did = _sb_press_at(top, x, y, right)
+        did = _sb_press_at(top, x, y, right, target)
         time.sleep(0.05)                            # the app shows it a few milliseconds after the call is back (measured)
         return did
     # What Windows asks a window before every click: may this make you the active one? An app with several
@@ -1557,6 +1583,11 @@ class ControllerService:
             
             element_info = self.elements_mapping[index]
             element = element_info['element']
+
+            # AutoCua SB: the same input on the agent's own desktop (_sandbox_input). It never reaches
+            # the code below, which uses the user's mouse, keyboard and clipboard.
+            if self.sandbox:
+                return self._sandbox_input(index, value)
             
             # Check if element is hidden (not interactable)
             visibility = element_info.get('visibility', 'full')
@@ -2162,6 +2193,58 @@ class ControllerService:
         # The same rest as after a click on the user's screen: what the click set off has shown by the next look.
         time.sleep(1.0)
         return {"status": "success", "action": action, "index": index, "element_name": element_info.get('name', 'Unknown')}
+
+    def _sandbox_input(self, index, value):
+        """AutoCua SB: input on the second desktop, done as on the user's screen: the element is clicked
+        (_sandbox_click: the agent's mouse goes there in the live view), its text is selected and deleted
+        (ctrl+a, then Backspace, pressed as the hotkey tool presses keys there), and the value is typed where
+        the cursor is (typewrite). All of it goes as messages to the app there: the user's mouse, keyboard
+        and clipboard are not used. So the value is typed, not pasted as on the user's screen: Windows has
+        one clipboard, and it is the user's. A line end in the value is the Enter key, as in typewrite.
+
+        Nothing is deleted or typed unless the click put the cursor in the element: the window that has the
+        keyboard focus there must be the one at the element's place. Otherwise the keys would go to what
+        had the focus before, another field or another app."""
+        from .hotkey.service import _sandbox_keys, _sandbox_press
+        value = "" if value is None else str(value)
+        clicked = self._sandbox_click(index)
+        if clicked.get("status") != "success":
+            return {**clicked, "action": "input"}
+        rect = self.elements_mapping[index]['rect']
+        x, y = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
+
+        def clear():
+            # The keys go where the click went: the window with the keyboard focus must be the one a click at
+            # the element's place goes to, or one inside it (WinUI keeps its focus in a small window inside).
+            # When a click missed Notepad's find box, ctrl+a and Backspace went to the text area under it and
+            # deleted the whole text (measured, before a click took WinUI content first).
+            _, focus = _sb_key_target()
+            target = None
+            for top in _sb_windows():
+                if _sb_holds(top, x, y) and not _sb_click_through(top):
+                    found = _sb_window_at(top, x, y, [])
+                    if found:
+                        target = found[0]
+                        break
+            if target is None or not (focus == target or _sb_is_inside(focus, target)):
+                raise _NotDone(f"the click did not put the cursor in element {index}: nothing was deleted or typed")
+            for keys in ("ctrl+a", "backspace"):
+                _sandbox_press(_sandbox_keys(keys))
+
+        if self.stop_event and self.stop_event.is_set():
+            return {"status": "stopped", "action": "input", "message": "Stopped by user"}
+        try:
+            _on_second_desktop(clear)
+        except _NotDone as e:
+            return {"status": "error", "action": "input", "index": index, "message": str(e)}
+        if value:
+            typed = self.typewrite(value)
+            if typed.get("status") != "success":
+                return {**typed, "action": "input", "index": index}
+        logger.info(f"AutoCua SB: input of {len(value)} characters into element {index}")
+        return {"status": "success", "action": "input", "index": index, "value": value,
+                "element_name": self.elements_mapping[index].get('name', 'Unknown'),
+                "message": "verify yourself using Raw Vision"}
 
     def typewrite(self, text):
         """

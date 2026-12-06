@@ -142,8 +142,8 @@ class ControllerView:
         CUA_Sandbox/windows/service.py) or 'full' (the user's own screen). The
         main driver sets it. In AutoCua SB each screen tool does its work
         there, by the sandbox branch in the tool itself (left_click,
-        right_click, typewrite, hotkey, open_app so far), and the user's
-        mouse, keys and buttons are never touched, on Stop either."""
+        right_click, input, typewrite, hotkey, open_app so far), and the
+        user's mouse, keys and buttons are never touched, on Stop either."""
         return self._control
 
     @control.setter
@@ -159,9 +159,9 @@ class ControllerView:
         from an AutoCua SB run opened Character Map there), and so do the
         coder's shell and the browser agent's browser."""
         kind = action_item.get("type")
-        if kind in ("input", "scroll", "screenshot"):
-            message = (f"{kind} does not work in AutoCua SB yet. open_app, left_click, right_click, typewrite "
-                       "and hotkey work there so far.")
+        if kind in ("scroll", "screenshot"):
+            message = (f"{kind} does not work in AutoCua SB yet. open_app, left_click, right_click, input, "
+                       "typewrite and hotkey work there so far.")
         elif kind == "shell":
             message = ("shell does not work in AutoCua SB yet: the programs it starts would open on the user's "
                        "own screen. Use open_app to open an app.")
