@@ -2136,9 +2136,10 @@ class ControllerService:
         above the class): the user's mouse is not used and its pointer does
         not move.
 
-        The agent's mouse in the app's live view goes to the point first, and
-        the click waits until it has arrived. With nobody watching there is no
-        way to wait for."""
+        First the agent's mouse in the app's live view travels to the point
+        and presses there (sandbox().mouse_to: half a second), and the click
+        goes out while it is down; then it comes up again. Full control
+        clicks at once."""
         from ...CUA_Sandbox.windows.service import sandbox, SandboxError
         action = "right_click" if right else {2: "double_click", 3: "triple_click"}.get(clicks, "click")
         element_info = self.elements_mapping[index]
@@ -2146,12 +2147,15 @@ class ControllerService:
         x, y = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
         try:
             second_desktop = sandbox()
-            arrives = time.monotonic() + second_desktop.mouse_to(x, y)
-            while time.monotonic() < arrives:
-                if self.stop_event and self.stop_event.is_set():
-                    return {"status": "stopped", "action": action, "message": "Stopped by user"}
-                time.sleep(0.02)
-            did = _on_second_desktop(lambda: _sb_click(x, y, clicks, right))
+            pressed = time.monotonic() + second_desktop.mouse_to(x, y)
+            try:
+                while time.monotonic() < pressed:
+                    if self.stop_event and self.stop_event.is_set():
+                        return {"status": "stopped", "action": action, "message": "Stopped by user"}
+                    time.sleep(0.02)
+                did = _on_second_desktop(lambda: _sb_click(x, y, clicks, right))
+            finally:
+                second_desktop.mouse_up()    # after a failure or a Stop too, or the arrow stays down
             logger.info(f"AutoCua SB: {action} on element {index} at ({x}, {y}): {did}")
         except (SandboxError, _NotDone) as e:
             return {"status": "error", "action": action, "index": index, "message": str(e)}
