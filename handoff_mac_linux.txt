@@ -1,0 +1,133 @@
+HANDOFF: done on Windows, to do and test on Mac and Linux
+Branch: sandbox_creation. Written 2026-12-06 on the Windows PC.
+
+Everything below was built and checked on Windows only. Start on each machine with:
+  1. git pull the branch.
+  2. Build the Rust module there (it changed: the tool registries, and later computer/service.rs).
+  3. Then go through the items below in order.
+
+Linux has no AutoCua SB, so the SB items (3, 4, 5, 7) are Mac only.
+
+
+=====================================================================
+1. screenshot tool: the dummy "clicks" field is gone          PUSHED (2614608)
+=====================================================================
+Done on Windows:
+  - The field is removed from the tool in all three registries:
+    mac, windows and linux tool_registry/service.rs.
+  - A screenshot is now:  screenshot {"id": 15}
+Mac and Linux:
+  - The code is already changed for you (same commit).
+  - Test: build, then one run that takes a screenshot. The model must send only "id".
+
+
+=====================================================================
+2. right_click tool: the dummy "clicks" field is gone         PUSHED (6dc5c5d)
+=====================================================================
+Done on Windows:
+  - The field is removed from right_click in all three registries. left_click keeps "clicks"
+    (double and triple click).
+  - A right click is now:  right_click {"id": 9}
+  - A model that still sends "clicks" gets no error: the extra field is dropped.
+Mac and Linux:
+  - The code is already changed for you (same commit).
+  - Test: build, then one right click on any element.
+
+
+=====================================================================
+3. AutoCua SB: input (clear a field and write in it)          PUSHED (8785456)
+=====================================================================
+Done on Windows (windows/controller/service.py, _sandbox_input):
+  - input clicks the element, deletes what is in it (ctrl+a, Backspace), then types the text.
+    All as window messages on the second desktop. Never the clipboard (it is the user's).
+  - Guard: the keyboard focus must be in the window the click went to. If not, nothing is
+    deleted or typed and the model is told so.
+  - Bleed found and fixed: Notepad's find bar is drawn over the text area. Typing into the find
+    box first clicked the text area under it, and ctrl+a + Backspace deleted the whole document.
+  - The SB scan now keeps Document elements (a text area such as Notepad's).
+Mac:
+  - The Mac SB already has input, done its own way. Test the same risks there:
+      a. input into two windows, one after the other: no text crosses over.
+      b. input into a search or find box drawn over a text area: the text under it is NOT deleted.
+      c. the clipboard is unchanged after input.
+      d. the user's own mouse and keyboard are never used.
+
+
+=====================================================================
+4. AutoCua SB: the scan skips an element that went away       PUSHED (72ca15a)
+=====================================================================
+Done on Windows (windows/tree/element.py, _sandbox_scan):
+  - This error ended a run:
+      (-2147220991, 'An event was unable to invoke any of the subscribers', ...)
+  - It means "element not available": an element went away while the scan read it. Here it
+    was a Brave page changing right after typing and Enter.
+  - The SB scan now skips such an element, as the normal scan always did.
+Mac:
+  - The Mac SB scan is done by its sandbox program. Test: in SB, open a browser, type an address,
+    press Enter, and let the next scan read the page while it changes. The run must go on.
+  - If an element that went away can end the Mac scan, skip that element the same way.
+
+
+=====================================================================
+5. AutoCua SB: the "open in sandbox" list beside LIVE         PUSHED (6634b47)
+=====================================================================
+Done on Windows:
+  - The list the Mac already had now works on Windows too.
+  - /api/sandbox/opened in ui/service.py now asks Windows as well as the Mac.
+  - Windows counts an app as open while it has a window on the second desktop. It does not go
+    by the process started: Notepad's first process hands its window to a second Notepad and
+    ends.
+Mac:
+  - Nothing new to build: the Mac had this first.
+  - Test: the list beside LIVE still shows the apps on the Mac (the endpoint's code changed).
+
+
+=====================================================================
+6. <switch_app> in the packet (main screen and SB)            PUSHED (7f3003f)
+=====================================================================
+Done on Windows. Each step, right before <element_tree>, the model gets:
+
+  <switch_app>
+  {"selected": "YouTube - Brave"}
+  [2]: *hi how are you - Notepad
+  [3]: Untitled - Paint
+  </switch_app>
+
+  - "selected" is the app being scanned, named exactly as <application name> in the tree.
+  - [2], [3] and on are the other app windows the agent worked in that are still open, by their
+    window title now, in the order first seen. A closed window drops off.
+  - Two lists: one for the main screen, one for AutoCua SB. Each lasts while the app runs.
+  - Cost: 0.024 ms per step for ten windows. No thread, no UI Automation.
+Windows files:
+  - windows/tree/element.py: UIElementScanner._worked_in and switch_app_text(), and
+    SandboxScanner's own _worked_in.
+  - computer/service.rs: the block right after the element tree is wrapped. It is added only
+    when the scanner has switch_app_text, and a failure there only leaves it out.
+  - computer/windows/system_prompt.md, claude_prompt.md, fast_system_prompt.md: input item 6.
+Mac and Linux, to build:
+  - computer/service.rs needs no change: it already adds the tag for any scanner with
+    switch_app_text(). Until the scanner has it, Mac and Linux get no tag (expected).
+  - mac/tree/element.py and linux/tree/element.py: a switch_app_text() method giving the same
+    text. Keep one list for the main screen and one for SB apart (SB: Mac only).
+  - computer/mac/*.md and computer/linux/*.md: the same input item 6 line as Windows.
+  - Test: two apps open, the packet (memory_log.txt of the run) shows selected + [2]; close
+    one, it drops off.
+
+
+=====================================================================
+7. AutoCua SB tools: Windows has two more than the Mac         (earlier commits on this branch)
+=====================================================================
+  - Windows SB: open_app, left_click, right_click, input, typewrite, hotkey.
+  - Mac SB:     open_app, left_click, input, typewrite.
+    right_click and hotkey are still refused on the Mac (mac/controller/view.py,
+    _NOT_ON_SECOND_SCREEN).
+  - Port right_click and hotkey to the Mac SB when you are on the Mac.
+
+
+=====================================================================
+COMING NEXT on Windows (not built yet; Mac and Linux will need them after)
+=====================================================================
+  - The shell in AutoCua SB starts its PowerShell on the second desktop, so what a command
+    opens lands there. In Full control it stays the normal terminal.
+  - A switch_app tool: it takes an id from <switch_app> and brings that window to the front.
+  - Then the open_app tool goes.
