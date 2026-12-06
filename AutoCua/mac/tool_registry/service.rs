@@ -395,8 +395,8 @@ fn upto_200_bytes(text: &str) -> String {
 ///
 /// macOS-specific vs the Windows registry: `input`/`typewrite` carry `value`
 /// (not `text`), and `applescript` (app + value) and `drag_drop` exist here
-/// only. `clicks` stays on right_click/screenshot even though the controller
-/// ignores it, because the old strict union required it.
+/// only. `clicks` stays on right_click even though the controller ignores it,
+/// because the old strict union required it.
 ///
 /// While the dataset recorder is on, live_tools withholds the tools a
 /// recorded run must not teach (data_extraction.OFF_TOOLS).
@@ -546,11 +546,11 @@ fn main_tools<'py>(
                 "        1. hotkey {\"value\": \"enter\"}\n",
                 "        2. hotkey {\"value\": \"cmd+shift+s\"}",
             ))))?,
-        tool("screenshot", &|| Ok(display(py, &[("id", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any()), ("clicks", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
+        tool("screenshot", &|| Ok(display(py, &[("id", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "Capture a UI element part as an image and copy it to the clipboard for pasting elsewhere.\n",
                 "    1. It takes a screenshot without annotation, so do not trigger it to capture the magenta element number.\n",
-                "    2. Image is ready to paste with cmd+v. The clicks field is a dummy (always 1).\n",
-                "    3. Example: screenshot {\"id\": 15, \"clicks\": 1}",
+                "    2. Image is ready to paste with cmd+v.\n",
+                "    3. Example: screenshot {\"id\": 15}",
             ))))?,
         tool("drag_drop", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "click-hold on one element and release on another (drag and drop).\n",
@@ -776,7 +776,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
         ("reasoning", display(py, &[("thinking", &empty), ("memory", &empty), ("next_goal", &empty)])?.as_any()),
         ("left_click", display(py, &[("id", &zero), ("clicks", &one)])?.as_any()),
         ("right_click", display(py, &[("id", &zero), ("clicks", &one)])?.as_any()),
-        ("screenshot", display(py, &[("id", &zero), ("clicks", &one)])?.as_any()),
+        ("screenshot", display(py, &[("id", &zero)])?.as_any()),
         ("input", display(py, &[("id", &zero), ("value", &empty)])?.as_any()),
         ("typewrite", display(py, &[("value", &empty)])?.as_any()),
         ("scroll", display(py, &[("id", &zero), ("direction", intern!(py, "down").as_any())])?.as_any()),
