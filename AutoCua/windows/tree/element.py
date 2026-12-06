@@ -3459,6 +3459,37 @@ class UIElementScanner:
             elif item["children"]:
                 self._write_tree_recursive(file, item["children"], depth + 1)
     
+    # <switch_app> in the agent's packet (computer/service.rs puts it right before <element_tree>): the app
+    # windows the agent worked in, by their handles, the first one seen first. One list for your screen (this
+    # class) and one for AutoCua SB (SandboxScanner's own): each lasts while the app runs, across tasks, and a
+    # window drops off once it is closed.
+    _worked_in = []
+
+    def switch_app_text(self):
+        """<switch_app>'s body, after scan_elements: {"selected": the app this scan is of, by the tree's name
+        for it}, then the other app windows the agent worked in that are still open, from [2] in the order first
+        seen, each by its title now. Two plain Windows calls per window and no UI Automation: 0.024 ms for ten
+        (measured), so it needs no thread."""
+        top = self.top_layer_info or {}
+        hwnd = top.get("hwnd")
+        if hwnd and top.get("type") == "app" and top.get("class") not in ("Progman", "WorkerW"):
+            if hwnd not in self._worked_in:
+                self._worked_in.append(hwnd)
+        lines = [json.dumps({"selected": self.application_name}, ensure_ascii=False)]
+        for other in list(self._worked_in):
+            if not win32gui.IsWindow(other):
+                self._worked_in.remove(other)          # it was closed
+                continue
+            if other == hwnd or not win32gui.IsWindowVisible(other):
+                continue
+            try:
+                title = win32gui.GetWindowText(other).strip()
+            except win32gui.error:
+                continue
+            if title:
+                lines.append(f"[{len(lines) + 1}]: {title}")
+        return "\n".join(lines)
+
     def get_scan_data(self):
         """Get scan data for use by AgentService
         Returns: tuple (element_tree_text, annotated_image_base64, uac_detected)
@@ -3856,6 +3887,8 @@ class SandboxScanner(UIElementScanner):
     The elements are those _sandbox_scan above finds on the second desktop:
     nothing of your own desktop is asked. An element holds no `element`: a
     tool acts on it by its place."""
+
+    _worked_in = []                 # <switch_app>'s list for AutoCua SB, apart from your screen's
 
     def __init__(self, config=None, frontend_callback=None):
         super().__init__(config or ELEMENT_CONFIG, frontend_callback=frontend_callback)

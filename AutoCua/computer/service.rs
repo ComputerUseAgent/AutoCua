@@ -2024,6 +2024,20 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
         // Wrap element tree in proper tags
         formatted_element_tree = fstr(py, &[L("<element_tree>\n"), V(&element_tree_text), L("\n</element_tree>")])?;
 
+        // <switch_app> right before it, as the browser agent's <all_tabs>: the app this scan is of and the
+        // other apps the agent worked in (switch_app_text in windows/tree/element.py; only Windows' scanners
+        // keep that list). It rides with the tree, so a step with no tree has none. A failure there only
+        // leaves it out: it must never end a run.
+        let scanner = me.getattr("scanner")?;
+        if scanner.hasattr("switch_app_text")? {
+            if let Ok(apps) = scanner.call_method0("switch_app_text") {
+                formatted_element_tree = fstr(
+                    py,
+                    &[L("<switch_app>\n"), V(&apps), L("\n</switch_app>\n\n"), V(&formatted_element_tree)],
+                )?;
+            }
+        }
+
         // Skills are matched against the screen we JUST scanned, so they are
         // looked up here and nowhere else. A digest iteration never reaches
         // this branch, so it can no longer match skills against the previous
