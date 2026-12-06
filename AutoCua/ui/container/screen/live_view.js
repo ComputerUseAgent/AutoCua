@@ -14,7 +14,7 @@
 // ui/service.py): one request that keeps sending pictures, so they do not
 // ride on the scripts that drive the page. Where there is none, or it breaks,
 // the big box shows the screen box's own pictures, as they come. The list is
-// asked from /api/sandbox/opened while the box is open (a Mac gives one).
+// asked from /api/sandbox/opened while the box is open (a Mac or Windows gives one).
 // =====================================================================
 (function () {
     'use strict';

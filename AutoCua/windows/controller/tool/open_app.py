@@ -480,7 +480,7 @@ def open_in_sandbox(app_name: str) -> dict:
     def failed(message):
         return {"status": "error", "action": "tool", "tool": "open_app", "app": app_name, "message": message}
 
-    _, target = find_app(app_name)
+    display, target = find_app(app_name)
     if not target:
         return failed("No application found. Verify by typing the application name in the taskbar search. "
                       "If still not visible then download it or find an alternative.")
@@ -501,7 +501,7 @@ def open_in_sandbox(app_name: str) -> dict:
         return failed(f"'{app_name}' is a console program: it cannot show a window in AutoCua SB yet.")
 
     try:
-        opened = sandbox().launch(subprocess.list2cmdline([program] + arguments))
+        opened = sandbox().launch(subprocess.list2cmdline([program] + arguments), display or app_name)
     except SandboxError as e:
         return failed(f"'{app_name}' could not be started in AutoCua SB: {e}")
     if opened["window"]:

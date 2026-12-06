@@ -2018,11 +2018,14 @@ def sandbox_opened():
     """What is open on the second screen (AutoCua SB), for the list beside the
     page's big live view (container/screen/live_view.js): {"apps": [names]},
     the apps started there that still run. Empty while there is no second
-    display: asking never makes one. On macOS for now."""
+    display: asking never makes one. On macOS and Windows."""
     apps = []
-    if IS_MAC:
+    if IS_MAC or IS_WINDOWS:
         try:
-            from AutoCua.CUA_Sandbox.mac.service import running
+            if IS_MAC:
+                from AutoCua.CUA_Sandbox.mac.service import running
+            else:
+                from AutoCua.CUA_Sandbox.windows.service import running
             one = running()
             if one is not None:
                 apps = one.opened()

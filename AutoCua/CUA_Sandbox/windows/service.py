@@ -4,7 +4,8 @@ when the chat box's picker says AutoCua SB (ui/chat_input/sb_toggle.js).
 This file only makes the sandbox and keeps it. The second desktop is kept by
 the app itself: Win_CUA.rs beside this file is a part of the app's Rust module
 (AutoCua.agent_native.cua_sandbox). This file starts it once, starts a program
-on it (`launch`) and gives its pictures (`shot`, and `film` for the app's big
+on it (`launch`), lists the apps it started that have a window there (`opened`), and
+gives its pictures (`shot`, and `film` for the app's big
 live view, with the agent's mouse drawn into it). No program is built or started for it: until 2026-11-27 one was,
 Win_CUA.exe in the temp folder, and an antivirus took it for a threat. The
 desktop is made on the first AutoCua SB run and lives as long as this app:
@@ -17,12 +18,16 @@ service.py, hotkey/service.py, tool/open_app.py), and the scan is the Windows
 scanner's (SandboxScanner in windows/tree/element.py). They work there from a
 thread of their own that joins the second desktop.
 """
+import ctypes
 import io
 import json
 import math
+import os
 import threading
 import time
+from ctypes import wintypes
 
+import psutil
 from PIL import Image, ImageChops, ImageFilter
 
 try:
@@ -95,6 +100,40 @@ def _ask(function, *args):
         return function(*args)
     except RuntimeError as e:
         raise SandboxError(str(e)) from None
+
+
+# The second desktop's name (DESKTOP in Win_CUA.rs), and what lists its windows for `opened`.
+_DESKTOP = "AutoCuaAgent"
+_user32 = ctypes.WinDLL("user32", use_last_error=True)
+_user32.OpenDesktopW.restype = wintypes.HANDLE
+_user32.OpenDesktopW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+_EACH_WINDOW = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+_user32.EnumDesktopWindows.argtypes = [wintypes.HANDLE, _EACH_WINDOW, wintypes.LPARAM]
+_user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+_user32.IsWindowVisible.argtypes = [wintypes.HWND]
+_user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+
+
+def _window_owners():
+    """The process ids of the windows on show on the second desktop, minimized ones too. Asked by the
+    desktop's handle, so from any thread: none has to join it."""
+    desk = _user32.OpenDesktopW(_DESKTOP, 0, False, 0x0041)    # DESKTOP_READOBJECTS | DESKTOP_ENUMERATE
+    if not desk:
+        return set()
+    owners = set()
+
+    def each(hwnd, _):
+        if _user32.IsWindowVisible(hwnd):
+            pid = wintypes.DWORD()
+            _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            owners.add(pid.value)
+        return True
+
+    try:
+        _user32.EnumDesktopWindows(desk, _EACH_WINDOW(each), 0)
+    finally:
+        _user32.CloseDesktop(desk)
+    return owners
 
 
 def _eased(part):
@@ -198,6 +237,7 @@ class Sandbox:
 
     def __init__(self):
         self.screen = _ask(_desktop.start)   # where its picture sits on the screen: x0, y0, width, height
+        self._apps = []                      # (name, program file) of every app started here, in the order they came
         self._frame = None                   # the film: the newest picture taken for it
         self._came = threading.Condition()   # a picture came, or the mouse was sent somewhere: told to all who watch
         self._watchers = 0                   # how many watch the film now
@@ -218,9 +258,32 @@ class Sandbox:
         size = (self.screen["width"], self.screen["height"])
         return Image.frombytes("RGB", size, _ask(_desktop.shot), "raw", "BGRX")
 
-    def launch(self, command):
-        """Start a command line there: {"pid", "window", "exited"} (device_open in Win_CUA.rs)."""
-        return json.loads(_ask(_desktop.launch, command))
+    def launch(self, command, name=None):
+        """Start a command line there: {"pid", "window", "exited"} (device_open in Win_CUA.rs). `name`, the
+        app's name, goes in the list of what is open there (opened), with its program file: the command
+        line's first part, in quotes when it holds a space."""
+        started = json.loads(_ask(_desktop.launch, command))
+        if name:
+            program = command[1:command.find('"', 1)] if command.startswith('"') else command.split(" ")[0]
+            self._apps.append((name, os.path.normcase(program)))
+        return started
+
+    def opened(self):
+        """What is open on the second desktop, for the list beside the app's big live view: the names of the
+        apps started on it that have a window there, in the order they were started, each once, as the Mac's
+        sandbox gives them. A window of any process of the app's program file counts, not only of the one
+        started: Notepad's starts a second Notepad that takes the window, and ends (measured)."""
+        shown = set()
+        for pid in _window_owners():
+            try:
+                shown.add(os.path.normcase(psutil.Process(pid).exe()))
+            except psutil.Error:
+                pass                         # it has ended, or is not this user's to read
+        names = []
+        for name, program in list(self._apps):
+            if program in shown and name not in names:
+                names.append(name)
+        return names
 
     def _watched(self, by):
         """One more (or one fewer) watches the film. The first one starts the
