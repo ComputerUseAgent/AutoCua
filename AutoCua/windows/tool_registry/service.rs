@@ -492,9 +492,9 @@ fn main_tools<'py>(
                 "    1. Example: left_click {\"id\": 8, \"clicks\": 2}\n",
                 "    2. Sequence example: left_click {\"id\": 9, \"clicks\": 1}, left_click {\"id\": 10, \"clicks\": 1}",
             ))))?,
-        tool("right_click", &|| Ok(display(py, &[("id", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any()), ("clicks", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
+        tool("right_click", &|| Ok(display(py, &[("id", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "right mouse click, open context menu/options.\n",
-                "    1. Example: right_click {\"id\": 9 , \"clicks\": 1}",
+                "    1. Example: right_click {\"id\": 9}",
             ))))?,
         tool("input", &|| Ok(display(py, &[("id", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any()), ("text", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "replace an element's text with `text`: the field is cleared, then the whole string is inserted at once, exactly as given.\n",
@@ -739,7 +739,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     let defaults = display(py, &[
         ("reasoning", display(py, &[("thinking", &empty), ("memory", &empty), ("next_goal", &empty)])?.as_any()),
         ("left_click", display(py, &[("id", &zero), ("clicks", &one)])?.as_any()),
-        ("right_click", display(py, &[("id", &zero), ("clicks", &one)])?.as_any()),
+        ("right_click", display(py, &[("id", &zero)])?.as_any()),
         ("screenshot", display(py, &[("id", &zero)])?.as_any()),
         ("input", display(py, &[("id", &zero), ("text", &empty)])?.as_any()),
         ("typewrite", display(py, &[("text", &empty)])?.as_any()),
