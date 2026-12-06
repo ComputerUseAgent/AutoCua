@@ -10,11 +10,11 @@
 //! started on it use memory, the same as opening them on your main desktop.
 //!
 //! This file only makes the sandbox: the desktop, the apps on it, its pictures
-//! and the thread that works there. What the controller's tools do on it
-//! (typed text, keys, the scan, their orders, the pieces for the clicks) is
-//! not in this file: it is in AutoCua/windows/controller/tool/sandbox_tools.rs,
-//! which is taken in at the end of this file when the app's Rust module is
-//! built.
+//! and the thread that works there. What the controller's tools do on it (the
+//! clicks, typed text, keys, the scan) is not in this file: each tool does it
+//! in its own file under AutoCua/windows (controller/service.py,
+//! controller/hotkey/service.py, tree/element.py), from a thread of its own
+//! that joins the second desktop.
 //!
 //! This file is a part of the app's one Rust module (AutoCua.agent_native, as
 //! AutoCua.agent_native.cua_sandbox; lib.rs names the file, Windows only). It
@@ -32,13 +32,10 @@
 //!     start()          make the second desktop (once), give the picture's place
 //!     shot()           one picture of it
 //!     launch(command)  start a program on it
-//!     order(line)      pass an order of the controller's tools on to it: this
-//!                      file only carries it (see `Tools::order` in the tools'
-//!                      file)
 //!     stop()           end every app on it and let it go
 //! One thread of the app lives on the second desktop and answers them one at a
-//! time (device_loop): window messages, PrintWindow and UI Automation reach
-//! that desktop's windows only from a thread that has joined it. The desktop
+//! time (device_loop): PrintWindow reaches that desktop's windows only from a
+//! thread that has joined it. The desktop
 //! stays for as long as the app runs. When the app ends, however it ends,
 //! Windows closes the job and every app on the second desktop ends with it.
 
@@ -266,11 +263,6 @@ fn wide(text: &str) -> Vec<u16> {
 /// `what`, then the text of the last Windows error.
 fn last_error(what: &str) -> String {
     format!("{what}: {}", std::io::Error::last_os_error())
-}
-
-/// Text in quotes, for the reports.
-fn quote(text: &str) -> String {
-    format!("'{text}'")
 }
 
 // ---------------------------------------------------------------- the desktop
@@ -630,9 +622,6 @@ unsafe fn device_open(command: &str, job: Handle) -> Res<String> {
 enum Ask {
     Shot,
     Launch(String),
-    /// An order of the controller's tools (typed text, a key, the scan). It is
-    /// not this file's: the tools' file takes it (`Tools::order`).
-    Order(String),
 }
 
 enum Answer {
@@ -658,9 +647,7 @@ struct Device {
 static DEVICE: Mutex<Option<Device>> = Mutex::new(None);
 
 /// How long one request may take before Python is told it did not answer. A
-/// program is given 10 seconds to show a window, and a tool's order (a scan
-/// reads each new window a few times, a text is typed in pieces) ends well
-/// inside this.
+/// program is given 10 seconds to show a window: this is well beyond that.
 const ASK_TIMEOUT: Duration = Duration::from_secs(120);
 
 const STOPPED: &str = "AutoCua SB's desktop has stopped";
@@ -685,14 +672,6 @@ unsafe fn device_loop(desk: usize, job: usize, asked: Receiver<(Ask, Sender<Repl
         let _ = ready.send(Err(last_error("could not join the second desktop")));
         return;
     }
-    // What the controller tools' orders keep between them: made here, on the thread that has joined the desktop.
-    let mut tools = match Tools::new() {
-        Ok(tools) => tools,
-        Err(e) => {
-            let _ = ready.send(Err(e));
-            return;
-        }
-    };
     if ready.send(Ok([frames.x0, frames.y0, frames.width, frames.height])).is_err() {
         return;
     }
@@ -704,13 +683,6 @@ unsafe fn device_loop(desk: usize, job: usize, asked: Receiver<(Ask, Sender<Repl
         let reply = match ask {
             Ask::Shot => capture(&frames).map(Answer::Picture),
             Ask::Launch(command) => device_open(command.trim(), job as Handle).map(Answer::Json),
-            Ask::Order(line) => tools
-                .order(&line)
-                .unwrap_or_else(|| {
-                    let word = line.split_whitespace().next().unwrap_or("");
-                    Err(format!("{} is no order of the second desktop", quote(word)))
-                })
-                .map(Answer::Json),
         };
         let _ = tell.send(reply); // nobody waits any more: the next one may
     }
@@ -853,14 +825,6 @@ fn launch(py: Python<'_>, command: String) -> PyResult<String> {
 }
 
 #[pyfunction]
-#[doc = "Pass one order of the controller's tools on to the second desktop's thread and\n\
-give its answer, as text. The orders are not this file's (typed text, a key, the\n\
-scan: see Tools::order in windows/controller/tool/sandbox_tools.rs)."]
-fn order(py: Python<'_>, line: String) -> PyResult<String> {
-    json_answer(ask(py, Ask::Order(line))?)
-}
-
-#[pyfunction]
 #[doc = "Whether the second desktop is up."]
 fn running() -> bool {
     DEVICE.lock().map(|device| device.as_ref().is_some_and(|up| !up.worker.is_finished())).unwrap_or(false)
@@ -882,13 +846,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(start, m)?)?;
     m.add_function(wrap_pyfunction!(shot, m)?)?;
     m.add_function(wrap_pyfunction!(launch, m)?)?;
-    m.add_function(wrap_pyfunction!(order, m)?)?;
     m.add_function(wrap_pyfunction!(running, m)?)?;
     m.add_function(wrap_pyfunction!(stop, m)?)?;
     Ok(())
 }
 
-// What the controller's tools do on the second desktop (typed text, keys, the scan, their orders and the
-// pieces for the clicks) is not this file's. It is in the tools' own file, taken in here when the app's
-// Rust module is built.
-include!("../../windows/controller/tool/sandbox_tools.rs");

@@ -141,9 +141,9 @@ class ControllerView:
         """Where the agent works: 'sandbox' (AutoCua SB, a desktop of its own,
         CUA_Sandbox/windows/service.py) or 'full' (the user's own screen). The
         main driver sets it. In AutoCua SB each screen tool does its work
-        there, by the sandbox branch in the tool itself (typewrite, hotkey,
-        open_app so far), and the user's keys and buttons are never touched,
-        on Stop either."""
+        there, by the sandbox branch in the tool itself (left_click,
+        right_click, typewrite, hotkey, open_app so far), and the user's
+        mouse, keys and buttons are never touched, on Stop either."""
         return self._control
 
     @control.setter
@@ -159,8 +159,9 @@ class ControllerView:
         from an AutoCua SB run opened Character Map there), and so do the
         coder's shell and the browser agent's browser."""
         kind = action_item.get("type")
-        if kind in ("left_click", "right_click", "input", "scroll", "screenshot"):
-            message = f"{kind} does not work in AutoCua SB yet. open_app, typewrite and hotkey work there so far."
+        if kind in ("input", "scroll", "screenshot"):
+            message = (f"{kind} does not work in AutoCua SB yet. open_app, left_click, right_click, typewrite "
+                       "and hotkey work there so far.")
         elif kind == "shell":
             message = ("shell does not work in AutoCua SB yet: the programs it starts would open on the user's "
                        "own screen. Use open_app to open an app.")
@@ -567,8 +568,8 @@ class ControllerView:
                     continue
 
                 # AutoCua SB: a tool that does not work on the agent's own
-                # desktop yet says so. The ones that do (typewrite, hotkey,
-                # open_app) have their sandbox branch where the tool is.
+                # desktop yet says so. The ones that do (left_click, right_click,
+                # typewrite, hotkey, open_app) have their sandbox branch where the tool is.
                 if self._control == 'sandbox':
                     refused = self._not_in_sandbox(action_item)
                     if refused:

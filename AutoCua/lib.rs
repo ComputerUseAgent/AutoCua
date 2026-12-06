@@ -2368,12 +2368,9 @@ pub mod agent_conversation {
 /// AutoCua SB's second desktop on Windows
 /// (AutoCua/CUA_Sandbox/windows/Win_CUA.rs): the desktop itself, its picture
 /// and a program started on it, called from
-/// CUA_Sandbox/windows/service.py. Win_CUA.rs takes in
-/// AutoCua/windows/controller/tool/sandbox_tools.rs at its end (include!):
-/// what the controller's tools do on that desktop (typed text, keys, the
-/// scan). It runs inside the app: no program of its own is built or started
-/// for it. Windows only: both files are Windows' own calls, and the other
-/// systems' builds leave them out. The #[path] lets Win_CUA.rs keep its name
+/// CUA_Sandbox/windows/service.py. It runs inside the app: no program of its
+/// own is built or started for it. Windows only: the file is Windows' own
+/// calls, and the other systems' builds leave it out. The #[path] lets Win_CUA.rs keep its name
 /// and its folder.
 #[cfg(windows)]
 #[path = "CUA_Sandbox/windows/Win_CUA.rs"]

@@ -1,8 +1,10 @@
 import contextlib
 import ctypes
 import logging
+import threading
 import time
 import warnings
+from ctypes import wintypes
 warnings.filterwarnings("ignore", category=SyntaxWarning, module="pywinauto")
 import win32api
 import win32con
@@ -184,6 +186,813 @@ def _restore_clipboard(saved):
                     pass
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------------------
+# AutoCua SB: the left click on the agent's own desktop (see _sandbox_click)
+# ---------------------------------------------------------------------------
+# No real mouse reaches that desktop: real input only reaches the desktop you
+# see. So the click is given straight to the app, the way that kind of app
+# takes one. Each way was measured on a hidden desktop before it was written:
+#   - a classic control, a web page, an Electron app: the mouse messages a real
+#     click ends up as, POSTED to the window at the point;
+#   - the title bar's buttons and a classic menu bar: by their meaning (close,
+#     maximize, open this menu). The messages of a real press there leave the
+#     app waiting for a mouse button that never comes up: it then read nothing
+#     more until it was ended;
+#   - an item of an open classic menu: the same mouse messages, which a menu
+#     reads as a place on the screen;
+#   - a WinUI app (Paint, the bars of Notepad): pressed through UI Automation.
+#     Its content takes no mouse messages at all, posted or sent.
+# Points are the real pixels of the screen, as the scan gives them. For an old
+# app that Windows draws larger, Windows itself changes the point of a message
+# on its way there (measured), so nothing is converted here.
+_dwmapi = ctypes.WinDLL("dwmapi")
+_SB_DESKTOP = "AutoCuaAgent"    # the second desktop's name (DESKTOP in CUA_Sandbox/windows/Win_CUA.rs)
+
+_WM_CANCELMODE, _WM_MOUSEACTIVATE, _WM_NCHITTEST, _WM_NCLBUTTONDBLCLK = 0x001F, 0x0021, 0x0084, 0x00A3
+_WM_KEYDOWN, _WM_KEYUP, _WM_SYSCOMMAND, _MN_GETHMENU, _WM_GETTITLEBARINFOEX = 0x0100, 0x0101, 0x0112, 0x01E1, 0x033F
+_WM_MOUSEMOVE, _WM_LBUTTONDOWN, _WM_LBUTTONUP, _WM_LBUTTONDBLCLK = 0x0200, 0x0201, 0x0202, 0x0203
+_WM_RBUTTONDOWN, _WM_RBUTTONUP, _WM_CONTEXTMENU = 0x0204, 0x0205, 0x007B
+_WM_CLOSE, _WM_CHAR, _WM_SYSKEYDOWN, _WM_SYSKEYUP = 0x0010, 0x0102, 0x0104, 0x0105
+_SC_MINIMIZE, _SC_MAXIMIZE, _SC_CLOSE, _SC_KEYMENU, _SC_RESTORE = 0xF020, 0xF030, 0xF060, 0xF100, 0xF120
+# The parts of a window, as its own answer to "what of you is at this point?" (WM_NCHITTEST) names them.
+_SEE_THROUGH, _CLIENT, _CAPTION, _SYSTEM_MENU, _MENU_BAR, _H_SCROLL, _V_SCROLL = -1, 1, 2, 3, 5, 6, 7
+_MINIMIZE, _MAXIMIZE, _CLOSE, _HELP = 8, 9, 20, 21
+_EX_TOPMOST, _EX_TRANSPARENT, _EX_LAYERED, _EX_NOACTIVATE = 0x8, 0x20, 0x80000, 0x08000000
+_MENU_CLASS = "#32768"          # the class of the window an open classic menu is
+_IN_MENU = 0x4                  # set in a thread's state while one of its menus is open
+
+
+class _GuiThreadInfo(ctypes.Structure):
+    """GUITHREADINFO: where a thread's windows have the focus, the mouse or an open menu."""
+    _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD), ("hwndActive", wintypes.HWND),
+                ("hwndFocus", wintypes.HWND), ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
+                ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND), ("rcCaret", wintypes.RECT)]
+
+
+class _TitleBarInfo(ctypes.Structure):
+    """TITLEBARINFOEX: the state and the place of a title bar, a spare, and its Minimize, Maximize, Help and
+    Close buttons."""
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcTitleBar", wintypes.RECT), ("rgstate", wintypes.DWORD * 6),
+                ("rgrect", wintypes.RECT * 6)]
+
+
+class _ComboInfo(ctypes.Structure):
+    """COMBOBOXINFO: the parts of a combo box. hwndList is its drop-down list."""
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcItem", wintypes.RECT), ("rcButton", wintypes.RECT),
+                ("stateButton", wintypes.DWORD), ("hwndCombo", wintypes.HWND), ("hwndItem", wintypes.HWND),
+                ("hwndList", wintypes.HWND)]
+
+
+_HWND, _HANDLE, _BOOL, _UINT, _INT = wintypes.HWND, ctypes.c_void_p, wintypes.BOOL, wintypes.UINT, ctypes.c_int
+for _name, _gives, _takes in (
+        ("OpenDesktopW", _HANDLE, (wintypes.LPCWSTR, wintypes.DWORD, _BOOL, wintypes.DWORD)),
+        ("SetThreadDesktop", _BOOL, (_HANDLE,)),
+        ("CloseDesktop", _BOOL, (_HANDLE,)),
+        ("SetThreadDpiAwarenessContext", _HANDLE, (_HANDLE,)),
+        ("GetTopWindow", _HWND, (_HWND,)),
+        ("GetWindow", _HWND, (_HWND, _UINT)),
+        ("GetAncestor", _HWND, (_HWND, _UINT)),
+        ("SetActiveWindow", _HWND, (_HWND,)),
+        ("IsWindow", _BOOL, (_HWND,)),
+        ("IsWindowVisible", _BOOL, (_HWND,)),
+        ("IsWindowEnabled", _BOOL, (_HWND,)),
+        ("IsIconic", _BOOL, (_HWND,)),
+        ("IsZoomed", _BOOL, (_HWND,)),
+        ("GetWindowRect", _BOOL, (_HWND, ctypes.POINTER(wintypes.RECT))),
+        ("GetClientRect", _BOOL, (_HWND, ctypes.POINTER(wintypes.RECT))),
+        ("ScreenToClient", _BOOL, (_HWND, ctypes.POINTER(wintypes.POINT))),
+        ("GetClassNameW", _INT, (_HWND, wintypes.LPWSTR, _INT)),
+        ("GetWindowTextW", _INT, (_HWND, wintypes.LPWSTR, _INT)),
+        ("GetWindowLongPtrW", ctypes.c_ssize_t, (_HWND, _INT)),
+        ("SetWindowLongPtrW", ctypes.c_ssize_t, (_HWND, _INT, ctypes.c_ssize_t)),
+        ("GetClassLongPtrW", ctypes.c_size_t, (_HWND, _INT)),
+        ("GetLayeredWindowAttributes", _BOOL, (_HWND, _HANDLE, ctypes.POINTER(ctypes.c_ubyte),
+                                               ctypes.POINTER(wintypes.DWORD))),
+        ("SendMessageTimeoutW", ctypes.c_ssize_t, (_HWND, _UINT, wintypes.WPARAM, wintypes.LPARAM, _UINT, _UINT,
+                                                   ctypes.POINTER(ctypes.c_size_t))),
+        ("PostMessageW", _BOOL, (_HWND, _UINT, wintypes.WPARAM, wintypes.LPARAM)),
+        ("GetWindowThreadProcessId", wintypes.DWORD, (_HWND, ctypes.POINTER(wintypes.DWORD))),
+        ("GetGUIThreadInfo", _BOOL, (wintypes.DWORD, ctypes.POINTER(_GuiThreadInfo))),
+        ("AttachThreadInput", _BOOL, (wintypes.DWORD, wintypes.DWORD, _BOOL)),
+        ("SetWindowPos", _BOOL, (_HWND, _HWND, _INT, _INT, _INT, _INT, _UINT)),
+        ("GetMenu", _HANDLE, (_HWND,)),
+        ("GetSubMenu", _HANDLE, (_HANDLE, _INT)),
+        ("GetMenuState", _UINT, (_HANDLE, _UINT, _UINT)),
+        ("MenuItemFromPoint", _INT, (_HWND, _HANDLE, wintypes.POINT)),
+        ("GetComboBoxInfo", _BOOL, (_HWND, ctypes.POINTER(_ComboInfo))),
+        ("MapVirtualKeyW", _UINT, (_UINT, _UINT)),
+        ("FindWindowExW", _HWND, (_HWND, _HWND, wintypes.LPCWSTR, wintypes.LPCWSTR)),
+        ("VkKeyScanW", ctypes.c_short, (wintypes.WCHAR,)),
+        ("GetKeyboardState", _BOOL, (ctypes.c_void_p,)),
+        ("SetKeyboardState", _BOOL, (ctypes.c_void_p,)),
+):
+    _function = getattr(_user32, _name)
+    _function.restype, _function.argtypes = _gives, list(_takes)
+_dwmapi.DwmGetWindowAttribute.argtypes = [_HWND, wintypes.DWORD, _HANDLE, wintypes.DWORD]
+_kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+
+
+class _NotDone(Exception):
+    """What a tool was asked to do on the second desktop was not done (a click, typed text, a key). The words
+    say why, for the model."""
+
+
+def _on_second_desktop(work, limit=30):
+    """Run work() on a thread of its own that has joined the agent's desktop, and give back what it gives. A
+    window takes messages only from a thread of its own desktop, and the app's own threads are on yours.
+    The tools of AutoCua SB do their work there this way: the clicks and typed text (this file), the keys
+    (hotkey/service.py) and the scan (SandboxScanner in windows/tree/element.py)."""
+    desk = _user32.OpenDesktopW(_SB_DESKTOP, 0, False, 0x10000000)
+    if not desk:
+        raise _NotDone("the second desktop is not there")
+    out = {}
+
+    def run():
+        try:
+            _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))    # counts in real pixels, as the scan does
+            if not _user32.SetThreadDesktop(desk):
+                raise _NotDone("the second desktop could not be joined: " + ctypes.FormatError(ctypes.get_last_error()))
+            out["value"] = work()
+        except BaseException as e:
+            out["error"] = e
+
+    thread = threading.Thread(target=run, name="autocua-sb", daemon=True)
+    thread.start()
+    thread.join(limit)
+    if thread.is_alive():
+        thread.gave_up = True                       # what it has not clicked yet, it must not click later
+        raise _NotDone("the app there did not answer in time")           # the thread keeps the desktop's handle
+    # Windows closes the handle only once the thread is really gone, which is a moment after join() on
+    # a Python before 3.13: so it is tried again for that moment.
+    _sb_wait(0.2, lambda: _user32.CloseDesktop(desk))
+    if "error" in out:
+        raise out["error"]
+    return out.get("value")
+
+
+def _sb_ask(hwnd, message, wparam=0, lparam=0, wait=1000):
+    """A question SENT to a window, and its answer. None when it gives none in time: its app is busy, or the
+    window has gone."""
+    answer = ctypes.c_size_t()
+    if not _user32.SendMessageTimeoutW(hwnd, message, wparam, lparam, 0x0002, wait, ctypes.byref(answer)):
+        return None
+    return ctypes.c_ssize_t(answer.value).value
+
+
+def _sb_still_wanted():
+    """An error when the tool has stopped waiting for this click, because the app held it up for too long
+    (_on_second_desktop). The model was told the click was not made, so it must not be made late."""
+    if getattr(threading.current_thread(), "gave_up", False):
+        raise _NotDone("this click was given up")
+
+
+def _sb_post(hwnd, message, wparam=0, lparam=0):
+    """One message POSTED to a window: it waits in the app's line with the rest, and the call is back at
+    once. A click is never SENT: a sent "button up" came back only 1.5 s later on a button that opens a
+    dialog (measured)."""
+    if message not in (_WM_LBUTTONUP, _WM_RBUTTONUP, _WM_KEYUP):    # a press that went always gets its "up"
+        _sb_still_wanted()
+    if not _user32.PostMessageW(hwnd, message, wparam, lparam):
+        raise _NotDone("Windows did not let the click through to the app: " + ctypes.FormatError(ctypes.get_last_error()))
+
+
+def _sb_wait(seconds, met):
+    """Wait until met() says yes, looking every few milliseconds. False when it has not in time."""
+    end = time.monotonic() + seconds
+    while not met():
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.005)
+    return True
+
+
+def _sb_word(x, y):
+    """A point as the one number a mouse message carries it in."""
+    return ((y & 0xFFFF) << 16) | (x & 0xFFFF)
+
+
+def _sb_text(read, hwnd):
+    text = ctypes.create_unicode_buffer(256)
+    read(hwnd, text, 256)
+    return text.value
+
+
+def _sb_class(hwnd):
+    return _sb_text(_user32.GetClassNameW, hwnd)
+
+
+def _sb_title(hwnd):
+    """A window's title, in quotes, for an answer."""
+    return "'" + _sb_text(_user32.GetWindowTextW, hwnd) + "'"
+
+
+def _sb_name(hwnd):
+    """What a control is called in an answer: its own text, or its kind when it has none."""
+    text = _sb_text(_user32.GetWindowTextW, hwnd).replace("&", "").strip()
+    return f"'{text}'" if text else f"the '{_sb_class(hwnd)}' there"
+
+
+def _sb_style(hwnd):
+    return _user32.GetWindowLongPtrW(hwnd, -20)     # its extended style
+
+
+def _sb_thread(hwnd):
+    return _user32.GetWindowThreadProcessId(hwnd, None)
+
+
+def _sb_holds(hwnd, x, y, inside=False):
+    """Whether a window holds a point of the screen: in its whole box, or only in its own inside (its client
+    area)."""
+    box, at = wintypes.RECT(), wintypes.POINT(x, y)
+    if inside:
+        if not (_user32.ScreenToClient(hwnd, ctypes.byref(at)) and _user32.GetClientRect(hwnd, ctypes.byref(box))):
+            return False
+    elif not _user32.GetWindowRect(hwnd, ctypes.byref(box)):
+        return False
+    return box.left <= at.x < box.right and box.top <= at.y < box.bottom
+
+
+def _sb_click_through(hwnd):
+    """A window a click goes straight through, to what lies under it: Chromium lays one over its whole page."""
+    style = _sb_style(hwnd)
+    return bool(style & _EX_LAYERED and style & _EX_TRANSPARENT)
+
+
+def _sb_windows():
+    """The top-level windows of this thread's desktop that are on show, the one in front first, as the
+    sandbox's picture counts them (is_shown in CUA_Sandbox/windows/Win_CUA.rs): visible, not minimized, not
+    hidden by Windows itself, not fully clear, of some size, and no empty taskbar. The Windows 11 taskbar
+    draws with XAML, which runs on the main desktop only: on the second its window is there, but black."""
+    found, hwnd = [], _user32.GetTopWindow(None)
+    for _ in range(5000):
+        if not hwnd:
+            break
+        cloaked, alpha, flags, box = wintypes.DWORD(), ctypes.c_ubyte(), wintypes.DWORD(), wintypes.RECT()
+        hidden = _dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), 4) == 0 and cloaked.value
+        clear = (_sb_style(hwnd) & _EX_LAYERED
+                 and _user32.GetLayeredWindowAttributes(hwnd, None, ctypes.byref(alpha), ctypes.byref(flags))
+                 and flags.value & 2 and alpha.value == 0)
+        empty = (_sb_class(hwnd) in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd") and not _user32.FindWindowExW(
+            hwnd, None, "Windows.UI.Composition.DesktopWindowContentBridge", None))
+        sized = _user32.GetWindowRect(hwnd, ctypes.byref(box)) and box.right > box.left and box.bottom > box.top
+        if (_user32.IsWindowVisible(hwnd) and not _user32.IsIconic(hwnd) and not hidden and not clear
+                and not empty and sized):
+            found.append(hwnd)
+        hwnd = _user32.GetWindow(hwnd, 2)           # the next one down
+    return found
+
+
+def _sb_answers(hwnd):
+    """Whether a window's app answers. One that is busy for a moment is waited for, up to 3 seconds: an app
+    just opened by the call before is often still loading. A click posted to a hung app is not lost: it
+    acted 30 s later, when the app woke (measured). So a hung app gets no click."""
+    end = time.monotonic() + 3.0
+    while _sb_ask(hwnd, 0, wait=200) is None:       # message 0 asks for nothing
+        if not _user32.IsWindow(hwnd) or time.monotonic() >= end:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def _sb_frame(hwnd):
+    """A window's frame as it is drawn, without the resize borders nobody sees: [left, top, right, bottom]."""
+    box = wintypes.RECT()
+    if _dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(box), ctypes.sizeof(box)) != 0:
+        _user32.GetWindowRect(hwnd, ctypes.byref(box))
+    return [box.left, box.top, box.right, box.bottom]
+
+
+def _sb_is_app_window(hwnd):
+    """An app's own window: titled and at least 100 by 100, as the agent's open_app counts them, and not
+    the desktop or a taskbar. Explorer's own windows come up on a new desktop too: those are not."""
+    left, top, right, bottom = _sb_frame(hwnd)
+    return bool(_sb_text(_user32.GetWindowTextW, hwnd).strip() and right - left >= 100 and bottom - top >= 100
+                and _sb_class(hwnd) not in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"))
+
+
+def _sb_key_target():
+    """Where typed text and keys go: the app window in front on the second desktop, and in it the window
+    that has the keyboard focus (the text area with the cursor), or the app's window when it names none.
+    Gives (the app's window, the window to send to)."""
+    top = next((hwnd for hwnd in _sb_windows() if _sb_is_app_window(hwnd)), None)
+    if top is None:
+        raise _NotDone("no app is open in AutoCua SB to type in: open one first")
+    if not _sb_answers(top):
+        raise _NotDone(f"{_sb_title(top)} does not answer")
+    info = _sb_gui(_sb_thread(top))
+    return top, (info.hwndFocus if info is not None and info.hwndFocus else top)
+
+
+def _sb_read_out(hwnd, gap, turns):
+    """Time for an app to read what was POSTED to it: its thread comes round to its messages `turns` times,
+    `gap` seconds apart. A busy app is waited for, up to 3 seconds. False when it had not had its turns by
+    then: what was posted may still be unread. A window that has gone has read it (a key that closes it)."""
+    end, had = time.monotonic() + 3.0, 0
+    while had < turns:
+        if not _user32.IsWindow(hwnd):
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(gap)
+        if _sb_ask(hwnd, 0, wait=200) is not None:
+            had += 1
+    return True
+
+
+def _sb_key_word(key, extended=False, alt=False, up=False):
+    """The last word of a key message: one press, the key's place on the keyboard, and the marks for an
+    extended key (the arrows, Home, Delete and so on), for Alt held, and for the key going up."""
+    word = 1 | (_user32.MapVirtualKeyW(key, 0) & 0xFF) << 16
+    return word | (1 << 24 if extended else 0) | (1 << 29 if alt else 0) | (3 << 30 if up else 0)
+
+
+def _sb_type(text):
+    """typewrite on the second desktop: `text` typed into the app in front, where its cursor is. Gives the
+    app's title. How each part goes was measured on 2026-11-27 (Notepad, a classic edit box, a classic form):
+      - A letter is the character message a keyboard's typing ends up as, SENT: the app has taken it before
+        the next goes. Posted all at once (the first way), the tool was back while the app still read the
+        text: 300 characters and a "ctrl+s" in the same turn came out scrambled and unsaved in Notepad.
+      - A line end or a Tab is the key's own press, POSTED, so the app makes of it what it makes of a real
+        press: a new line, the next field of a form, its OK button. Then the app gets a moment to read it,
+        and the rest goes where the cursor is by then. Sent like a letter, a classic form did not move to
+        its next field; posted with no wait, the line end landed after the letters that follow it.
+      - A control character is dropped: a keyboard makes one only from Ctrl and a letter, and an edit box
+        reads it as that shortcut (0x16 is Ctrl+V: it would paste the user's clipboard there)."""
+    top, focus = _sb_key_target()
+    units = [unit for unit in memoryview(text.replace("\r\n", "\n").replace("\n", "\r").encode("utf-16-le")).cast("H")
+             if (unit >= 0x20 and unit != 0x7F) or unit in (0x0D, 0x09)]
+    for at, unit in enumerate(units):
+        a_key = unit in (0x0D, 0x09)
+        if a_key:
+            pressed = _user32.PostMessageW(focus, _WM_KEYDOWN, unit, _sb_key_word(unit))
+            _user32.PostMessageW(focus, _WM_KEYUP, unit, _sb_key_word(unit, up=True))
+            taken = bool(pressed) and _sb_read_out(focus, 0.01, 3)   # not read in time: the letters after it would come first
+        else:
+            taken = _sb_ask(focus, _WM_CHAR, unit, 1, wait=3000) is not None
+        typed = at + taken
+        if taken and typed == len(units):
+            break
+        if taken and a_key:
+            try:
+                top, focus = _sb_key_target()       # the press may have moved the cursor, or closed its window
+            except _NotDone as e:
+                raise _NotDone(f"{e}: {typed} of {len(units)} characters were typed") from None
+        elif not taken or not _user32.IsWindow(focus):
+            why = ("the place it was typed in has closed" if not _user32.IsWindow(focus)
+                   else "the app stopped taking the text")
+            raise _NotDone(f"{why}: {typed} of {len(units)} characters were typed")
+    return _sb_title(top)
+
+
+def _sb_window_at(hwnd, x, y, greyed, depth=0):
+    """The window inside `hwnd` that takes a click at a point, and the part of it there, found the way
+    Windows finds it for a real click: the windows inside come first, the one on top first; one that is
+    greyed out is passed by (and noted in `greyed`), and so is one that says "not me, what is under me" (a
+    group box does, for the boxes it frames). None when `hwnd` itself says that.
+
+    A plainer walk took the group box for every control inside one (24 of 47 places on Remote Desktop
+    Connection, measured), and a click on a group box does nothing."""
+    if depth < 64 and _sb_holds(hwnd, x, y, inside=True):      # a window shows the windows inside it only in its own inside
+        child = _user32.GetWindow(hwnd, 5)                     # its first child: the one on top
+        for _ in range(5000):
+            if not child:
+                break
+            if _user32.IsWindowVisible(child) and _sb_holds(child, x, y) and not _sb_click_through(child):
+                if not _user32.IsWindowEnabled(child):
+                    greyed.append(child)
+                else:
+                    found = _sb_window_at(child, x, y, greyed, depth + 1)
+                    if found:
+                        return found
+            child = _user32.GetWindow(child, 2)
+    part = _sb_ask(hwnd, _WM_NCHITTEST, 0, _sb_word(x, y))
+    if part is None:
+        raise _NotDone(f"{_sb_name(hwnd)} does not answer")
+    part = ctypes.c_int(part).value
+    return None if part == _SEE_THROUGH else (hwnd, part)
+
+
+def _sb_is_inside(inner, outer):
+    """Whether window `inner` lies inside window `outer`, at any depth."""
+    hwnd = inner
+    for _ in range(64):
+        hwnd = _user32.GetAncestor(hwnd, 1)         # its parent
+        if not hwnd or hwnd == outer:
+            break
+    return hwnd == outer
+
+
+def _sb_gui(thread):
+    """Where a thread's windows have the focus, the mouse or an open menu. None for a thread with no windows."""
+    info = _GuiThreadInfo(cbSize=ctypes.sizeof(_GuiThreadInfo))
+    return info if thread and _user32.GetGUIThreadInfo(thread, ctypes.byref(info)) else None
+
+
+def _sb_in_menu(thread):
+    info = _sb_gui(thread)
+    return bool(info is not None and info.flags & _IN_MENU)
+
+
+def _sb_menu_open():
+    """Whether a classic menu is open on the second desktop."""
+    return any(_sb_class(hwnd) == _MENU_CLASS for hwnd in _sb_windows())
+
+
+def _sb_is_list_of(drop_down, combo):
+    """Whether `drop_down` is the drop-down list of the combo box `combo`."""
+    info = _ComboInfo(cbSize=ctypes.sizeof(_ComboInfo))
+    return bool(_user32.GetComboBoxInfo(combo, ctypes.byref(info))) and info.hwndList == drop_down
+
+
+def _sb_close_pop_ups(target):
+    """Close what a click beside it closes: every open classic menu, and an open drop-down list. It must be
+    done before the click.
+      - An app with a menu open reads the point of ANY mouse message as a place on the screen: a click meant
+        for a button ran the menu item that lay at those numbers (measured).
+      - An open drop-down list holds the mouse of its app: a real click anywhere goes to the list first, and
+        it closes. Here the click goes straight to its window, so the list is told what Windows tells it when
+        its app loses the mouse (it closed in 2 ms, measured). Left open, its app ignored "maximize" and its
+        own menu bar (measured). The list stays for a click in it, and for one on its own combo box, which
+        closes it itself.
+    Gives the window the click's mouse messages go to: `target`, or the window that holds the mouse for it
+    (see below)."""
+    takes = target
+    for thread in sorted({_sb_thread(hwnd) for hwnd in _sb_windows()} | {_sb_thread(target)}):
+        info = _sb_gui(thread)
+        if info is None:
+            continue
+        held = info.hwndCapture
+        if info.flags & _IN_MENU:
+            owner = info.hwndMenuOwner or info.hwndActive
+            _sb_ask(owner, _WM_CANCELMODE)          # answered in about 1 ms, and the menu is gone (measured)
+            if not _sb_wait(0.5, lambda: not _sb_in_menu(thread)):
+                raise _NotDone(f"a menu is open in {_sb_title(owner)} and did not close: nothing was clicked")
+        elif held and held != target and not _sb_is_inside(target, held) and not _sb_is_list_of(held, target):
+            if thread == _sb_thread(target) and _sb_style(_user32.GetAncestor(target, 2)) & _EX_NOACTIVATE:
+                # The click is in a pop-up of an app that holds the mouse in another of its windows: a WPF
+                # app does while a list or a menu of it is open. It reads the click in that window, where
+                # Windows gives it a real one. Posted to the list's own window, the item was picked and
+                # the list stayed open; told "you lost the mouse" first, the list closed with nothing
+                # picked (both measured on PowerShell ISE).
+                takes = held
+            else:
+                _sb_ask(held, _WM_CANCELMODE)
+                _sb_wait(0.3, lambda: getattr(_sb_gui(thread), "hwndCapture", None) != held)
+    return takes
+
+
+def _sb_bring_forward(top):
+    """What a click does to the window it lands in, before the app reads it: that window becomes the one its
+    app works in, and it comes in front of the others, with the window that owns it.
+
+    On a desktop nobody sees, Windows has no window "in front" to hand that to, and the usual calls change
+    nothing there (SetForegroundWindow, BringWindowToTop, SetWindowPos to the top: all measured). What does
+    work: the window is made "always on top" and plain again, which leaves it in front of the plain windows.
+    The app is not waited for (a hung one held the same call without that flag for 22 s, measured). The
+    next picture shows the window on top, and typed text goes to it: typewrite and hotkey take the app
+    window in front."""
+    if _sb_style(top) & _EX_NOACTIVATE:
+        return                                      # a drop-down list, a tool tip: a click brings none of those forward
+    # An app with several windows works in one of them at a time.
+    me, theirs = _kernel32.GetCurrentThreadId(), _sb_thread(top)
+    info = _sb_gui(theirs)
+    if info is not None and info.hwndActive != top and _user32.AttachThreadInput(me, theirs, True):
+        _user32.SetActiveWindow(top)                # this waits for the app, with no limit of its own
+        _user32.AttachThreadInput(me, theirs, False)
+        _sb_still_wanted()
+
+    def plain(hwnd):
+        return not _sb_style(hwnd) & _EX_TOPMOST
+
+    if not plain(top) or next((hwnd for hwnd in _sb_windows() if plain(hwnd)), None) == top:
+        return                                      # it is in front already
+    owner = _user32.GetAncestor(top, 3)             # the window that owns it, at the root
+    keep = 0x0001 | 0x0002 | 0x0010 | 0x4000        # its size, its place, not active, do not wait for its app
+    for hwnd in (owner, top):
+        if hwnd and plain(hwnd) and (hwnd == top or owner != top):
+            _user32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, keep)       # always on top
+            _user32.SetWindowPos(hwnd, ctypes.c_void_p(-2), 0, 0, 0, 0, keep)       # plain again
+
+
+def _sb_post_click(target, x, y, clicks, right=False):
+    """The mouse messages of one, two or three left clicks at a point, POSTED to the window that takes
+    them, all at once: the pointer comes there, and for each click the button goes down and up. The second
+    press of a double click is the "double click" message for a window that asks for those, as Windows
+    makes it from a real one: two plain clicks never became a double click on a classic control, and a
+    "double click" alone is a single click to Chromium (both measured).
+    A right click is the right button down and up. On its "up" the app (or Windows for it) asks the window
+    for its menu, as after a real one."""
+    at = wintypes.POINT(x, y)
+    _user32.ScreenToClient(target, ctypes.byref(at))            # counted from the corner of the window's inside
+    word = _sb_word(at.x, at.y)
+    doubles = _user32.GetClassLongPtrW(target, -26) & 0x0008    # its class asks for "double click" messages
+    _sb_post(target, _WM_MOUSEMOVE, 0, word)
+    if right:
+        _sb_post(target, _WM_RBUTTONDOWN, 2, word)  # 2: the right button is down
+        _sb_post(target, _WM_RBUTTONUP, 0, word)
+        return
+    for click in range(1, clicks + 1):
+        _sb_post(target, _WM_LBUTTONDBLCLK if click == 2 and doubles else _WM_LBUTTONDOWN, 1, word)
+        _sb_post(target, _WM_LBUTTONUP, 0, word)    # always with its "up": a press alone leaves the button held down
+
+
+def _sb_title_bar(hwnd):
+    """A window's title bar as Windows draws it: the state and the place of its buttons, in the real pixels
+    of the screen (for an old app that Windows draws larger too, measured). None for a window that tells
+    none."""
+    info = _TitleBarInfo(cbSize=ctypes.sizeof(_TitleBarInfo))
+    if _sb_ask(hwnd, _WM_GETTITLEBARINFOEX, 0, ctypes.addressof(info)) is None:
+        return None
+    return info if info.rcTitleBar.right > info.rcTitleBar.left else None
+
+
+def _sb_title_bar_part(top, x, y, said):
+    """The part of a window's title bar at a point, by where its buttons are DRAWN. On a desktop nobody
+    sees, the window's own answer puts the three buttons at other places than the picture and the scan show
+    them: narrower and further right (measured: the middle of the drawn Maximize was "the title bar", and
+    the middle of a maximized window's Restore was "Minimize"). An app that draws a title bar of its own
+    inside its window (a browser, a WinUI app) is taken at its word."""
+    if said not in (_CAPTION, _MINIMIZE, _MAXIMIZE, _CLOSE, _HELP) or _sb_holds(top, x, y, inside=True):
+        return said
+    bar = _sb_title_bar(top)
+    if bar is None:
+        return said
+    for button, part in ((2, _MINIMIZE), (3, _MAXIMIZE), (4, _HELP), (5, _CLOSE)):
+        place = bar.rgrect[button]
+        if not bar.rgstate[button] & 0x8000 and place.left <= x < place.right and place.top <= y < place.bottom:
+            return part                             # 0x8000: the bar has no such button
+    return _CAPTION
+
+
+def _sb_button_usable(hwnd, which, name):
+    """An error when a title bar button is greyed out. The window itself still says "my Maximize button" at
+    a greyed one's place, and the order to maximize is followed where a click is not (Character Map,
+    measured)."""
+    bar = _sb_title_bar(hwnd)
+    if bar is not None and bar.rgstate[which] & 0x1:
+        raise _NotDone(f"the {name} button of {_sb_title(hwnd)} is greyed out: it cannot be clicked now")
+
+
+def _sb_post_key(hwnd, key, extended=False):
+    """One key pressed and let go, POSTED to a window: an open menu reads it."""
+    word = 1 | (_user32.MapVirtualKeyW(key, 0) & 0xFF) << 16 | (1 << 24 if extended else 0)
+    _sb_post(hwnd, _WM_KEYDOWN, key, word)
+    _sb_post(hwnd, _WM_KEYUP, key, word | 0xC0000000)
+
+
+def _sb_open_bar_item(top, x, y):
+    """A click on an item of a classic menu bar: its menu is opened by its place in the bar. The window is
+    told "the menu key was pressed", which lights the bar's first item; Right goes on to the item, and Down
+    opens it (Enter runs one that has no menu under it). A posted press on the bar itself opens nothing
+    (measured), and so does the order "the mouse opens the menu"."""
+    title, bar = _sb_title(top), _user32.GetMenu(top)
+    index = _user32.MenuItemFromPoint(top, bar, wintypes.POINT(x, y)) if bar else -1
+    if index < 0:
+        raise _NotDone(f"there is no menu at that place of {title}'s menu bar")
+    state = _user32.GetMenuState(bar, index, 0x0400)            # by its place in the bar
+    if state != 0xFFFFFFFF and state & 0x3:
+        raise _NotDone(f"that menu of {title} is greyed out: it cannot be clicked now")
+    thread = _sb_thread(top)
+    _sb_post(top, _WM_SYSCOMMAND, _SC_KEYMENU, 0)   # posted: sent, it comes back only when the menu has closed (measured)
+    if not _sb_wait(1.0, lambda: _sb_in_menu(thread)):
+        raise _NotDone(f"the menu bar of {title} did not take the click")
+    for _ in range(index):
+        _sb_post_key(top, 0x27, True)               # Right
+    if not _user32.GetSubMenu(bar, index):
+        _sb_post_key(top, 0x0D)                     # Enter: the item itself is the command
+        return "chose the menu bar's item"
+    _sb_post_key(top, 0x28, True)                   # Down
+    if not _sb_wait(1.0, _sb_menu_open):
+        raise _NotDone(f"the menu of {title} did not open")
+    return "opened the menu"
+
+
+def _sb_click_menu_item(menu, x, y):
+    """A click on an item of an open classic menu: the button down and up, POSTED to the menu's window with
+    the point as a place on the SCREEN. A menu reads it that way: with the point counted from the menu's own
+    corner it closed and ran nothing (measured). The menu does the rest itself: it runs the item, or opens
+    the menu under it. A greyed-out item is told in words: a click on one leaves the menu open and does
+    nothing."""
+    items = _sb_ask(menu, _MN_GETHMENU)
+    if items is None:                               # its app is busy: a click posted now would act when it wakes
+        raise _NotDone("the menu does not answer: nothing was clicked")
+    if items:
+        # With the menu's own window named, the point is read right for an old app that Windows draws
+        # larger too. Without it, a click on such a menu's first item was taken for its third (measured).
+        index = _user32.MenuItemFromPoint(menu, items, wintypes.POINT(x, y))
+        state = _user32.GetMenuState(items, index, 0x0400) if index >= 0 else 0xFFFFFFFF
+        if state != 0xFFFFFFFF and state & 0x3:
+            raise _NotDone("that menu item is greyed out: it cannot be clicked now")
+    _sb_post(menu, _WM_LBUTTONDOWN, 1, _sb_word(x, y))
+    _sb_post(menu, _WM_LBUTTONUP, 0, _sb_word(x, y))
+    return "clicked the menu item"
+
+
+def _sb_press_at(top, x, y, right=False):
+    """A click on WinUI content: the element at the point is pressed through UI Automation, or the first one
+    around it that can be (the point is often on the picture inside a button, or on the words inside a menu
+    item: neither can be pressed itself). What a click does to it is done by its meaning: it is pressed,
+    switched, selected, opened or closed, or the cursor is put in it.
+
+    Before it presses anything, UI Automation waits for the app's window to come in front, which never
+    happens on a desktop nobody sees: every press took 2.0 s (measured, 20 of 20 on Paint and Notepad).
+    With the window marked "do not make me the active one" for the time of the press, it took 3 to 19 ms.
+    Only that one mark is set, and taken off again.
+    A right click asks the element for its menu (UI Automation's ShowContextMenu): the app shows the menu a
+    right click there shows."""
+    import comtypes
+    import comtypes.client
+    api = comtypes.client.GetModule("UIAutomationCore.dll")
+
+    def pattern(element, number, kind):
+        found = element.GetCurrentPattern(number)
+        return found.QueryInterface(kind) if found else None
+
+    def press(element):
+        if right:
+            element.QueryInterface(api.IUIAutomationElement3).ShowContextMenu()
+            return "opened its menu"
+        invoke = pattern(element, 10000, api.IUIAutomationInvokePattern)
+        if invoke:
+            invoke.Invoke()
+            return "pressed"
+        toggle = pattern(element, 10015, api.IUIAutomationTogglePattern)
+        if toggle:
+            toggle.Toggle()
+            return "switched"
+        item = pattern(element, 10010, api.IUIAutomationSelectionItemPattern)
+        if item:
+            item.Select()
+            return "selected"
+        part = pattern(element, 10005, api.IUIAutomationExpandCollapsePattern)
+        state = part.CurrentExpandCollapseState if part else 3          # 3: nothing under it to open
+        if state == 0:
+            part.Expand()
+            return "opened"
+        if state in (1, 2):
+            part.Collapse()
+            return "closed"
+        if element.CurrentIsKeyboardFocusable:
+            element.SetFocus()
+            return "put the cursor there"
+        return None
+
+    def work():
+        uia = comtypes.CoCreateInstance(api.CUIAutomation._reg_clsid_, interface=api.IUIAutomation,
+                                        clsctx=comtypes.CLSCTX_INPROC_SERVER)
+        element, walker = uia.ElementFromPoint(api.tagPOINT(x, y)), uia.ControlViewWalker
+        for _ in range(8):
+            if not element or element.CurrentControlType == 50032:      # the app's window itself: nothing there takes a click
+                break
+            greyed = _NotDone(f"'{element.CurrentName}' is greyed out: it cannot be clicked now")
+            if not element.CurrentIsEnabled:
+                raise greyed
+            style = _sb_style(top)
+            quiet = not style & _EX_NOACTIVATE
+            if quiet:
+                _user32.SetWindowLongPtrW(top, -20, style | _EX_NOACTIVATE)
+            try:
+                _sb_still_wanted()
+                did = press(element)
+            except comtypes.COMError as e:
+                if e.hresult & 0xFFFFFFFF == 0x80040200:                # UI Automation's "this element is not enabled"
+                    raise greyed from None
+                raise
+            finally:
+                if quiet:
+                    _user32.SetWindowLongPtrW(top, -20, _sb_style(top) & ~_EX_NOACTIVATE)
+            if did:
+                return did
+            element = walker.GetParentElement(element)
+        raise _NotDone("there is nothing to click at that place")
+
+    comtypes.CoInitialize()                         # this thread is new: it has no COM yet
+    try:
+        return work()
+    finally:
+        comtypes.CoUninitialize()
+
+
+def _sb_click_part(top, target, part, x, y, clicks, takes, right=False):
+    """The click, once the window that takes it and its part there are known. `takes` is the window its
+    mouse messages go to (_sb_close_pop_ups). Gives what was done."""
+    title, on_screen = _sb_title(top), _sb_word(x, y)
+    if (part in (_CLOSE, _MINIMIZE, _MAXIMIZE) and target != top
+            and (_user32.GetWindowLongPtrW(target, -16) & 0x00C00000) != 0x00C00000):
+        # A window with no title bar of its own lies over the buttons the app draws, and answers for them
+        # (Windows Terminal has one, measured): the button is the app window's.
+        target = top
+    if right and part in (_CAPTION, _SYSTEM_MENU, _MINIMIZE, _MAXIMIZE, _CLOSE):
+        # A right click on the title bar opens the window's own menu at that place: Windows does that when the
+        # window is asked for its menu at a point of its title bar, which is what a real one sets off.
+        _sb_bring_forward(top)
+        _sb_post(top, _WM_CONTEXTMENU, top, on_screen)
+        if not _sb_wait(1.0, _sb_menu_open):
+            raise _NotDone(f"the window menu of {title} did not open")
+        return "opened the window's menu"
+    if right and part != _CLIENT:
+        raise _NotDone(f"a right click at that place of {title} (its menu bar, a scroll bar or its edge) cannot be "
+                       "made in AutoCua SB")
+    # The title bar's buttons, by their meaning. Never the messages of a press there (see the top of this part).
+    if part == _CLOSE:
+        _sb_button_usable(target, 5, "Close")
+        _sb_post(target, _WM_SYSCOMMAND, _SC_CLOSE)
+        return "asked the window to close"
+    if part == _MINIMIZE:
+        _sb_button_usable(target, 2, "Minimize")
+        _sb_post(target, _WM_SYSCOMMAND, _SC_MINIMIZE)
+        return "minimized the window"
+    if part == _MAXIMIZE:
+        _sb_button_usable(target, 3, "Maximize")
+        _sb_bring_forward(top)
+        zoomed = _user32.IsZoomed(target)
+        _sb_post(target, _WM_SYSCOMMAND, _SC_RESTORE if zoomed else _SC_MAXIMIZE)
+        return "made the window smaller again" if zoomed else "maximized the window"
+    if part == _CAPTION:
+        _sb_bring_forward(top)
+        if clicks >= 2:
+            # This one message is the whole double click: Windows then zooms the window, or brings it back.
+            _sb_post(target, _WM_NCLBUTTONDBLCLK, _CAPTION, on_screen)
+            return "double click on the title bar"
+        return "brought the window to the front"
+    if part == _SYSTEM_MENU:
+        _sb_bring_forward(top)
+        if clicks >= 2:
+            _sb_post(target, _WM_NCLBUTTONDBLCLK, _SYSTEM_MENU, on_screen)
+            return "double click on the window's icon"
+        _sb_post(target, _WM_SYSCOMMAND, _SC_KEYMENU, 0x20)     # the menu key, then Space: the window's own menu
+        if not _sb_wait(1.0, _sb_menu_open):
+            raise _NotDone(f"the window menu of {title} did not open")
+        return "opened the window's menu"
+    if part == _MENU_BAR:
+        _sb_bring_forward(top)
+        return _sb_open_bar_item(target, x, y)
+    if part in (_H_SCROLL, _V_SCROLL):
+        raise _NotDone(f"that place is a scroll bar of {title}: left_click cannot press it in AutoCua SB yet")
+    if part == _HELP:
+        raise _NotDone(f"the Help button of {title} waits for a second click of the real mouse: it cannot be "
+                       "pressed in AutoCua SB")
+    if part != _CLIENT:
+        raise _NotDone(f"there is nothing to click at that place: it is the edge of {title}")
+    kind = _sb_class(target)
+    if kind.startswith("Microsoft.UI.Content.") or kind == "Windows.UI.Composition.DesktopWindowContentBridge":
+        # WinUI content: what is drawn in it takes no mouse messages.
+        if clicks > 1:
+            raise _NotDone(f"only a single click can be made in {title} in AutoCua SB so far: it is a WinUI app, "
+                           "which is pressed, not clicked")
+        _sb_bring_forward(top)
+        did = _sb_press_at(top, x, y, right)
+        time.sleep(0.05)                            # the app shows it a few milliseconds after the call is back (measured)
+        return did
+    # What Windows asks a window before every click: may this make you the active one? An app with several
+    # panes also makes the clicked pane its working one at this question.
+    answer = _sb_ask(target, _WM_MOUSEACTIVATE, top, _CLIENT | (_WM_RBUTTONDOWN if right else _WM_LBUTTONDOWN) << 16)
+    if answer is None:
+        raise _NotDone(f"{title} does not answer")
+    if answer == 4:                                 # "do not make me active, and drop the click"
+        raise _NotDone(f"{title} takes no click at that place")
+    if answer != 3:                                 # 3: "do not make me active"
+        _sb_bring_forward(top)
+    _sb_post_click(takes, x, y, clicks, right)
+    return "right click" if right else ("clicked", "double click", "triple click")[clicks - 1]
+
+
+def _sb_click(x, y, clicks=1, right=False):
+    """One, two or three left clicks at a point of the second desktop, on what is there now. It runs on a
+    thread that has joined that desktop (_on_second_desktop). Gives what was done, in a few words.
+
+    The window is found as for a real click: the top one at the point, and inside it the window that takes
+    it (_sb_window_at). Told in words (_NotDone), with nothing clicked: a window that waits for its dialog
+    (a posted click DOES press a control of such a window, and a greyed-out control too, where a real click
+    cannot: measured), an app that does not answer, and a greyed-out control."""
+    for top in _sb_windows():
+        if not _sb_holds(top, x, y) or _sb_click_through(top):
+            continue
+        if _sb_class(top) == _MENU_CLASS:
+            if right:
+                raise _NotDone("that is an open menu: a right click on it does nothing. Use left_click on its item")
+            return _sb_click_menu_item(top, x, y)
+        if not _user32.IsWindowEnabled(top):
+            dialog = _user32.GetWindow(top, 6)      # the pop-up of it that takes the input now
+            if dialog and dialog != top:
+                raise _NotDone(f"{_sb_title(top)} is waiting for its dialog {_sb_title(dialog)}: answer that first")
+            raise _NotDone(f"{_sb_title(top)} takes no clicks now")
+        if not _sb_answers(top):
+            raise _NotDone(f"{_sb_title(top)} does not answer")
+        greyed = []
+        found = _sb_window_at(top, x, y, greyed)
+        if found is None:
+            continue                                # this window lets the click through to what is under it (a tool tip does)
+        target, part = found
+        if greyed and _sb_is_inside(greyed[0], target):
+            raise _NotDone(f"{_sb_name(greyed[0])} is greyed out: it cannot be clicked now")
+        if target == top:
+            part = _sb_title_bar_part(top, x, y, part)
+        takes = _sb_close_pop_ups(target)
+        return _sb_click_part(top, target, part, x, y, clicks, takes, right)
+    raise _NotDone("there is no window at that place")
 
 
 class ControllerService:
@@ -536,6 +1345,11 @@ class ControllerService:
             element_info = self.elements_mapping[index]
             element = element_info['element']
             
+            # AutoCua SB: the click is made on the agent's own desktop, at the element's
+            # place. It never reaches the code below, which moves the user's mouse.
+            if self.sandbox:
+                return self._sandbox_click(index, 1)
+
             # OCR_TEXT: no pywinauto element, use coordinate-based click
             if element is None:
                 click_x, click_y = self._find_click_point(element_info['rect'])
@@ -839,6 +1653,10 @@ class ControllerService:
             element_info = self.elements_mapping[index]
             element = element_info['element']
             
+            # AutoCua SB: the double click is made on the agent's own desktop (see click).
+            if self.sandbox:
+                return self._sandbox_click(index, 2)
+
             # OCR_TEXT: no pywinauto element, use coordinate-based double click
             if element is None:
                 click_x, click_y = self._find_click_point(element_info['rect'])
@@ -952,6 +1770,10 @@ class ControllerService:
             element_info = self.elements_mapping[index]
             element = element_info['element']
 
+            # AutoCua SB: the triple click is made on the agent's own desktop (see click).
+            if self.sandbox:
+                return self._sandbox_click(index, 3)
+
             # OCR_TEXT: no pywinauto element, use coordinate-based triple click
             if element is None:
                 click_x, click_y = self._find_click_point(element_info['rect'])
@@ -1059,6 +1881,10 @@ class ControllerService:
             element_info = self.elements_mapping[index]
             element = element_info['element']
             
+            # AutoCua SB: the right click is made on the agent's own desktop (see click).
+            if self.sandbox:
+                return self._sandbox_click(index, 1, right=True)
+
             # OCR_TEXT: no pywinauto element, use coordinate-based right click
             if element is None:
                 click_x, click_y = self._find_click_point(element_info['rect'])
@@ -1284,17 +2110,54 @@ class ControllerService:
                 "message": str(e)
             }
 
-    # ---- AutoCua SB (a sandbox run): the tools' orders to the second desktop.
-    # The sandbox itself (CUA_Sandbox/windows/service.py) only carries an order to its thread.
-    # What typed text does there is the tools' own code, in tool/sandbox_tools.rs, which is
-    # built into the app's Rust module with the sandbox (Win_CUA.rs takes it in).
+    # ---- AutoCua SB (a sandbox run): what these tools do on the second desktop.
+    # The sandbox itself (CUA_Sandbox/windows/service.py) only makes that desktop. The clicks and the
+    # typed text are this file's own code: the part "AutoCua SB" above the class.
 
     def _sandbox_type(self, text):
         """AutoCua SB: type a text into the app in front on the second desktop,
-        where its cursor is. It goes as messages to that app: the user's
-        keyboard is not used. A line end is the Enter key, a tab the Tab key."""
-        from ...CUA_Sandbox.windows.service import sandbox
-        return sandbox().ask("type " + str(text).encode("utf-8").hex())
+        where its cursor is (_sb_type, above the class). It goes as messages
+        to that app: the user's keyboard is not used. A line end is the Enter
+        key, a tab the Tab key. SandboxError with the reason when it was not
+        done. Gives the app's title."""
+        from ...CUA_Sandbox.windows.service import SandboxError
+        try:
+            return _on_second_desktop(lambda: _sb_type(str(text)))
+        except _NotDone as e:
+            raise SandboxError(str(e)) from None
+
+    def _sandbox_click(self, index, clicks=1, right=False):
+        """AutoCua SB: a left click on an element of the scan, on the second
+        desktop: one click, two (a double click) or three (a triple click),
+        or a right click.
+        An element of that scan holds no object to press, so it is clicked at
+        its place: the middle of its box, the point the scan saw nothing
+        above. The click goes to the window there as messages (_sb_click,
+        above the class): the user's mouse is not used and its pointer does
+        not move.
+
+        The agent's mouse in the app's live view goes to the point first, and
+        the click waits until it has arrived. With nobody watching there is no
+        way to wait for."""
+        from ...CUA_Sandbox.windows.service import sandbox, SandboxError
+        action = "right_click" if right else {2: "double_click", 3: "triple_click"}.get(clicks, "click")
+        element_info = self.elements_mapping[index]
+        rect = element_info['rect']
+        x, y = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
+        try:
+            second_desktop = sandbox()
+            arrives = time.monotonic() + second_desktop.mouse_to(x, y)
+            while time.monotonic() < arrives:
+                if self.stop_event and self.stop_event.is_set():
+                    return {"status": "stopped", "action": action, "message": "Stopped by user"}
+                time.sleep(0.02)
+            did = _on_second_desktop(lambda: _sb_click(x, y, clicks, right))
+            logger.info(f"AutoCua SB: {action} on element {index} at ({x}, {y}): {did}")
+        except (SandboxError, _NotDone) as e:
+            return {"status": "error", "action": action, "index": index, "message": str(e)}
+        # The same rest as after a click on the user's screen: what the click set off has shown by the next look.
+        time.sleep(1.0)
+        return {"status": "success", "action": action, "index": index, "element_name": element_info.get('name', 'Unknown')}
 
     def typewrite(self, text):
         """

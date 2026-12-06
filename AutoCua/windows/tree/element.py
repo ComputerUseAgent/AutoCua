@@ -3751,6 +3751,92 @@ def _app_window(window):
                 and window["class"] not in _SHELL_CLASSES)
 
 
+# The scan of the second desktop: UI Automation's kinds of element by their number, the kinds kept even when
+# they take no keyboard, and the kinds that are a whole area, not a thing to click.
+_SB_KINDS = {50000: "Button", 50002: "CheckBox", 50003: "ComboBox", 50004: "Edit", 50005: "Hyperlink",
+             50006: "Image", 50007: "ListItem", 50008: "List", 50009: "Menu", 50010: "MenuBar",
+             50011: "MenuItem", 50013: "RadioButton", 50014: "ScrollBar", 50015: "Slider", 50018: "Tab",
+             50019: "TabItem", 50020: "Text", 50021: "ToolBar", 50023: "Tree", 50024: "TreeItem",
+             50025: "Custom", 50026: "Group", 50027: "Thumb", 50028: "DataGrid", 50029: "DataItem",
+             50030: "Document", 50031: "SplitButton", 50032: "Window", 50033: "Pane", 50037: "TitleBar"}
+_SB_CLICKABLE = {50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 50019, 50024, 50029, 50031}
+_SB_WHOLE_AREAS = {50030, 50032, 50033}         # Document, Window, Pane
+
+
+def _sandbox_scan(seen):
+    """The scan of the second desktop: {"windows": its windows on show, top first, "elements": what UI
+    Automation finds to click or type in there, numbered from 1}, every box [left, top, right, bottom] in
+    screen pixels. What a window covers is dropped from the ones below it, and one element is kept per
+    place. A window whose app does not answer is not read: UI Automation would wait out its timeouts on it
+    (a scan took 114 s with one hung window there, measured). `seen` holds the windows of the scan before:
+    a window new since then is read again until two reads agree, since Chromium (so WebView2 and Electron)
+    builds its elements only when someone first asks. It runs on a thread that has joined the second
+    desktop (_on_second_desktop in windows/controller/service.py, with the window helpers it uses)."""
+    from ..controller import service as desk
+    api = comtypes.client.GetModule("UIAutomationCore.dll")
+
+    def read(uia, every, cache, windows):
+        items, places, above = [], set(), []
+        for hwnd in windows:
+            if desk._sb_ask(hwnd, 0, wait=200) is None:
+                continue
+            w = wintypes.RECT()
+            desk._user32.GetWindowRect(hwnd, ctypes.byref(w))
+            try:
+                found = uia.ElementFromHandle(hwnd).FindAllBuildCache(4, every, cache)     # 4: all under it
+                elements = [found.GetElement(i) for i in range(found.Length)] if found else []
+            except comtypes.COMError:
+                elements = []                       # it could not be read: the scan goes on without it
+            for element in elements:
+                kind = element.CachedControlType
+                if element.CachedIsOffscreen or kind in _SB_WHOLE_AREAS:
+                    continue
+                if kind not in _SB_CLICKABLE and not element.CachedIsKeyboardFocusable:
+                    continue
+                r = element.CachedBoundingRectangle
+                place = (max(r.left, w.left), max(r.top, w.top), min(r.right, w.right), min(r.bottom, w.bottom))
+                cx, cy = (place[0] + place[2]) // 2, (place[1] + place[3]) // 2
+                if (place[2] - place[0] < 4 or place[3] - place[1] < 4
+                        or any(a[0] <= cx < a[2] and a[1] <= cy < a[3] for a in above)):
+                    continue
+                if place not in places:
+                    places.add(place)
+                    items.append({"kind": _SB_KINDS.get(kind, "Other"), "name": element.CachedName or "",
+                                  "box": list(place), "window": hwnd})
+            above.append((w.left, w.top, w.right, w.bottom))
+        return items
+
+    def scan():
+        uia = comtypes.CoCreateInstance(api.CUIAutomation._reg_clsid_, interface=api.IUIAutomation,
+                                        clsctx=comtypes.CLSCTX_INPROC_SERVER)
+        every, cache = uia.CreateTrueCondition(), uia.CreateCacheRequest()
+        for read_too in (30001, 30003, 30005, 30009, 30022):   # box, kind, name, takes the keyboard, off screen
+            cache.AddProperty(read_too)
+        windows = desk._sb_windows()
+        items = read(uia, every, cache, windows)
+        if any(hwnd not in seen for hwnd in windows):
+            for _ in range(3):
+                time.sleep(0.5)
+                again = read(uia, every, cache, windows)
+                same, items = len(again) == len(items), again
+                if same:
+                    break
+        seen.clear()
+        seen.update(windows)
+        return {"windows": [{"hwnd": hwnd, "class": desk._sb_class(hwnd), "box": desk._sb_frame(hwnd),
+                             "title": desk._sb_text(desk._user32.GetWindowTextW, hwnd)} for hwnd in windows],
+                "elements": [dict(item, n=n) for n, item in enumerate(items, 1)]}
+
+    def work():
+        comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+        try:
+            return scan()
+        finally:
+            comtypes.CoUninitialize()
+
+    return desk._on_second_desktop(work, limit=120)
+
+
 class SandboxScanner(UIElementScanner):
     """The agent loop's scanner in an AutoCua SB run: what can be clicked or
     typed in on the second desktop, and its picture, in the same form the
@@ -3758,20 +3844,21 @@ class SandboxScanner(UIElementScanner):
     boxes, the JPEG for the model and the preview for the app's screen box
     all come from get_scan_data there, unchanged.
 
-    The elements are those the "scan" order of the controller's tools finds
-    (windows/controller/tool/sandbox_tools.rs): nothing of your own desktop is
-    asked. An element holds no `element`: a tool acts on it by its place."""
+    The elements are those _sandbox_scan above finds on the second desktop:
+    nothing of your own desktop is asked. An element holds no `element`: a
+    tool acts on it by its place."""
 
     def __init__(self, config=None, frontend_callback=None):
         super().__init__(config or ELEMENT_CONFIG, frontend_callback=frontend_callback)
         from ...CUA_Sandbox.windows.service import sandbox   # only an AutoCua SB run makes the second desktop
         self.sandbox = sandbox()
         self._picture = None
+        self._seen = set()          # the windows of the scan before (see _sandbox_scan)
 
     def scan_elements(self):
         """Read the second desktop: its windows and elements, then its picture."""
         # {"windows": [...], "elements": [...]}, every box [left, top, right, bottom] in screen pixels.
-        found = json.loads(self.sandbox.ask("scan"))
+        found = _sandbox_scan(self._seen)
         x0, y0 = self.sandbox.screen["x0"], self.sandbox.screen["y0"]
         self.top_layer_tree, self.second_layer_tree, self.taskbar_tree = [], [], []
         self.top_layer_info = self.second_layer_info = None
