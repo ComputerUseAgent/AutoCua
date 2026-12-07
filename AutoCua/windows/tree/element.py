@@ -3800,7 +3800,7 @@ _SB_CLICKABLE = {50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 
 _SB_WHOLE_AREAS = {50032, 50033}                # Window, Pane
 
 
-def _sandbox_scan(seen):
+def _sandbox_scan(seen, scanner):
     """The scan of the second desktop: {"windows": its windows on show, top first, "elements": what UI
     Automation finds to click or type in there, numbered from 1}, every box [left, top, right, bottom] in
     screen pixels. What a window covers is dropped from the ones below it, and one element is kept per
@@ -3808,11 +3808,17 @@ def _sandbox_scan(seen):
     (a scan took 114 s with one hung window there, measured). `seen` holds the windows of the scan before:
     a window new since then is read again until two reads agree, since Chromium (so WebView2 and Electron)
     builds its elements only when someone first asks. It runs on a thread that has joined the second
-    desktop (_on_second_desktop in windows/controller/service.py, with the window helpers it uses)."""
+    desktop (_on_second_desktop in windows/controller/service.py, with the window helpers it uses).
+
+    An element half hidden by the list or pane it sits in (a row cut by the bottom of Explorer's file list,
+    a button cut by a web page's scroll box) has as its box the part that shows, and its visibility says how
+    much shows: `scanner`'s own rules, the ones the scan of your screen uses (_clippers_from_stack,
+    _compute_visibility). A click goes to the middle of the box: on the full box, it hit the status bar under
+    the row (measured)."""
     from ..controller import service as desk
     api = comtypes.client.GetModule("UIAutomationCore.dll")
 
-    def read(uia, every, cache, windows):
+    def read(uia, cache, windows):
         items, places, above = [], set(), []
         for hwnd in windows:
             if desk._sb_ask(hwnd, 0, wait=200) is None:
@@ -3820,48 +3826,73 @@ def _sandbox_scan(seen):
             w = wintypes.RECT()
             desk._user32.GetWindowRect(hwnd, ctypes.byref(w))
             try:
-                found = uia.ElementFromHandle(hwnd).FindAllBuildCache(4, every, cache)     # 4: all under it
-                elements = [found.GetElement(i) for i in range(found.Length)] if found else []
+                # The window's whole tree in one read, walked in the order FindAll gives, so each element knows
+                # the containers around it that can cut it. Its raw view: a browser's scroll box is in no other
+                # (Edge: not a "control element"). Only the control elements are listed, the ones FindAll gave
+                # (the same elements, measured).
+                todo = [(uia.ElementFromHandle(hwnd).BuildUpdatedCache(cache), [], True)]
             except comtypes.COMError:
-                elements = []                       # it could not be read: the scan goes on without it
-            for element in elements:
+                todo = []                           # it could not be read: the scan goes on without it
+            while todo:
+                element, clips, root = todo.pop()
                 try:
                     kind = element.CachedControlType
-                    if element.CachedIsOffscreen or kind in _SB_WHOLE_AREAS:
+                    r = element.CachedBoundingRectangle
+                    name = element.CachedName or ""
+                    control, scrolls = element.CachedIsControlElement, bool(element.GetCachedPropertyValue(30034))
+                    kids = element.GetCachedChildren()
+                    kids = [kids.GetElement(i) for i in range(kids.Length)] if kids else []
+                    if _SB_KINDS.get(kind) in scanner._CLIP_BOUNDARY_TYPES or kind == 50037:
+                        # A title bar hides none of its buttons, but UI Automation's box of a classic one leaves
+                        # out the window's icon: Character Map's window menu came out 27% shown (measured).
+                        inner = []
+                    elif control or scrolls:            # of the rest of the raw view, only what scrolls hides a part
+                        inner = scanner._push_clip_entry(clips, _SB_KINDS.get(kind, "Other"),
+                                                         Rect(r.left, r.top, r.right, r.bottom), name, None, scrolls)
+                    else:
+                        inner = clips
+                    todo.extend((kid, inner, False) for kid in reversed(kids))
+                    if root or not control or element.CachedIsOffscreen or kind in _SB_WHOLE_AREAS:
                         continue
                     if kind not in _SB_CLICKABLE and not element.CachedIsKeyboardFocusable:
                         continue
-                    r = element.CachedBoundingRectangle
-                    name = element.CachedName or ""
                 except comtypes.COMError:
                     # It went away while it was read: UI Automation's "element not available", whose text is
                     # "An event was unable to invoke any of the subscribers". The scan of your screen leaves such
                     # an element out, and so does this one: the error ended a run in Brave before.
                     continue
                 place = (max(r.left, w.left), max(r.top, w.top), min(r.right, w.right), min(r.bottom, w.bottom))
-                cx, cy = (place[0] + place[2]) // 2, (place[1] + place[3]) // 2
-                if (place[2] - place[0] < 4 or place[3] - place[1] < 4
+                whole = Rect(*place)
+                visibility, shown, clipped_by = scanner._compute_visibility(
+                    None, whole, scanner._clippers_from_stack(whole, clips))
+                if shown is None:
+                    continue                        # all of it is cut off: the scan of your screen leaves it out too
+                cx, cy = (shown.left + shown.right) // 2, (shown.top + shown.bottom) // 2
+                if (shown.right - shown.left < 4 or shown.bottom - shown.top < 4
                         or any(a[0] <= cx < a[2] and a[1] <= cy < a[3] for a in above)):
                     continue
                 if place not in places:
                     places.add(place)
-                    items.append({"kind": _SB_KINDS.get(kind, "Other"), "name": name,
-                                  "box": list(place), "window": hwnd})
+                    items.append({"kind": _SB_KINDS.get(kind, "Other"), "name": name, "box": list(shown),
+                                  "visibility": visibility, "clipped_by": clipped_by, "window": hwnd})
             above.append((w.left, w.top, w.right, w.bottom))
         return items
 
     def scan():
         uia = comtypes.CoCreateInstance(api.CUIAutomation._reg_clsid_, interface=api.IUIAutomation,
                                         clsctx=comtypes.CLSCTX_INPROC_SERVER)
-        every, cache = uia.CreateTrueCondition(), uia.CreateCacheRequest()
-        for read_too in (30001, 30003, 30005, 30009, 30022):   # box, kind, name, takes the keyboard, off screen
+        cache = uia.CreateCacheRequest()
+        # box, kind, name, takes the keyboard, is a control element, off screen, can scroll
+        for read_too in (30001, 30003, 30005, 30009, 30016, 30022, 30034):
             cache.AddProperty(read_too)
+        cache.TreeScope = 7                         # the window's element and everything under it
+        cache.TreeFilter = uia.RawViewCondition
         windows = desk._sb_windows()
-        items = read(uia, every, cache, windows)
+        items = read(uia, cache, windows)
         if any(hwnd not in seen for hwnd in windows):
             for _ in range(3):
                 time.sleep(0.5)
-                again = read(uia, every, cache, windows)
+                again = read(uia, cache, windows)
                 same, items = len(again) == len(items), again
                 if same:
                     break
@@ -3905,7 +3936,7 @@ class SandboxScanner(UIElementScanner):
     def scan_elements(self):
         """Read the second desktop: its windows and elements, then its picture."""
         # {"windows": [...], "elements": [...]}, every box [left, top, right, bottom] in screen pixels.
-        found = _sandbox_scan(self._seen)
+        found = _sandbox_scan(self._seen, self)
         x0, y0 = self.sandbox.screen["x0"], self.sandbox.screen["y0"]
         self.top_layer_tree, self.second_layer_tree, self.taskbar_tree = [], [], []
         self.top_layer_info = self.second_layer_info = None
@@ -3921,10 +3952,11 @@ class SandboxScanner(UIElementScanner):
         self.application_name = top["title"] if top else "Desktop"
         for element in found["elements"]:
             left, top_y, right, bottom = element["box"]
-            rect = Rect(left, top_y, right, bottom)
+            rect = Rect(left, top_y, right, bottom)         # the part that shows (_sandbox_scan)
+            visibility, clipped_by = element["visibility"], element["clipped_by"]
             item = {"index": element["n"], "name": element["name"], "type": element["kind"],
-                    "active": "True", "visibility": "full", "children": [], "element": None,
-                    "rect": rect, "visible_rect": rect}
+                    "active": "True", "visibility": visibility, "clipped_by": clipped_by, "children": [],
+                    "element": None, "rect": rect, "visible_rect": rect}
             in_top = top is not None and element["window"] == top["hwnd"]
             if in_top or top is None:
                 self.top_layer_tree.append(item)
@@ -3937,11 +3969,11 @@ class SandboxScanner(UIElementScanner):
                 self.second_layer_tree.append(item)
             self.elements_mapping[str(element["n"])] = {
                 "element": None, "rect": rect, "visible_rect": rect, "name": element["name"],
-                "aria_role": "", "type": element["kind"], "value": None, "visibility": "full",
-                "clipped_by": None}
+                "aria_role": "", "type": element["kind"], "value": None, "visibility": visibility,
+                "clipped_by": clipped_by}
             # The picture starts at (x0, y0) of the screen: the boxes are drawn on it.
             self.elements_to_draw.append({"rect": Rect(left - x0, top_y - y0, right - x0, bottom - y0),
-                                          "index": element["n"], "depth": 0, "visibility": "full",
+                                          "index": element["n"], "depth": 0, "visibility": visibility,
                                           "source": ""})
             self.element_index = max(self.element_index, element["n"])
         self._picture = self.sandbox.shot()

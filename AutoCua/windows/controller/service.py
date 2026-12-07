@@ -802,11 +802,12 @@ def _sb_click_menu_item(menu, x, y):
     return "clicked the menu item"
 
 
-def _sb_press_at(top, x, y, right=False, within=None):
+def _sb_press_at(top, x, y, right=False, within=None, twice=False):
     """A click on WinUI content: the element at the point is pressed through UI Automation, or the first one
     around it that can be (the point is often on the picture inside a button, or on the words inside a menu
     item: neither can be pressed itself). What a click does to it is done by its meaning: it is pressed,
-    switched, selected, opened or closed, or the cursor is put in it.
+    switched, selected, opened or closed, or the cursor is put in it. With `twice` (a double click on an
+    item of Explorer's navigation pane), an item that is selected is opened or closed too.
 
     Before it presses anything, UI Automation waits for the app's window to come in front, which never
     happens on a desktop nobody sees: every press took 2.0 s (measured, 20 of 20 on Paint and Notepad).
@@ -837,6 +838,14 @@ def _sb_press_at(top, x, y, right=False, within=None):
         item = pattern(element, 10010, api.IUIAutomationSelectionItemPattern)
         if item:
             item.Select()
+            part = pattern(element, 10005, api.IUIAutomationExpandCollapsePattern) if twice else None
+            state = part.CurrentExpandCollapseState if part else 3
+            if state == 0:
+                part.Expand()
+                return "selected and opened"
+            if state in (1, 2):
+                part.Collapse()
+                return "selected and closed"
             return "selected"
         part = pattern(element, 10005, api.IUIAutomationExpandCollapsePattern)
         state = part.CurrentExpandCollapseState if part else 3          # 3: nothing under it to open
@@ -963,6 +972,16 @@ def _sb_click_part(top, target, part, x, y, clicks, takes, right=False):
                        "pressed in AutoCua SB")
     if part != _CLIENT:
         raise _NotDone(f"there is nothing to click at that place: it is the edge of {title}")
+    if _sb_class(target) == "SysTreeView32" and _sb_class(_user32.GetAncestor(target, 1)) == "NamespaceTreeControl":
+        # Explorer's navigation pane (the same in the Open and Save dialogs): Explorer picks the folder to open
+        # by the click's point read as a place on the SCREEN, and a posted click carries the point inside the
+        # window, so a folder 193 px higher opened (Downloads opened Gallery, measured); a right click's menu
+        # came up 193 px higher, once for another folder. The item at the point is pressed through UI
+        # Automation instead: selected, which opens it as a click does; a double click also shows or hides the
+        # folders inside it, as the pane's own double click does; a right click asks for its menu (UI
+        # Automation selects the item for that, so it opens too).
+        _sb_bring_forward(top)
+        return _sb_press_at(top, x, y, right, target, twice=clicks > 1)
     if _sb_is_winui(target):
         # WinUI content: what is drawn in it takes no mouse messages.
         if clicks > 1:
