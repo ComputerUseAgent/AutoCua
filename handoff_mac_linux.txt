@@ -1,12 +1,12 @@
 HANDOFF: done on Windows, to do and test on Mac and Linux
-Branch: sandbox_creation. Written 2026-12-06 on the Windows PC.
+Branch: sandbox_creation. Written 2026-12-06 on the Windows PC, updated 2026-12-07.
 
 Everything below was built and checked on Windows only. Start on each machine with:
   1. git pull the branch.
   2. Build the Rust module there (it changed: the tool registries, and later computer/service.rs).
   3. Then go through the items below in order.
 
-Linux has no AutoCua SB, so the SB items (3, 4, 5, 7) are Mac only.
+Linux has no AutoCua SB, so the SB items (3, 4, 5, 7, 10, 11) are Mac only.
 
 
 =====================================================================
@@ -115,9 +115,9 @@ Mac and Linux, to build:
 
 
 =====================================================================
-7. AutoCua SB tools: Windows has two more than the Mac         (earlier commits on this branch)
+7. AutoCua SB tools: Windows has more than the Mac             (earlier commits on this branch)
 =====================================================================
-  - Windows SB: open_app, left_click, right_click, input, typewrite, hotkey.
+  - Windows SB: shell, switch_app, left_click, right_click, input, typewrite, hotkey.
   - Mac SB:     open_app, left_click, input, typewrite.
     right_click and hotkey are still refused on the Mac (mac/controller/view.py,
     _NOT_ON_SECOND_SCREEN).
@@ -125,9 +125,104 @@ Mac and Linux, to build:
 
 
 =====================================================================
-COMING NEXT on Windows (not built yet; Mac and Linux will need them after)
+8. shell tool: how to open an app, in the tool's text         PUSHED (bee281c)
 =====================================================================
-  - The shell in AutoCua SB starts its PowerShell on the second desktop, so what a command
-    opens lands there. In Full control it stays the normal terminal.
-  - A switch_app tool: it takes an id from <switch_app> and brings that window to the front.
-  - Then the open_app tool goes.
+Done on Windows (windows/tool_registry/service.rs, the shell tool's text). The model is told
+how to open apps with PowerShell, the way open_app did:
+  find:           Get-StartApps spotify   (each app's Name and AppID)
+  open:           Start-Process 'shell:AppsFolder\<AppID>' -WindowStyle Maximized
+  Chromium apps:  Start-Process msedge -ArgumentList '--force-renderer-accessibility' -WindowStyle Maximized
+  already open:   switch_app when it is in <switch_app>, else its taskbar button
+                  (Get-Process | Where-Object MainWindowTitle lists them)
+  second window:  run the same start command again; a browser takes --new-window
+  - Every command was run through the shell tool first: Calculator, Paint, Character Map and Edge
+    opened, and each opened a second window when its command ran again.
+Mac and Linux:
+  - Their shell tool text needs the same lines with that system's own commands, each one run there
+    first.
+
+
+=====================================================================
+9. open_app removed, switch_app tool added                    PUSHED (bee281c)
+=====================================================================
+Done on Windows:
+  - open_app is gone: from the tool registry (its entry, SCREEN_TOOLS, the defaults), from
+    windows/controller/view.py, and windows/controller/tool/open_app.py is deleted.
+  - New tool  switch_app {"id": 2}: the app with that id in <switch_app> comes on top, and a
+    minimized one is restored. It opens and closes nothing. The ids are those of the last
+    <switch_app> sent: switch_app_text keeps them (_switch_ids), one list for the main screen and
+    one for SB.
+      main screen:  the foreground calls with their workarounds (moved over from open_app.py)
+      AutoCua SB:   restore, then the "always on top, then plain again" step a click uses there
+  - switch_app is Rust (the owner's order): windows/controller/tool/switch_app/service.rs, laid out
+    as Android's Rust tools. lib.rs builds it on Windows only and registers it as
+    AutoCua.agent_native.windows.controller.tool.switch_app.service; view.py imports switch_app
+    from there and calls switch_app(id, sandbox). No Python switch_app is left.
+  - The prompts: an app now opens with `shell`, and <switch_app> (input item 6) names the tool.
+  - The screenshot tool started the Snipping Tool through open_app: now by its AppID.
+  - The AutoCua SB test page (CUA_Sandbox/windows/test.py) has no open_app option any more.
+  - Checked 27 of 27 with the Rust switch_app: the registry; the main screen with Calculator and
+    Paint; SB with Character Map and Paint; a minimized app restored; a wrong id and a closed app
+    refused. The Linux and macOS cargo checks pass.
+  - Apps open in AutoCua SB through the shell (item 10).
+Mac and Linux:
+  - Their registries still have open_app. To match Windows: take it out, add switch_app with the
+    same text, a switch_app tool in Rust that brings a window on top by its id
+    (<system>/controller/tool/switch_app/service.rs, as on Windows), and the ids kept by
+    switch_app_text (item 6). On the Mac, SB needs its own way to bring a window on top.
+    Then the prompts as on Windows.
+
+
+=====================================================================
+10. shell tool in AutoCua SB                                  PUSHED (bee281c)
+=====================================================================
+Done on Windows:
+  - In AutoCua SB the shell's PowerShell runs on the second desktop, so an app a command starts
+    opens there, not on the user's screen. Full control is unchanged.
+      CUA_Sandbox/windows/Win_CUA.rs:  run(command, folder): powershell -NoProfile -Command started
+                                       there (CreateProcessW with lpDesktop), no console window, the
+                                       output through pipes, at most 10 minutes in all and 1 minute
+                                       with no output (as on the user's screen), in the sandbox's job.
+      CUA_Sandbox/windows/service.py:  Sandbox.run(command, folder).
+      windows/controller/view.py:      with control 'sandbox' the shell tool runs its commands through
+                                       _SecondDesktopShell. Its refusal is gone; the reply reads the same.
+  - A Store app (Paint) the shell starts there is started by Windows outside the sandbox's job, so it
+    stayed after the sandbox had gone. Now the sandbox's thread puts every Store app with a window
+    there in a job of the sandbox, at least once a second (keep_in_jobs in Win_CUA.rs). The user's
+    own Paint, opened while the agent's runs, stays when the sandbox ends (checked).
+  - A Store app started by its AppID (shell:AppsFolder\family!app) opens on the user's screen, even
+    when asked from the second desktop. In AutoCua SB such a command is not run: the reply gives the
+    app's program file to start instead (Paint opens there that way), or says it cannot open there
+    (Calculator has no program file).
+  - The "open in sandbox" list beside LIVE names the apps the shell opened there: a Store app by its
+    Start menu name, another by its program's description.
+  - Checked 17 of 17, and the 1 minute rule.
+  - Known limit, as with open_app before: an app that keeps one copy (a browser already running on
+    the user's screen; Edge often runs in the background) hands a new start to that copy, on the
+    user's screen.
+Mac:
+  - The Mac SB shell: make what a command starts open in the Mac sandbox, or keep the shell refused
+    there.
+
+
+=====================================================================
+11. AutoCua SB: clicks in Explorer's pane, half-hidden elements PUSHED (53eaafb)
+=====================================================================
+Done on Windows (windows/controller/service.py and windows/tree/element.py, SB code only):
+  - A click on Downloads in Explorer's navigation pane opened Gallery. A posted click carries the
+    point inside the window, and the pane reads it as a point on the screen: the folder about
+    193 px higher opened, and a right click's menu came up there too.
+  - The pane's items (the same pane is in the Open and Save dialogs) are now pressed through UI
+    Automation: a click selects the item, which opens it; a double click also shows or hides its
+    folders; a right click asks for the item's own menu (UI Automation selects the item first, so
+    it opens too, and the menu shows key letters).
+  - The SB scan gives an element half hidden by its list or pane the part that shows as its box,
+    with how much shows, as the scan of the main screen does. Before, a click on a row cut by the
+    bottom of a list hit what lay under its hidden half (the status bar). The scan reads the raw
+    view, so a web page's scroll box cuts the buttons in it too.
+  - Checked 12 of 12 in the pane, 4 of 4 for left clicks and a half-hidden row, 6 of 6 in Edge on
+    a page with a button cut by a scroll box; the scan lists the same 88 elements as before.
+Mac:
+  - The pane fix is Windows only (Explorer's own control).
+  - Test in the Mac SB: a row cut in half by the bottom of a list (Finder), and a button cut by a
+    web page's scroll box. A click on each must hit it, not what lies under its hidden half.
