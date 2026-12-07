@@ -1,26 +1,26 @@
-"""The Mac sandbox for the app: the second display the agent works on, while
+"""The Mac's Agent screen for the app: the second display the agent works on, while
 the person keeps the main screen, the pointer and the keyboard.
 
-This file only makes the sandbox and keeps it. The second display is
+This file only makes the Agent screen and keeps it. The second display is
 Mac_CUA.rs beside this file, one program: this file starts it once, in its
 --serve mode, starts an app on it (`launch`), says which apps are open on it
 (`opened`), gives its pictures (`picture`, `shot`, `watch` for the live view
 in the app's screen box and `film` for the app's big live view) and passes an
 order on to it (`ask`). The main screen stays the default: nothing here runs
-unless a run was asked for the sandbox.
+unless a run was asked for the Agent screen.
 
 What a tool does on the second display is not here. The tools of the Mac
-controller hold that, under their check for a sandbox run
+controller hold that, under their check for an Agent screen run
 (mac/controller/service.py), and the scan is the Mac scanner's
-(SandboxScanner in mac/tree/element.py).
+(AgentScreenScanner in mac/tree/element.py).
 
 The program is built with rustc when it is missing or older than its sources
 (about 2 seconds): Mac_CUA.rs, and the tools' file it takes in,
-mac/controller/tool/sandbox_tools.rs. It ends when this app ends, with every
+mac/controller/tool/agent_screen_tools.rs. It ends when this app ends, with every
 app it started on the second display.
 
 Two runs of the same program file at once get no pictures (Mac_CUA.rs says
-why), so the app holds one Sandbox and every tool shares it.
+why), so the app holds one AgentScreen and every tool shares it.
 """
 
 import atexit
@@ -41,7 +41,7 @@ _HERE = Path(__file__).resolve().parent
 _SOURCE = _HERE / "Mac_CUA.rs"
 # What the controller's tools do on the second display: Mac_CUA.rs takes this
 # file in when it is built, so the program is as old as the older of the two.
-_TOOLS = _HERE.parent.parent / "mac" / "controller" / "tool" / "sandbox_tools.rs"
+_TOOLS = _HERE.parent.parent / "mac" / "controller" / "tool" / "agent_screen_tools.rs"
 _PROGRAM = _HERE / "build" / "Mac_CUA"
 
 # Seconds the start and a `run` may take before they count as lost. `run`
@@ -62,7 +62,7 @@ _LIVE_QUALITY = 70
 _LIVE_PAUSE = 0.4
 
 # The film: the second display for the app's big live view (ui/service.py,
-# /api/sandbox/live). Its pictures go out on a request of their own, not on
+# /api/agent_screen/live). Its pictures go out on a request of their own, not on
 # the UI's stream, so they can be bigger and come without a pause: as big as
 # the view can show, between these two edges. While someone watches, the
 # program takes its pictures faster than its quarter second (SIGUSR1 says so,
@@ -74,7 +74,7 @@ _FILM_QUALITY = 72
 _FILM_IDLE = 1.0
 
 
-class SandboxError(RuntimeError):
+class AgentScreenError(RuntimeError):
     """The second display could not do what was asked. The message says why,
     in words the model can read in a tool result."""
 
@@ -98,15 +98,15 @@ def _build():
         return
     rustc = shutil.which("rustc") or str(Path.home() / ".cargo" / "bin" / "rustc")
     if not Path(rustc).exists():
-        raise SandboxError("the second display is not built and rustc was not found to build it")
+        raise AgentScreenError("the second display is not built and rustc was not found to build it")
     _PROGRAM.parent.mkdir(exist_ok=True)
     built = subprocess.run([rustc, "--edition", "2021", "-O", str(_SOURCE), "-o", str(_PROGRAM)],
                            capture_output=True, text=True)
     if built.returncode != 0:
-        raise SandboxError(f"the second display did not build: {built.stderr.strip()[-400:]}")
+        raise AgentScreenError(f"the second display did not build: {built.stderr.strip()[-400:]}")
 
 
-class Sandbox:
+class AgentScreen:
     """The second display: its start, the apps on it, its pictures, and the
     pipe an order goes over."""
 
@@ -132,7 +132,7 @@ class Sandbox:
         if not self._placed.wait(_START_WAIT):
             why = " ".join(self._said[-3:]) or "it said nothing"
             self.stop()
-            raise SandboxError(f"the second display did not start: {why}")
+            raise AgentScreenError(f"the second display did not start: {why}")
 
     def _read(self):
         """The program's messages: a line "<kind> <bytes>", then that many bytes."""
@@ -239,12 +239,12 @@ class Sandbox:
 
     def ask(self, order, wait):
         """Pass one order on to the program and wait up to `wait` seconds for
-        its answer: the words after "ok", or SandboxError with the reason.
+        its answer: the words after "ok", or AgentScreenError with the reason.
         The orders themselves are the controller tools' (a click, typed text,
         the scan): this file only carries them."""
         with self._order:
             if not self.alive():
-                raise SandboxError("the second display has ended")
+                raise AgentScreenError("the second display has ended")
             while not self._answers.empty():
                 self._answers.get_nowait()
             try:
@@ -252,10 +252,10 @@ class Sandbox:
                 self._program.stdin.flush()
                 answer = self._answers.get(timeout=wait)
             except (OSError, queue.Empty):
-                raise SandboxError(f"the second display did not answer: {order.split()[0]}") from None
+                raise AgentScreenError(f"the second display did not answer: {order.split()[0]}") from None
         if answer.startswith("ok"):
             return answer[2:].strip()
-        raise SandboxError(answer.removeprefix("error:").strip())
+        raise AgentScreenError(answer.removeprefix("error:").strip())
 
     def launch(self, app):
         """Start an app on the second display, by its name or the path of its
@@ -309,17 +309,17 @@ _one = None
 _making = threading.Lock()
 
 
-def sandbox():
-    """The app's one Sandbox: made on first use, and again when it has ended."""
+def agent_screen():
+    """The app's one AgentScreen: made on first use, and again when it has ended."""
     global _one
     with _making:
         if _one is None or not _one.alive():
-            _one = Sandbox()
+            _one = AgentScreen()
         return _one
 
 
 def running():
-    """The app's Sandbox while it has one that runs, else None. Asking never
+    """The app's AgentScreen while it has one that runs, else None. Asking never
     makes one: for those who only watch (the app's big live view)."""
     one = _one
     return one if one is not None and one.alive() else None

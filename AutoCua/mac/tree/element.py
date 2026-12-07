@@ -2664,38 +2664,38 @@ class UIElementScanner:
 
 # ========== MAIN PROGRAM ==========
 
-# ---------------------------------------------------------------- a sandbox run (Agent screen)
+# ---------------------------------------------------------------- an Agent screen run
 
 # Seconds the scan of the second display may take before it counts as lost.
-_SANDBOX_SCAN_WAIT = 30
+_AGENT_SCREEN_SCAN_WAIT = 30
 
 
-class SandboxScanner(UIElementScanner):
-    """The agent loop's scanner in a sandbox run: what can be clicked or typed
+class AgentScreenScanner(UIElementScanner):
+    """The agent loop's scanner in an Agent screen run: what can be clicked or typed
     in on the second display, and its picture, in the form the Mac scan
     (mac/tree/element.py) gives for the person's screen. The tree text and the
     numbered boxes come from that scanner's own code, unchanged.
 
-    The elements are those the sandbox program finds in the apps it started:
+    The elements are those the Agent screen program finds in the apps it started:
     nothing of the person's session is asked, and no app is brought in front.
     An element holds no `ax_element`: a click on it goes by its place.
 
     The app's screen box does not get the scan's picture: it gets the second
-    display live (`Sandbox.watch`), from the moment the scanner is made."""
+    display live (`AgentScreen.watch`), from the moment the scanner is made."""
 
     def __init__(self, config=None, frontend_callback=None):
         super().__init__(config or ELEMENT_CONFIG, frontend_callback=None)
-        from ...CUA_Sandbox.mac.service import sandbox   # only a sandbox run makes the second display
-        self.sandbox = sandbox()
-        self.sandbox.watch(frontend_callback)
+        from ...agent_screen.mac.service import agent_screen   # only an Agent screen run makes the second display
+        self.agent_screen = agent_screen()
+        self.agent_screen.watch(frontend_callback)
 
     def scan_elements(self):
         """Read the second display: its elements, then its picture."""
-        # The "scan" order of the controller's tools (mac/controller/tool/sandbox_tools.rs):
+        # The "scan" order of the controller's tools (mac/controller/tool/agent_screen_tools.rs):
         # {"windows": [...], "elements": [...]}, every box [x, y, width, height] in the
         # points all screens share.
-        found = json.loads(self.sandbox.ask("scan", _SANDBOX_SCAN_WAIT))
-        x0, y0, wide, high = self.sandbox.place
+        found = json.loads(self.agent_screen.ask("scan", _AGENT_SCREEN_SCAN_WAIT))
+        x0, y0, wide, high = self.agent_screen.place
         self.element_tree, self.menu_bar_tree, self.second_layer_tree = [], [], []
         self.elements_mapping, self.elements_to_draw, self.found_elements = {}, [], {}
         self.element_index = 0
@@ -2720,7 +2720,7 @@ class SandboxScanner(UIElementScanner):
 
         # The picture: the second display's own, with the numbered boxes drawn
         # on it by the Mac scanner's code. A picture has `scale` pixels a point.
-        self._screenshot = self.sandbox.picture()
+        self._screenshot = self.agent_screen.picture()
         self._annotate_prep = self._annotate_thread = None
         self._annotated_image_base64 = None
         if self._screenshot is None:

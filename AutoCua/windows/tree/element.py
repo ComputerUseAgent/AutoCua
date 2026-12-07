@@ -3461,7 +3461,7 @@ class UIElementScanner:
     
     # <switch_app> in the agent's packet (computer/service.rs puts it right before <element_tree>): the app
     # windows the agent worked in, by their handles, the first one seen first. One list for your screen (this
-    # class) and one for the Agent screen (SandboxScanner's own): each lasts while the app runs, across tasks, and a
+    # class) and one for the Agent screen (AgentScreenScanner's own): each lasts while the app runs, across tasks, and a
     # window drops off once it is closed. The switch_app tool brings one of them on top by its id in the last
     # list sent (_switch_ids; windows/controller/tool/switch_app/service.rs).
     _worked_in = []
@@ -3715,7 +3715,7 @@ class UIElementScanner:
     
     def _grab_screen(self):
         """The picture the scan's boxes are drawn on: the whole primary
-        screen. Agent screen's scanner (SandboxScanner, at the end of this
+        screen. Agent screen's scanner (AgentScreenScanner, at the end of this
         file) gives the second desktop's instead."""
         return ImageGrab.grab()
 
@@ -3773,7 +3773,7 @@ class UIElementScanner:
         return result
 
 
-# ---------------------------------------------------------------- Agent screen (a sandbox run)
+# ---------------------------------------------------------------- Agent screen
 
 # Explorer's own windows on the second desktop: not the app the agent works in.
 _SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
@@ -3788,19 +3788,19 @@ def _app_window(window):
 
 # The scan of the second desktop: UI Automation's kinds of element by their number, the kinds kept even when
 # they take no keyboard, and the kinds that are a whole area, not a thing to click.
-_SB_KINDS = {50000: "Button", 50002: "CheckBox", 50003: "ComboBox", 50004: "Edit", 50005: "Hyperlink",
+_AGENT_SCREEN_KINDS = {50000: "Button", 50002: "CheckBox", 50003: "ComboBox", 50004: "Edit", 50005: "Hyperlink",
              50006: "Image", 50007: "ListItem", 50008: "List", 50009: "Menu", 50010: "MenuBar",
              50011: "MenuItem", 50013: "RadioButton", 50014: "ScrollBar", 50015: "Slider", 50018: "Tab",
              50019: "TabItem", 50020: "Text", 50021: "ToolBar", 50023: "Tree", 50024: "TreeItem",
              50025: "Custom", 50026: "Group", 50027: "Thumb", 50028: "DataGrid", 50029: "DataItem",
              50030: "Document", 50031: "SplitButton", 50032: "Window", 50033: "Pane", 50037: "TitleBar"}
-_SB_CLICKABLE = {50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 50019, 50024, 50029, 50031}
+_AGENT_SCREEN_CLICKABLE = {50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 50019, 50024, 50029, 50031}
 # A Document (a text area, such as Notepad's) is not one of them: the scan of the user's screen lists it too,
 # and input writes in it.
-_SB_WHOLE_AREAS = {50032, 50033}                # Window, Pane
+_AGENT_SCREEN_WHOLE_AREAS = {50032, 50033}                # Window, Pane
 
 
-def _sandbox_scan(seen, scanner):
+def _scan_agent_screen(seen, scanner):
     """The scan of the second desktop: {"windows": its windows on show, top first, "elements": what UI
     Automation finds to click or type in there, numbered from 1}, every box [left, top, right, bottom] in
     screen pixels. What a window covers is dropped from the ones below it, and one element is kept per
@@ -3821,7 +3821,7 @@ def _sandbox_scan(seen, scanner):
     def read(uia, cache, windows):
         items, places, above = [], set(), []
         for hwnd in windows:
-            if desk._sb_ask(hwnd, 0, wait=200) is None:
+            if desk._agent_screen_ask(hwnd, 0, wait=200) is None:
                 continue
             w = wintypes.RECT()
             desk._user32.GetWindowRect(hwnd, ctypes.byref(w))
@@ -3842,19 +3842,19 @@ def _sandbox_scan(seen, scanner):
                     control, scrolls = element.CachedIsControlElement, bool(element.GetCachedPropertyValue(30034))
                     kids = element.GetCachedChildren()
                     kids = [kids.GetElement(i) for i in range(kids.Length)] if kids else []
-                    if _SB_KINDS.get(kind) in scanner._CLIP_BOUNDARY_TYPES or kind == 50037:
+                    if _AGENT_SCREEN_KINDS.get(kind) in scanner._CLIP_BOUNDARY_TYPES or kind == 50037:
                         # A title bar hides none of its buttons, but UI Automation's box of a classic one leaves
                         # out the window's icon: Character Map's window menu came out 27% shown (measured).
                         inner = []
                     elif control or scrolls:            # of the rest of the raw view, only what scrolls hides a part
-                        inner = scanner._push_clip_entry(clips, _SB_KINDS.get(kind, "Other"),
+                        inner = scanner._push_clip_entry(clips, _AGENT_SCREEN_KINDS.get(kind, "Other"),
                                                          Rect(r.left, r.top, r.right, r.bottom), name, None, scrolls)
                     else:
                         inner = clips
                     todo.extend((kid, inner, False) for kid in reversed(kids))
-                    if root or not control or element.CachedIsOffscreen or kind in _SB_WHOLE_AREAS:
+                    if root or not control or element.CachedIsOffscreen or kind in _AGENT_SCREEN_WHOLE_AREAS:
                         continue
-                    if kind not in _SB_CLICKABLE and not element.CachedIsKeyboardFocusable:
+                    if kind not in _AGENT_SCREEN_CLICKABLE and not element.CachedIsKeyboardFocusable:
                         continue
                 except comtypes.COMError:
                     # It went away while it was read: UI Automation's "element not available", whose text is
@@ -3873,7 +3873,7 @@ def _sandbox_scan(seen, scanner):
                     continue
                 if place not in places:
                     places.add(place)
-                    items.append({"kind": _SB_KINDS.get(kind, "Other"), "name": name, "box": list(shown),
+                    items.append({"kind": _AGENT_SCREEN_KINDS.get(kind, "Other"), "name": name, "box": list(shown),
                                   "visibility": visibility, "clipped_by": clipped_by, "window": hwnd})
             above.append((w.left, w.top, w.right, w.bottom))
         return items
@@ -3887,7 +3887,7 @@ def _sandbox_scan(seen, scanner):
             cache.AddProperty(read_too)
         cache.TreeScope = 7                         # the window's element and everything under it
         cache.TreeFilter = uia.RawViewCondition
-        windows = desk._sb_windows()
+        windows = desk._agent_screen_windows()
         items = read(uia, cache, windows)
         if any(hwnd not in seen for hwnd in windows):
             for _ in range(3):
@@ -3898,8 +3898,8 @@ def _sandbox_scan(seen, scanner):
                     break
         seen.clear()
         seen.update(windows)
-        return {"windows": [{"hwnd": hwnd, "class": desk._sb_class(hwnd), "box": desk._sb_frame(hwnd),
-                             "title": desk._sb_text(desk._user32.GetWindowTextW, hwnd)} for hwnd in windows],
+        return {"windows": [{"hwnd": hwnd, "class": desk._agent_screen_class(hwnd), "box": desk._agent_screen_frame(hwnd),
+                             "title": desk._agent_screen_text(desk._user32.GetWindowTextW, hwnd)} for hwnd in windows],
                 "elements": [dict(item, n=n) for n, item in enumerate(items, 1)]}
 
     def work():
@@ -3912,14 +3912,14 @@ def _sandbox_scan(seen, scanner):
     return desk._on_second_desktop(work, limit=120)
 
 
-class SandboxScanner(UIElementScanner):
+class AgentScreenScanner(UIElementScanner):
     """The agent loop's scanner in an Agent screen run: what can be clicked or
     typed in on the second desktop, and its picture, in the same form the
     Windows scan above gives for your screen. The tree text, the numbered
     boxes, the JPEG for the model and the preview for the app's screen box
     all come from get_scan_data there, unchanged.
 
-    The elements are those _sandbox_scan above finds on the second desktop:
+    The elements are those _scan_agent_screen above finds on the second desktop:
     nothing of your own desktop is asked. An element holds no `element`: a
     tool acts on it by its place."""
 
@@ -3928,16 +3928,16 @@ class SandboxScanner(UIElementScanner):
 
     def __init__(self, config=None, frontend_callback=None):
         super().__init__(config or ELEMENT_CONFIG, frontend_callback=frontend_callback)
-        from ...CUA_Sandbox.windows.service import sandbox   # only an Agent screen run makes the second desktop
-        self.sandbox = sandbox()
+        from ...agent_screen.windows.service import agent_screen   # only an Agent screen run makes the second desktop
+        self.agent_screen = agent_screen()
         self._picture = None
-        self._seen = set()          # the windows of the scan before (see _sandbox_scan)
+        self._seen = set()          # the windows of the scan before (see _scan_agent_screen)
 
     def scan_elements(self):
         """Read the second desktop: its windows and elements, then its picture."""
         # {"windows": [...], "elements": [...]}, every box [left, top, right, bottom] in screen pixels.
-        found = _sandbox_scan(self._seen, self)
-        x0, y0 = self.sandbox.screen["x0"], self.sandbox.screen["y0"]
+        found = _scan_agent_screen(self._seen, self)
+        x0, y0 = self.agent_screen.screen["x0"], self.agent_screen.screen["y0"]
         self.top_layer_tree, self.second_layer_tree, self.taskbar_tree = [], [], []
         self.top_layer_info = self.second_layer_info = None
         self.elements_mapping, self.elements_to_draw = {}, []
@@ -3952,7 +3952,7 @@ class SandboxScanner(UIElementScanner):
         self.application_name = top["title"] if top else "Desktop"
         for element in found["elements"]:
             left, top_y, right, bottom = element["box"]
-            rect = Rect(left, top_y, right, bottom)         # the part that shows (_sandbox_scan)
+            rect = Rect(left, top_y, right, bottom)         # the part that shows (_scan_agent_screen)
             visibility, clipped_by = element["visibility"], element["clipped_by"]
             item = {"index": element["n"], "name": element["name"], "type": element["kind"],
                     "active": "True", "visibility": visibility, "clipped_by": clipped_by, "children": [],
@@ -3976,12 +3976,12 @@ class SandboxScanner(UIElementScanner):
                                           "index": element["n"], "depth": 0, "visibility": visibility,
                                           "source": ""})
             self.element_index = max(self.element_index, element["n"])
-        self._picture = self.sandbox.shot()
+        self._picture = self.agent_screen.shot()
 
     def _grab_screen(self):
         """The picture get_scan_data draws on: the second desktop's, taken by the scan."""
         if self._picture is None:
-            self._picture = self.sandbox.shot()
+            self._picture = self.agent_screen.shot()
         return self._picture
 
 

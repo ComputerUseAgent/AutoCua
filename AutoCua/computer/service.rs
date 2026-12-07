@@ -597,14 +597,14 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
     // for.
     me.setattr("daisy_chain", args.daisy_chain.is_truthy()?)?;
     // Agent screen (the chat box's picker): the agent works on a second desktop
-    // of its own, through that system's SandboxScanner (windows/tree/element.py,
+    // of its own, through that system's AgentScreenScanner (windows/tree/element.py,
     // mac/tree/element.py) and the Agent screen branches of its controller's
     // tools (windows/controller, mac/controller). The desktop itself is made
-    // in AutoCua/CUA_Sandbox. "full", the default, is the user's own screen,
-    // as it always was. Windows and the Mac bind a SandboxScanner, and the
+    // in AutoCua/agent_screen. "full", the default, is the user's own screen,
+    // as it always was. Windows and the Mac bind a AgentScreenScanner, and the
     // app asks for one only there.
-    let sandbox = args.control.extract::<String>().is_ok_and(|c| c.trim().eq_ignore_ascii_case("sandbox"));
-    me.setattr("control", if sandbox { "sandbox" } else { "full" })?;
+    let agent_screen = args.control.extract::<String>().is_ok_and(|c| c.trim().eq_ignore_ascii_case("agent_screen"));
+    me.setattr("control", if agent_screen { "agent_screen" } else { "full" })?;
 
     // Initialize LLM Manager with optional runtime API key. The driver speaks
     // NATIVE TOOL CALLING: its action tools ARE the output contract (no
@@ -653,7 +653,7 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
     me.setattr("stop_event", &args.stop_event)?;
 
     // Initialize UI Element Scanner with optional frontend callback for image streaming
-    let scanner_cls = g(py, if sandbox { "SandboxScanner" } else { "UIElementScanner" })?;
+    let scanner_cls = g(py, if agent_screen { "AgentScreenScanner" } else { "UIElementScanner" })?;
     let config = g(py, "ELEMENT_CONFIG")?;
     let kwargs = keyword(py, "frontend_callback", &args.frontend_callback)?;
     me.setattr("scanner", scanner_cls.call((config,), Some(&kwargs))?)?;

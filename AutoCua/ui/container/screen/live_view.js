@@ -10,17 +10,17 @@
 //   window.screenLive(on)   the run started, on the second screen or not
 //                           (chat_input.js); false: it is over (run_reply.js)
 //                           or the box is plain again (run_bot.js)
-// The film is the backend's own stream of that screen (/api/sandbox/live,
+// The film is the backend's own stream of that screen (/api/agent_screen/live,
 // ui/service.py): one request that keeps sending pictures, so they do not
 // ride on the scripts that drive the page. Where there is none, or it breaks,
 // the big box shows the screen box's own pictures, as they come. The list is
-// asked from /api/sandbox/opened while the box is open (a Mac or Windows gives one).
+// asked from /api/agent_screen/opened while the box is open (a Mac or Windows gives one).
 // =====================================================================
 (function () {
     'use strict';
 
-    var FILM = '/api/sandbox/live';
-    var OPENED = '/api/sandbox/opened';
+    var FILM = '/api/agent_screen/live';
+    var OPENED = '/api/agent_screen/opened';
     var MOVE = 460;                               // ms: the box grows, and goes back
     var EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
     var LIST_EVERY = 1500;                        // ms between two looks at what is open
@@ -45,8 +45,8 @@
 
     // The run's first picture is in: LIVE shows.
     function onShot() {
-        if (!turn.classList.contains('sb-live') || !shot.naturalWidth || shot.style.display === 'none') return;
-        turn.classList.add('sb-shot');
+        if (!turn.classList.contains('agent-screen-live') || !shot.naturalWidth || shot.style.display === 'none') return;
+        turn.classList.add('agent-screen-shot');
     }
 
     function endMoves() {
@@ -151,12 +151,12 @@
     }
 
     function show() {
-        if (isOpen || !turn.classList.contains('sb-live') || !turn.classList.contains('sb-shot')) return;
+        if (isOpen || !turn.classList.contains('agent-screen-live') || !turn.classList.contains('agent-screen-shot')) return;
         isOpen = true;
         var wasBox = zone.getBoundingClientRect(), wasPicture = frame.getBoundingClientRect();
         endMoves();
         showOpened([]);
-        turn.classList.add('sb-open');
+        turn.classList.add('agent-screen-open');
         btn.setAttribute('aria-pressed', 'true');
         startFilm();
         move(wasBox, wasPicture, null);
@@ -179,7 +179,7 @@
         btn.removeAttribute('aria-pressed');
         var wasBox = zone.getBoundingClientRect(), wasPicture = frame.getBoundingClientRect();
         endMoves();
-        turn.classList.remove('sb-open');
+        turn.classList.remove('agent-screen-open');
         // The chain and the tracking progress were out of the page meanwhile:
         // they measure themselves again, as after a window resize.
         window.dispatchEvent(new Event('resize'));
@@ -188,8 +188,8 @@
     }
 
     window.screenLive = function (on) {
-        turn.classList.remove('sb-shot');
-        turn.classList.toggle('sb-live', !!on);
+        turn.classList.remove('agent-screen-shot');
+        turn.classList.toggle('agent-screen-live', !!on);
         if (on) onShot(); else hide('end');
     };
 

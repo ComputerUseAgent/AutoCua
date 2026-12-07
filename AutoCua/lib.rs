@@ -2396,15 +2396,15 @@ pub mod agent_conversation {
 }
 
 /// Agent screen's second desktop on Windows
-/// (AutoCua/CUA_Sandbox/windows/Win_CUA.rs): the desktop itself, its picture
+/// (AutoCua/agent_screen/windows/Win_CUA.rs): the desktop itself, its picture
 /// and a program started on it, called from
-/// CUA_Sandbox/windows/service.py. It runs inside the app: no program of its
+/// agent_screen/windows/service.py. It runs inside the app: no program of its
 /// own is built or started for it. Windows only: the file is Windows' own
 /// calls, and the other systems' builds leave it out. The #[path] lets Win_CUA.rs keep its name
 /// and its folder.
 #[cfg(windows)]
-#[path = "CUA_Sandbox/windows/Win_CUA.rs"]
-pub mod cua_sandbox;
+#[path = "agent_screen/windows/Win_CUA.rs"]
+pub mod agent_screen;
 
 /// The module: one part per agent, one for the web tool, one for memory
 /// compression and one for the chat memory, each also put in sys.modules
@@ -2436,13 +2436,13 @@ fn agent_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_submodule(&part)?;
         modules.set_item(format!("AutoCua.agent_native.{name}"), &part)?;
     }
-    // Agent screen's second desktop, on Windows only (cua_sandbox above).
+    // Agent screen's second desktop, on Windows only (agent_screen above).
     #[cfg(windows)]
     {
-        let part = PyModule::new(py, "cua_sandbox")?;
-        cua_sandbox::register(&part)?;
+        let part = PyModule::new(py, "agent_screen")?;
+        agent_screen::register(&part)?;
         m.add_submodule(&part)?;
-        modules.set_item("AutoCua.agent_native.cua_sandbox", &part)?;
+        modules.set_item("AutoCua.agent_native.agent_screen", &part)?;
     }
     Ok(())
 }

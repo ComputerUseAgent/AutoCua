@@ -491,10 +491,10 @@ body.left-bar-animating .chat-container-wrapper {
 /* Computer use's This PC looks for no phone: the phone sub-agents are Daisy
    chain's only, so the flip shows there alone. */
 .input-area-wrapper[data-agent-mode="computer"]:has(.agent-mode-wrap[data-sub="thispc"]) .link-toggle { display: none; }
-/* Mobile use's Simulation (the strip's pick, sb_toggle.js) runs an Android
+/* Mobile use's Simulation (the strip's pick, strip_picker.js) runs an Android
    emulator or the iOS Simulator on this computer: no phone to reach, so no
    flip. The strip sits just before the composer. */
-.agent-response-strip:has(.sb-option[data-group="phone"][data-value="simulation"].selected) ~ .input-area-wrapper[data-agent-mode="mobile"] .link-toggle { display: none; }
+.agent-response-strip:has(.pick-option[data-group="phone"][data-value="simulation"].selected) ~ .input-area-wrapper[data-agent-mode="mobile"] .link-toggle { display: none; }
 /* In Computer use the flip stays live while a run goes: it only says how the
    phone sub-agents connect from the next request on (link_toggle.js). In
    Mobile use it holds still, as flipping it pairs the phone again. */
@@ -701,15 +701,15 @@ body.left-bar-animating .chat-container-wrapper {
    the chat box everywhere, also beside the chat box's round top corners,
    where a round bottom of its own would show.
 
-   In its row (.sb-row), from the left: the picker (.sb-options), then, only
+   In its row (.pick-row), from the left: the picker (.pick-options), then, only
    while a run goes (.active, set by chat_input.js and script.js), the run's
-   words (.sb-run): the thinking orb, "Agent running…" and the agent's live
+   words (.strip-run): the thinking orb, "Agent running…" and the agent's live
    text. No opening and no closing: the strip stays, the words are there or
    not.
 
-   The picker is two rows (.sb-option, each --row high), and the strip shows
+   The picker is two rows (.pick-option, each --row high), and the strip shows
    the one that is on. A click brings the whole strip up a little (.open,
-   sb_toggle.js): the other row takes its room and stands with it, one under
+   strip_picker.js): the other row takes its room and stands with it, one under
    the other. Picking one brings the strip back down. */
 .agent-response-strip {
     --tuck: calc(clamp(16px, 1.8vw, 22px) + 2px);
@@ -742,7 +742,7 @@ body.left-bar-animating .chat-container-wrapper {
     font-size: clamp(10px, 1vw, 11px);
     color: rgba(50, 50, 50, 0.95);
 }
-.sb-row {
+.pick-row {
     display: flex;
     align-items: flex-end;
     min-width: 0;
@@ -754,13 +754,13 @@ body.left-bar-animating .chat-container-wrapper {
    data-group (Full control / Agent screen in Computer use, Headful / Headless
    in Browser, Real device / Simulation in Mobile use, Auto / Manual in
    Coder). */
-.sb-options {
+.pick-options {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
     flex-shrink: 0;
 }
-.sb-option {
+.pick-option {
     display: none;
     align-items: center;
     gap: 6px;
@@ -784,81 +784,81 @@ body.left-bar-animating .chat-container-wrapper {
     transition: height 0.25s cubic-bezier(0.25, 0.8, 0.25, 1), margin 0.25s cubic-bezier(0.25, 0.8, 0.25, 1),
                 opacity 0.2s ease, background-color 0.2s ease;
 }
-.agent-response-strip[data-group="control"] .sb-option[data-group="control"],
-.agent-response-strip[data-group="browser"] .sb-option[data-group="browser"],
-.agent-response-strip[data-group="phone"] .sb-option[data-group="phone"],
-.agent-response-strip[data-group="input"] .sb-option[data-group="input"] { display: flex; }
-.agent-response-strip:not(.open) .sb-option:not(.selected) {
+.agent-response-strip[data-group="control"] .pick-option[data-group="control"],
+.agent-response-strip[data-group="browser"] .pick-option[data-group="browser"],
+.agent-response-strip[data-group="phone"] .pick-option[data-group="phone"],
+.agent-response-strip[data-group="input"] .pick-option[data-group="input"] { display: flex; }
+.agent-response-strip:not(.open) .pick-option:not(.selected) {
     height: 0;
     margin-top: 0;
     margin-bottom: 0;
     opacity: 0;
     pointer-events: none;
 }
-.sb-option:hover { background-color: rgba(0, 0, 0, 0.05); }
-.sb-option:focus-visible { outline: none; box-shadow: inset 0 0 0 2px rgba(29, 158, 117, 0.3); }
-.sb-option > svg {
+.pick-option:hover { background-color: rgba(0, 0, 0, 0.05); }
+.pick-option:focus-visible { outline: none; box-shadow: inset 0 0 0 2px rgba(29, 158, 117, 0.3); }
+.pick-option > svg {
     width: 16px;
     height: 16px;
     flex-shrink: 0;
 }
 /* Each side's colour: its mark and name, and a soft fill on one part of the mark. */
-.sb-option[data-value="full"] { color: #ea580c; }
-.sb-option[data-value="full"] .sb-pc-screen { fill: #ffedd5; }
-.sb-option[data-value="sandbox"] { color: #0d9488; }
-.sb-option[data-value="sandbox"] .sb-box-top { fill: #ccfbf1; }
-.sb-option[data-value="auto"] { color: #7c3aed; }
-.sb-option[data-value="auto"] .sb-auto-face { fill: #ede9fe; }
-.sb-option[data-value="manual"] { color: #2563eb; }
-.sb-option[data-value="manual"] .sb-keys-body { fill: #dbeafe; }
+.pick-option[data-value="full"] { color: #ea580c; }
+.pick-option[data-value="full"] .pick-pc-screen { fill: #ffedd5; }
+.pick-option[data-value="agent_screen"] { color: #0d9488; }
+.pick-option[data-value="agent_screen"] .pick-box-top { fill: #ccfbf1; }
+.pick-option[data-value="auto"] { color: #7c3aed; }
+.pick-option[data-value="auto"] .pick-auto-face { fill: #ede9fe; }
+.pick-option[data-value="manual"] { color: #2563eb; }
+.pick-option[data-value="manual"] .pick-keys-body { fill: #dbeafe; }
 /* The real thing in Full control's orange, the stand-in in Agent screen's teal. */
-.sb-option[data-value="headful"],
-.sb-option[data-value="hardware"] { color: #ea580c; }
-.sb-option[data-value="headful"] .sb-win-body,
-.sb-option[data-value="hardware"] .sb-phone-body { fill: #ffedd5; }
-.sb-option[data-value="headless"],
-.sb-option[data-value="simulation"] { color: #0d9488; }
-.sb-option[data-value="headless"] .sb-win-ghost,
-.sb-option[data-value="simulation"] .sb-phone-ghost { fill: #ccfbf1; }
+.pick-option[data-value="headful"],
+.pick-option[data-value="hardware"] { color: #ea580c; }
+.pick-option[data-value="headful"] .pick-win-body,
+.pick-option[data-value="hardware"] .pick-phone-body { fill: #ffedd5; }
+.pick-option[data-value="headless"],
+.pick-option[data-value="simulation"] { color: #0d9488; }
+.pick-option[data-value="headless"] .pick-win-ghost,
+.pick-option[data-value="simulation"] .pick-phone-ghost { fill: #ccfbf1; }
 
 /* At a row's right, in one place: the pickers' caret while the strip is
    closed; it turns over and goes as the strip comes up, and the tick springs
    in on the side that is on. */
-.sb-mark {
+.pick-mark {
     position: relative;
     width: 14px;
     height: 14px;
     flex-shrink: 0;
 }
-.sb-mark svg {
+.pick-mark svg {
     position: absolute;
     left: 0;
     top: 0;
     width: 14px;
     height: 14px;
 }
-.sb-chev { transition: transform 0.25s ease, opacity 0.2s ease; }
-.sb-tick {
+.pick-chev { transition: transform 0.25s ease, opacity 0.2s ease; }
+.pick-tick {
     color: #1d9e75;
     opacity: 0;
     transform: scale(0.3);
     transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.15s ease;
 }
-.agent-response-strip.open .sb-chev { transform: rotate(180deg); opacity: 0; }
-.agent-response-strip.open .sb-option.selected .sb-tick { opacity: 1; transform: scale(1); }
-/* The side just picked: its mark springs once (sb_toggle.js sets .picked). */
-.sb-option.picked > svg { animation: sbPop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1); }
-@keyframes sbPop {
+.agent-response-strip.open .pick-chev { transform: rotate(180deg); opacity: 0; }
+.agent-response-strip.open .pick-option.selected .pick-tick { opacity: 1; transform: scale(1); }
+/* The side just picked: its mark springs once (strip_picker.js sets .picked). */
+.pick-option.picked > svg { animation: pickPop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1); }
+@keyframes pickPop {
     0% { transform: scale(0.7); }
     100% { transform: scale(1); }
 }
 
 /* While a run goes the picker holds still, as the pills do. */
-.chat-container-content:has(.chat-input.agent-active) .sb-option { pointer-events: none; }
-.chat-container-content:has(.chat-input.agent-active) .sb-chev { opacity: 0.35; }
+.chat-container-content:has(.chat-input.agent-active) .pick-option { pointer-events: none; }
+.chat-container-content:has(.chat-input.agent-active) .pick-chev { opacity: 0.35; }
 
 /* The run's words, right of the picker: there only while a run goes. */
-.sb-run {
+.strip-run {
     display: none;
     align-items: center;
     flex: 1 1 0;
@@ -866,11 +866,11 @@ body.left-bar-animating .chat-container-wrapper {
     height: var(--row);
     margin-left: clamp(8px, 1vw, 12px);
 }
-.agent-response-strip.active .sb-run { display: flex; }
+.agent-response-strip.active .strip-run { display: flex; }
 
 @media (prefers-reduced-motion: reduce) {
-    .sb-option, .sb-chev, .sb-tick { transition: none; }
-    .sb-option.picked > svg { animation: none; }
+    .pick-option, .pick-chev, .pick-tick { transition: none; }
+    .pick-option.picked > svg { animation: none; }
 }
 
 /* "Agent running…", shimmering (thinking_orb/shimmer.css), in the orb
@@ -1019,7 +1019,7 @@ body.left-bar-animating .chat-container-wrapper {
    words in the strip step aside so the pills own the chat box. The strip
    itself stays, as in every mode. */
 .chat-container-wrapper.cli-mode .output-stream-area,
-.chat-container-wrapper.cli-mode .sb-run {
+.chat-container-wrapper.cli-mode .strip-run {
     display: none;
 }
 

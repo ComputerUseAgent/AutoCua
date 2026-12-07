@@ -45,7 +45,7 @@
         fetch('/api/android/deactivate', { method: 'POST' }).catch(function () {});
     }
 
-    // The strip's Mobile use pick (chat_input/sb_toggle.js): Real device or Simulation.
+    // The strip's Mobile use pick (chat_input/strip_picker.js): Real device or Simulation.
     function simPicked() { return !!(window.agentDevice && window.agentDevice() === 'simulation'); }
 
     function activate(cb) {
@@ -292,7 +292,7 @@
         if (!androidActive || pairing || simPicked()) return;   // an emulator has no cable or Wi-Fi
         again();
     });
-    // The strip's Real device / Simulation flipped (sb_toggle.js): the same,
+    // The strip's Real device / Simulation flipped (strip_picker.js): the same,
     // also while the other one is still starting.
     document.addEventListener('agentdevice:changed', function () {
         if (androidActive) again();

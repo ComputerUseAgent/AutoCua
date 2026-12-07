@@ -9,7 +9,7 @@
 //! RAM: the desktop object itself is a few MB of desktop heap. Only the apps
 //! started on it use memory, the same as opening them on your main desktop.
 //!
-//! This file only makes the sandbox: the desktop, the apps on it, its pictures
+//! This file only makes the Agent screen: the desktop, the apps on it, its pictures
 //! and the thread that works there. What the controller's tools do on it (the
 //! clicks, typed text, keys, the scan) is not in this file: each tool does it
 //! in its own file under AutoCua/windows (controller/service.py,
@@ -17,7 +17,7 @@
 //! that joins the second desktop.
 //!
 //! This file is a part of the app's one Rust module (AutoCua.agent_native, as
-//! AutoCua.agent_native.cua_sandbox; lib.rs names the file, Windows only). It
+//! AutoCua.agent_native.agent_screen; lib.rs names the file, Windows only). It
 //! was a program of its own until 2026-11-27: the app compiled it into
 //! Win_CUA.exe in the temp folder and started that. An antivirus (Norton's
 //! Behavior Shield, "IDP.Generic") took that new, unsigned program for a
@@ -28,7 +28,7 @@
 //!
 //! No crates of its own: the Rust standard library, Windows' own DLLs called by
 //! hand, and pyo3 for the functions Python calls
-//! (CUA_Sandbox/windows/service.py):
+//! (agent_screen/windows/service.py):
 //!     start()          make the second desktop (once), give the picture's place
 //!     shot()           one picture of it
 //!     launch(command)  start a program on it
@@ -336,18 +336,18 @@ unsafe fn fresh_environment() -> *mut c_void {
 /// Windows closes them when the app is gone, which ends what is in them.
 static EXTRA_JOBS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
-/// Put a program on the second desktop in `job`, so it ends with the sandbox.
+/// Put a program on the second desktop in `job`, so it ends with the Agent screen.
 /// A Store app cannot join the job: Windows has put it in a job of its own. A
 /// new job made just for it sits inside that one and ends the app the same
 /// way, and only that app. Without one, Paint and ChatGPT stayed running on
-/// the second desktop after the sandbox had gone (seen).
+/// the second desktop after the Agent screen had gone (seen).
 unsafe fn put_in_job(job: Handle, process: Handle, what: &str) {
     if AssignProcessToJobObject(job, process) == 0 {
         let own = kill_on_close_job().unwrap_or(null_mut());
         if !own.is_null() && AssignProcessToJobObject(own, process) != 0 {
             EXTRA_JOBS.lock().unwrap().push(own as usize);
         } else {
-            eprintln!("{what} could not be put in a job: it will not end with the sandbox");
+            eprintln!("{what} could not be put in a job: it will not end with the Agent screen");
             if !own.is_null() {
                 CloseHandle(own);
             }
@@ -356,16 +356,16 @@ unsafe fn put_in_job(job: Handle, process: Handle, what: &str) {
 }
 
 /// Start `command` with its windows on `desktop`, and put it in `job` right
-/// after (put_in_job), so it ends with the sandbox. It is started as any
+/// after (put_in_job), so it ends with the Agent screen. It is started as any
 /// program starts another: not paused first (a program started paused, put in
 /// a job and then let go is what an antivirus took for a threat, see the top
 /// of this file).
 ///
 /// The job is not named in the start-up attributes, though that would put the
 /// program in it from its first moment. Tried and measured with Paint: Windows
-/// then made its own job for the Store app INSIDE the sandbox's, the user's
+/// then made its own job for the Store app INSIDE the Agent screen's, the user's
 /// own Paint, opened later on their desktop, joined that job, and stopping the
-/// sandbox closed it too. Started plainly, the order is the other way round:
+/// Agent screen closed it too. Started plainly, the order is the other way round:
 /// our job for the app sits inside Windows', and the user's copy stays
 /// (measured both ways round).
 ///
@@ -618,9 +618,9 @@ unsafe fn is_app_window(hwnd: Handle) -> bool {
 // ---------------------------------------------------------------- the device: the app's agent works here
 
 /// A Store app the shell starts here is started by Windows outside the
-/// sandbox's job, though as the shell's own child and on this desktop
-/// (measured with Paint: it stayed after the sandbox had gone). So each Store
-/// app with a window on the second desktop that is in no job of the sandbox
+/// Agent screen's job, though as the shell's own child and on this desktop
+/// (measured with Paint: it stayed after the Agent screen had gone). So each Store
+/// app with a window on the second desktop that is in no job of the Agent screen
 /// is put in one (put_in_job): device_loop looks at least once a second and
 /// before each request. Only Store apps are looked at. `looked`: the
 /// processes with a window here at the last look; each new one is looked at
@@ -718,7 +718,7 @@ const STOPPED: &str = "the Agent screen has stopped";
 /// pixels: the setting is this thread's alone, the app's other threads keep
 /// theirs), joins the second desktop before it owns any window, and then
 /// answers one request at a time until the line to it closes, and keeps the
-/// Store apps here in a job of the sandbox (keep_in_jobs). `ready` is told
+/// Store apps here in a job of the Agent screen (keep_in_jobs). `ready` is told
 /// once, when it can answer, or why it cannot.
 unsafe fn device_loop(desk: usize, job: usize, asked: Receiver<(Ask, Sender<Reply>)>, ready: Sender<Res<[i32; 4]>>,
                       stopping: Arc<AtomicBool>) {
@@ -904,8 +904,8 @@ fn read_all(mut pipe: File) -> (Arc<Mutex<Vec<u8>>>, thread::JoinHandle<()>) {
 /// -NoProfile -Command`, no console window, its output read through pipes.
 /// A new program takes the desktop of the one that starts it, so what the
 /// command starts opens here, never on your screen. The shell is put in the
-/// sandbox's job right after it starts, not paused, as start_on_desktop puts
-/// a program, so what it starts ends with the sandbox. Its environment is the
+/// Agent screen's job right after it starts, not paused, as start_on_desktop puts
+/// a program, so what it starts ends with the Agent screen. Its environment is the
 /// one Explorer gives (fresh_environment). Its input is NUL: a command that
 /// reads some gets none and goes on. Gives back its output and how it ended.
 unsafe fn run_on_desktop(command: &str, folder: &str) -> Res<(Vec<u8>, Vec<u8>, Ended)> {
@@ -934,7 +934,7 @@ unsafe fn run_on_desktop(command: &str, folder: &str) -> Res<(Vec<u8>, Vec<u8>, 
     let (program, mut line, folder) = (wide(&program), wide(&line), wide(folder));
     let mut pi: ProcessInformation = zeroed();
     {
-        // The job is taken while the sandbox is held, so a stop cannot close it meanwhile.
+        // The job is taken while the Agent screen is held, so a stop cannot close it meanwhile.
         let device = DEVICE.lock().map_err(|_| STOPPED.to_string())?;
         let Some(job) = device.as_ref().map(|up| up.job as Handle) else {
             return Err("the Agent screen is not started".to_string());
@@ -1116,7 +1116,7 @@ fn stop(py: Python<'_>) {
     });
 }
 
-/// Fills the cua_sandbox part of the module with the functions above.
+/// Fills the agent_screen part of the module with the functions above.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(start, m)?)?;
     m.add_function(wrap_pyfunction!(shot, m)?)?;

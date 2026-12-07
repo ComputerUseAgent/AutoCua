@@ -1,17 +1,17 @@
 //! switch_app, a tool of the Windows computer-use agent: the app with that id
 //! in the last <switch_app> sent to the model comes on top, and a minimized
 //! one is restored. Nothing is opened or closed. The controller
-//! (windows/controller/view.py) calls switch_app(id, sandbox) here.
+//! (windows/controller/view.py) calls switch_app(id, agent_screen) here.
 //!
 //! The ids are the scanner's (switch_app_text in windows/tree/element.py), one
 //! list for your screen (UIElementScanner._switch_ids) and one for the Agent screen
-//! (SandboxScanner._switch_ids), read from there at each call.
+//! (AgentScreenScanner._switch_ids), read from there at each call.
 //!
 //! On your screen the window is brought to the foreground by the foreground
 //! calls and their workarounds (bring_to_front). On the Agent screen it comes in
 //! front on a thread of the agent's desktop, as a click brings a window
-//! forward there (sb_switch). The clicks keep their own copy of that in
-//! Python (_sb_bring_forward in windows/controller/service.py).
+//! forward there (agent_screen_switch). The clicks keep their own copy of that in
+//! Python (_agent_screen_bring_forward in windows/controller/service.py).
 
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -27,10 +27,10 @@ use pyo3::types::PyDict;
 
 type Hwnd = *mut c_void;
 
-/// The second desktop's name (DESKTOP in CUA_Sandbox/windows/Win_CUA.rs).
-const SB_DESKTOP: &str = "AutoCuaAgent";
+/// The second desktop's name (DESKTOP in agent_screen/windows/Win_CUA.rs).
+const AGENT_SCREEN_DESKTOP: &str = "AutoCuaAgent";
 /// How long the app there is waited for, as for a click there.
-const SB_LIMIT: Duration = Duration::from_secs(30);
+const AGENT_SCREEN_LIMIT: Duration = Duration::from_secs(30);
 const GENERIC_ALL: u32 = 0x1000_0000;
 /// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: real pixels, as the scan counts.
 const PER_MONITOR_AWARE_V2: isize = -4;
@@ -122,7 +122,7 @@ extern "system" {
 // ---------------------------------------------------------------- the tool
 
 /// switch_app {"id": 2}: the window with that id in <switch_app> on top, in
-/// Agent screen when `sandbox` is true, else on your screen. Gives the tool's
+/// Agent screen when `agent_screen` is true, else on your screen. Gives the tool's
 /// reply: status, action, id, app (the window's title, once it is found) and
 /// message.
 #[pyfunction]
@@ -130,10 +130,10 @@ extern "system" {
 fn switch_app<'py>(
     m: &Bound<'py, PyModule>,
     app_id: &Bound<'py, PyAny>,
-    sandbox: bool,
+    agent_screen: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let py = m.py();
-    let scanner = if sandbox { "SandboxScanner" } else { "UIElementScanner" };
+    let scanner = if agent_screen { "AgentScreenScanner" } else { "UIElementScanner" };
     let listed = py.import("AutoCua.windows.tree.element")?.getattr(scanner)?.getattr("_switch_ids")?;
     // The id as Python's int() reads it: 2, "2" and 2.0 are the same id, "x" is none.
     let found = match py.import("builtins")?.getattr("int")?.call1((app_id,)) {
@@ -156,8 +156,8 @@ fn switch_app<'py>(
     }
     let title = window_title(hwnd).trim().to_string();
     let hwnd = hwnd as usize; // a number goes to another thread, a pointer does not
-    let on_top = if sandbox {
-        match py.detach(move || on_second_desktop(move |gave_up| sb_switch(hwnd as Hwnd, gave_up))) {
+    let on_top = if agent_screen {
+        match py.detach(move || on_second_desktop(move |gave_up| agent_screen_switch(hwnd as Hwnd, gave_up))) {
             Ok(on_top) => on_top,
             Err(why) => return reply(py, "error", app_id, Some(&title), why),
         }
@@ -261,13 +261,13 @@ fn process_of(hwnd: Hwnd) -> u32 {
 /// Runs work on a thread of its own that has joined the agent's desktop, and
 /// gives what it gives: a window takes messages only from a thread of its
 /// own desktop (_on_second_desktop in windows/controller/service.py does the
-/// same for the clicks). When the app there does not answer within SB_LIMIT,
+/// same for the clicks). When the app there does not answer within AGENT_SCREEN_LIMIT,
 /// the thread is told it was given up, so it does nothing more, and it keeps
 /// the desktop's handle.
 fn on_second_desktop<T: Send + 'static>(
     work: impl FnOnce(&AtomicBool) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    let name = wide(SB_DESKTOP);
+    let name = wide(AGENT_SCREEN_DESKTOP);
     let desk = unsafe { OpenDesktopW(name.as_ptr(), 0, 0, GENERIC_ALL) } as usize;
     if desk == 0 {
         return Err("the second desktop is not there".into());
@@ -291,7 +291,7 @@ fn on_second_desktop<T: Send + 'static>(
             return Err(format!("the second desktop could not be joined: {e}"));
         }
     };
-    let done = match answer.recv_timeout(SB_LIMIT) {
+    let done = match answer.recv_timeout(AGENT_SCREEN_LIMIT) {
         Ok(done) => done,
         Err(RecvTimeoutError::Timeout) => {
             gave_up.store(true, Ordering::SeqCst); // what it has not done yet, it must not do later
@@ -301,22 +301,22 @@ fn on_second_desktop<T: Send + 'static>(
     };
     let _ = worker.join();
     // Windows lets the desktop go a moment after its last thread has ended.
-    sb_wait(0.2, || unsafe { CloseDesktop(desk as Hwnd) } != 0);
+    agent_screen_wait(0.2, || unsafe { CloseDesktop(desk as Hwnd) } != 0);
     done
 }
 
 /// switch_app on the Agent screen, on a thread of the agent's desktop: a minimized
 /// window is restored, then it comes in front as a click brings a window
-/// forward there (sb_bring_forward). Gives whether it is the app window in
+/// forward there (agent_screen_bring_forward). Gives whether it is the app window in
 /// front now.
-fn sb_switch(hwnd: Hwnd, gave_up: &AtomicBool) -> Result<bool, String> {
+fn agent_screen_switch(hwnd: Hwnd, gave_up: &AtomicBool) -> Result<bool, String> {
     if unsafe { IsIconic(hwnd) } != 0 {
         unsafe { ShowWindowAsync(hwnd, SW_RESTORE) }; // posted: a hung app does not hold this up
-        sb_wait(2.0, || sb_windows().contains(&hwnd)); // restored and on show
+        agent_screen_wait(2.0, || agent_screen_windows().contains(&hwnd)); // restored and on show
     }
-    sb_bring_forward(hwnd, gave_up)?;
+    agent_screen_bring_forward(hwnd, gave_up)?;
     // Just restored, it came in front a moment after it was first looked at (measured): so it is looked for.
-    Ok(sb_wait(1.0, || sb_windows().into_iter().find(|&each| sb_is_app_window(each)) == Some(hwnd)))
+    Ok(agent_screen_wait(1.0, || agent_screen_windows().into_iter().find(|&each| agent_screen_is_app_window(each)) == Some(hwnd)))
 }
 
 /// What a click does to the window it lands in: that window becomes the one
@@ -328,7 +328,7 @@ fn sb_switch(hwnd: Hwnd, gave_up: &AtomicBool) -> Result<bool, String> {
 /// again, which leaves it in front of the plain windows. The app is not
 /// waited for (a hung one held the same call without that flag for 22 s,
 /// measured).
-fn sb_bring_forward(top: Hwnd, gave_up: &AtomicBool) -> Result<(), String> {
+fn agent_screen_bring_forward(top: Hwnd, gave_up: &AtomicBool) -> Result<(), String> {
     if style(top) & WS_EX_NOACTIVATE != 0 {
         return Ok(()); // a drop-down list, a tool tip: none of those comes forward
     }
@@ -350,7 +350,7 @@ fn sb_bring_forward(top: Hwnd, gave_up: &AtomicBool) -> Result<(), String> {
         }
     }
     let plain = |hwnd: Hwnd| style(hwnd) & WS_EX_TOPMOST == 0;
-    if !plain(top) || sb_windows().into_iter().find(|&hwnd| plain(hwnd)) == Some(top) {
+    if !plain(top) || agent_screen_windows().into_iter().find(|&hwnd| plain(hwnd)) == Some(top) {
         return Ok(()); // it is in front already
     }
     let owner = unsafe { GetAncestor(top, GA_ROOTOWNER) }; // the window that owns it, at the root
@@ -366,12 +366,12 @@ fn sb_bring_forward(top: Hwnd, gave_up: &AtomicBool) -> Result<(), String> {
 }
 
 /// The top-level windows of this thread's desktop that are on show, the one
-/// in front first, as the sandbox's picture counts them (is_shown in
-/// CUA_Sandbox/windows/Win_CUA.rs): visible, not minimized, not hidden by
+/// in front first, as the Agent screen's picture counts them (is_shown in
+/// agent_screen/windows/Win_CUA.rs): visible, not minimized, not hidden by
 /// Windows itself, not fully clear, of some size, and no empty taskbar. The
 /// Windows 11 taskbar draws with XAML, which runs on the main desktop only: on
 /// the second its window is there, but black.
-fn sb_windows() -> Vec<Hwnd> {
+fn agent_screen_windows() -> Vec<Hwnd> {
     let bridge = wide("Windows.UI.Composition.DesktopWindowContentBridge");
     let mut found = Vec::new();
     let mut hwnd = unsafe { GetTopWindow(null_mut()) };
@@ -406,7 +406,7 @@ fn on_show(hwnd: Hwnd, bridge: &[u16]) -> bool {
 /// An app's own window: titled and at least 100 by 100, and not the desktop
 /// or a taskbar. Explorer's own windows come up on a new desktop too: those
 /// are not.
-fn sb_is_app_window(hwnd: Hwnd) -> bool {
+fn agent_screen_is_app_window(hwnd: Hwnd) -> bool {
     let mut frame = Rect::default();
     unsafe {
         // The frame as it is drawn, without the resize borders nobody sees.
@@ -423,7 +423,7 @@ fn sb_is_app_window(hwnd: Hwnd) -> bool {
 
 /// Waits until met() says yes, looking every few milliseconds. False when it
 /// has not in time.
-fn sb_wait(seconds: f64, mut met: impl FnMut() -> bool) -> bool {
+fn agent_screen_wait(seconds: f64, mut met: impl FnMut() -> bool) -> bool {
     let end = Instant::now() + Duration::from_secs_f64(seconds);
     while !met() {
         if Instant::now() >= end {

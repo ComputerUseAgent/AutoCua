@@ -1,9 +1,9 @@
 """Agent screen on Windows: the second desktop the computer-use agent works on
-when the chat box's picker says Agent screen (ui/chat_input/sb_toggle.js).
+when the chat box's picker says Agent screen (ui/chat_input/strip_picker.js).
 
-This file only makes the sandbox and keeps it. The second desktop is kept by
+This file only makes the Agent screen and keeps it. The second desktop is kept by
 the app itself: Win_CUA.rs beside this file is a part of the app's Rust module
-(AutoCua.agent_native.cua_sandbox). This file starts it once, starts a program
+(AutoCua.agent_native.agent_screen). This file starts it once, starts a program
 on it (`launch`), runs the shell tool's commands on it (`run`), lists the apps it
 started that have a window there (`opened`), and
 gives its pictures (`shot`, and `film` for the app's big
@@ -11,12 +11,12 @@ live view, with the agent's mouse drawn into it). No program is built or started
 Win_CUA.exe in the temp folder, and an antivirus took it for a threat. The
 desktop is made on the first Agent screen run and lives as long as this app:
 when the app ends, Windows ends every app on the second desktop with it. Stop
-stops the agent, not the sandbox.
+stops the agent, not the Agent screen.
 
 What a tool does on the second desktop is not here. The tools of the Windows
 controller hold that, under their check for the Agent screen (windows/controller:
 service.py and hotkey/service.py), and the scan is the Windows
-scanner's (SandboxScanner in windows/tree/element.py). They work there from a
+scanner's (AgentScreenScanner in windows/tree/element.py). They work there from a
 thread of their own that joins the second desktop.
 """
 import ctypes
@@ -35,19 +35,19 @@ from PIL import Image, ImageChops, ImageFilter
 try:
     # The extension is already loaded and fresh: the app built and imported it
     # at its start (computer/__init__.py).
-    from ...agent_native import cua_sandbox as _desktop
+    from ...agent_native import agent_screen as _desktop
 except (ImportError, AttributeError) as _error:
     # The extension is loaded but was built before this code: it has no
-    # cua_sandbox part, or an older one. An app that was open during an update
+    # agent_screen part, or an older one. An app that was open during an update
     # keeps the one it loaded when it started.
     raise ImportError(
         "AutoCua/agent_native is an older build than this code: its "
-        "'cua_sandbox' part (the Agent screen) is missing or older. "
+        "'agent_screen' part (the Agent screen) is missing or older. "
         "Close every AutoCua window and start again.") from _error
 
 
 # The film: the second desktop for the app's big live view (ui/service.py,
-# /api/sandbox/live), as the Mac's sandbox gives it. Its pictures go out on a
+# /api/agent_screen/live), as the Mac's Agent screen gives it. Its pictures go out on a
 # request of their own, as JPEG, as big as the view can show, between these
 # two edges. No picture is taken for it while nobody watches. With a watcher,
 # one is taken _FILM_PACE seconds after the one before, and it goes out only
@@ -92,16 +92,16 @@ _GLOW_STEPS = 24         # pictures of one pulse
 _INSIDE_RGBA = (14, 11, 26, 165)   # the arrow's inside: dark, a little see-through
 
 
-class SandboxError(RuntimeError):
+class AgentScreenError(RuntimeError):
     """Agent screen could not do what was asked; the words say why."""
 
 
 def _ask(function, *args):
-    """One call to the second desktop (cua_sandbox in Win_CUA.rs), its failure in Agent screen's own error."""
+    """One call to the second desktop (agent_screen in Win_CUA.rs), its failure in Agent screen's own error."""
     try:
         return function(*args)
     except RuntimeError as e:
-        raise SandboxError(str(e)) from None
+        raise AgentScreenError(str(e)) from None
 
 
 # The second desktop's name (DESKTOP in Win_CUA.rs), and what lists its windows for `opened`.
@@ -273,7 +273,7 @@ def _fit(picture, edge):
                           Image.Resampling.BILINEAR)
 
 
-class Sandbox:
+class AgentScreen:
     """The second desktop: its start, the programs on it, its pictures, and the
     agent's mouse in its film. Made on first use, and asked one thing at a
     time."""
@@ -313,14 +313,14 @@ class Sandbox:
 
     def run(self, command, folder):
         """Run a PowerShell command there, in `folder`, as the shell tool runs one on your desktop: a program it
-        starts opens on the second desktop, not on your screen, and ends with the sandbox. The result the
+        starts opens on the second desktop, not on your screen, and ends with the Agent screen. The result the
         coder's sandbox gives, which the shell tool reads (run in Win_CUA.rs)."""
         return _ask(_desktop.run, command, folder)
 
     def opened(self):
         """What is open on the second desktop, for the list beside the app's big live view: the names of the
         apps started on it that have a window there, in the order they were started, each once, as the Mac's
-        sandbox gives them. A window of any process of the app's program file counts, not only of the one
+        Agent screen gives them. A window of any process of the app's program file counts, not only of the one
         started: Notepad's starts a second Notepad that takes the window, and ends (measured). An app the
         shell started there (run) is named as Windows names it (_described) once its window is seen; the
         desktop's own Explorer is not listed."""
@@ -376,7 +376,7 @@ class Sandbox:
                 continue
             try:
                 pixels = _ask(_desktop.shot)
-            except SandboxError:
+            except AgentScreenError:
                 pixels = None                # it has stopped, or did not answer: the next one is tried
             if pixels is not None and pixels != last:
                 last = pixels
@@ -511,17 +511,17 @@ _one = None
 _one_lock = threading.Lock()
 
 
-def sandbox():
-    """This app's sandbox, started on first use, and again if it ended."""
+def agent_screen():
+    """This app's Agent screen, started on first use, and again if it ended."""
     global _one
     with _one_lock:
         if _one is None or not _one.alive():
-            _one = Sandbox()
+            _one = AgentScreen()
         return _one
 
 
 def running():
-    """This app's sandbox while it has one that is up, else None. Asking never
+    """This app's Agent screen while it has one that is up, else None. Asking never
     makes one: for those who only watch (the app's big live view)."""
     one = _one
     return one if one is not None and one.alive() else None
@@ -529,7 +529,7 @@ def running():
 
 def stop():
     """End every app on the second desktop and let it go. The app never calls
-    this: its sandbox lives until the app itself ends. test.py beside this
+    this: its Agent screen lives until the app itself ends. test.py beside this
     file does, when its window closes."""
     global _one
     with _one_lock:

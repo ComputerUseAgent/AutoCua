@@ -113,7 +113,7 @@
                     os: (agentMode === 'mobile' || agentMode === 'computer') ? agentSub : null,
                     // ⚡/✨ toggle state lives only in the .quality class (read live at send)
                     speed: (flipToggle && !flipToggle.classList.contains('quality')) ? 'fast' : 'quality',
-                    // The strip's picker (sb_toggle.js), each in the mode it shows in.
+                    // The strip's picker (strip_picker.js), each in the mode it shows in.
                     // Computer use: Agent screen runs on a desktop of its own, Full
                     // control on the user's screen.
                     control: (agentMode === 'computer' && window.agentControl) ? window.agentControl() : 'full',
@@ -260,7 +260,7 @@
                 // On the second screen (Agent screen, the backend says so): the
                 // tool box is marked LIVE, and a click on that shows that
                 // screen big (live_view.js).
-                if (window.screenLive) window.screenLive(data.control === 'sandbox');
+                if (window.screenLive) window.screenLive(data.control === 'agent_screen');
                 if (window.chainBot) window.chainBot.enter(runBot);
             }
             // First run commits the chat to this mode — lock the picker.

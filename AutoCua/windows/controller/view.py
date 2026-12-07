@@ -73,7 +73,7 @@ CODER_UI_MARKER = "__CODER_UI_EVENT__:"
 class _SecondDesktopShell:
     """What the shell tool (ShellService) runs its commands through on the
     Agent screen, in place of its own sandbox: a PowerShell on the agent's own desktop
-    (Sandbox.run, CUA_Sandbox/windows/service.py), in the same folder. A
+    (AgentScreen.run, agent_screen/windows/service.py), in the same folder. A
     program a command starts opens there, never on the user's screen. The
     tool's reply reads as it does on the user's screen."""
 
@@ -101,8 +101,8 @@ class _SecondDesktopShell:
                        "the Agent screen.")
             return {"success": False, "error": "Not run: from the Agent screen, a Store app started by its AppID still opens "
                                                f"on the user's own screen. {instead}"}
-        from ...CUA_Sandbox.windows.service import sandbox
-        return sandbox().run(command, self.folder)
+        from ...agent_screen.windows.service import agent_screen
+        return agent_screen().run(command, self.folder)
 
     def get_cwd(self):
         return self.folder
@@ -214,10 +214,10 @@ class ControllerView:
 
     @property
     def control(self):
-        """Where the agent works: 'sandbox' (Agent screen, a desktop of its own,
-        CUA_Sandbox/windows/service.py) or 'full' (the user's own screen). The
+        """Where the agent works: 'agent_screen' (Agent screen, a desktop of its own,
+        agent_screen/windows/service.py) or 'full' (the user's own screen). The
         main driver sets it. On the Agent screen each screen tool does its work
-        there, by the sandbox branch in the tool itself (left_click,
+        there, by the Agent screen branch in the tool itself (left_click,
         right_click, input, typewrite, hotkey, switch_app so far), the shell's
         commands run in a PowerShell there (_SecondDesktopShell), and the
         user's mouse, keys and buttons are never touched, on Stop either."""
@@ -225,12 +225,12 @@ class ControllerView:
 
     @control.setter
     def control(self, value):
-        self._control = 'sandbox' if value == 'sandbox' else 'full'
-        self.controller_service.sandbox = self.hotkey_service.sandbox = self._control == 'sandbox'
-        self.shell_service.sandbox = (_SecondDesktopShell(self._full_shell.get_cwd()) if self._control == 'sandbox'
+        self._control = 'agent_screen' if value == 'agent_screen' else 'full'
+        self.controller_service.agent_screen = self.hotkey_service.agent_screen = self._control == 'agent_screen'
+        self.shell_service.sandbox = (_SecondDesktopShell(self._full_shell.get_cwd()) if self._control == 'agent_screen'
                                       else self._full_shell)
 
-    def _not_in_sandbox(self, action_item):
+    def _not_on_agent_screen(self, action_item):
         """Agent screen: the refusal for a tool that does not work on the
         agent's own desktop yet, or None for one that does. Such a tool never
         falls back to the user's screen, mouse or keys. The coder's shell and
@@ -643,9 +643,9 @@ class ControllerView:
 
                 # Agent screen: a tool that does not work on the agent's own
                 # desktop yet says so. The ones that do (left_click, right_click,
-                # typewrite, hotkey, switch_app) have their sandbox branch where the tool is.
-                if self._control == 'sandbox':
-                    refused = self._not_in_sandbox(action_item)
+                # typewrite, hotkey, switch_app) have their Agent screen branch where the tool is.
+                if self._control == 'agent_screen':
+                    refused = self._not_on_agent_screen(action_item)
                     if refused:
                         return refused
 
@@ -734,7 +734,7 @@ class ControllerView:
                 elif action_type == "switch_app":
                     # An app of <switch_app> on top, by its id there: on your screen, or on the Agent screen on
                     # the agent's own desktop (tool/switch_app/service.rs).
-                    result = switch_app(action_item.get("id"), self.controller_service.sandbox)
+                    result = switch_app(action_item.get("id"), self.controller_service.agent_screen)
                     results.append(result)
                     if result.get("status") == "error":
                         return result
