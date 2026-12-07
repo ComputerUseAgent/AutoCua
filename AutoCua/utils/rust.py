@@ -46,13 +46,13 @@ _AGENT_DIRS = (_PACKAGE / "browser", _PACKAGE / "android", _PACKAGE / "coder",
                _PACKAGE / "linux", _PACKAGE / "vault", _PACKAGE / "llm_provider",
                _PACKAGE / "universal_tool",
                _PACKAGE / "memory_compression", _PACKAGE / "agent_conversation")
-# AutoCua SB's second desktop (CUA_Sandbox/windows/Win_CUA.rs, which lib.rs
+# Agent screen's second desktop (agent_screen/windows/Win_CUA.rs, which lib.rs
 # names by its path) is compiled on Windows only, so it counts on Windows
 # only: on macOS or Linux a newer Win_CUA.rs would call the module stale on
 # every start, and no build there would ever bring it up to date. Only that
 # folder: Mac_CUA.rs beside it is not a source of the crate.
 if sys.platform == "win32":
-    _AGENT_DIRS += (_PACKAGE / "CUA_Sandbox" / "windows",)
+    _AGENT_DIRS += (_PACKAGE / "agent_screen" / "windows",)
 
 # Two different naming schemes have to line up here, and neither is portable:
 # Python only imports an extension named .pyd on Windows and .so elsewhere,
@@ -82,13 +82,13 @@ else:
 
 # Directories under an agent's folder that hold no crate sources.
 _NOT_SOURCE = {"target", "tests", "scratchpad", "__pycache__"}
-# A .rs under an agent's folder that is no source of the crate: what the Mac
-# controller's tools do on the second display. rustc builds it into the
-# sandbox program with CUA_Sandbox/mac/Mac_CUA.rs, which takes it in
-# (CUA_Sandbox/mac/service.py builds that). Counted here, a newer copy of it
-# would call the module stale on every start, and no build of the crate
-# would ever bring it up to date.
-_NOT_OF_THE_CRATE = {"sandbox_tools.rs"}
+# A .rs under an agent's folder that the walk below leaves out: what the Mac
+# controller's tools do on Agent screen's second display (mac/controller/tool).
+# It is no source of the crate: rustc builds it into the Agent screen program with
+# agent_screen/mac/Mac_CUA.rs, which takes it in (agent_screen/mac/service.py
+# builds that). Counted here, a newer copy of it would call the module stale
+# on every start, and no build of the crate would ever bring it up to date.
+_NOT_OF_THE_CRATE = {"agent_screen_tools.rs"}
 
 
 def _rust_sources():

@@ -92,7 +92,7 @@
     // free or relabel the chat box for a pick that is over.
     var gen = 0;
 
-    // The strip's Mobile use pick (chat_input/sb_toggle.js): Real device or Simulation.
+    // The strip's Mobile use pick (chat_input/strip_picker.js): Real device or Simulation.
     function simPicked() { return !!(window.agentDevice && window.agentDevice() === 'simulation'); }
 
     function activate(cb) {
@@ -367,7 +367,7 @@
         if (!iosActive || pairing || simPicked()) return;   // a simulator has no cable or Wi-Fi
         again();
     });
-    // The strip's Real device / Simulation flipped (sb_toggle.js): the same,
+    // The strip's Real device / Simulation flipped (strip_picker.js): the same,
     // also while the other one is still starting (its start is called off).
     document.addEventListener('agentdevice:changed', function () {
         if (iosActive) again();

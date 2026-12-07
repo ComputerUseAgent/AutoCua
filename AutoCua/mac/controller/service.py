@@ -52,9 +52,9 @@ _GAP_MAX_CHILDREN = 50   # children read per level
 _KEY_DELETE = 51
 # What a key event carries by itself and keeps: the number pad and fn bits.
 _KEY_OWN_FLAGS = 0x200000 | 0x800000
-# A sandbox run: seconds an order to the second display may take before it counts as lost.
-_SANDBOX_CLICK_WAIT = 15
-_SANDBOX_TYPE_WAIT = 90
+# An Agent screen run: seconds an order to the second display may take before it counts as lost.
+_AGENT_SCREEN_CLICK_WAIT = 15
+_AGENT_SCREEN_TYPE_WAIT = 90
 
 
 class _ClipboardUnavailable(Exception):
@@ -86,11 +86,11 @@ class ControllerService:
         self.stop_event = stop_event
         # Where this batch's pointer actions landed, read by data_extraction.
         self.clicks = []
-        # A sandbox run: the screen tools work on the second display
-        # (CUA_Sandbox/mac/service.py) and the person's pointer and keyboard
+        # An Agent screen run: the screen tools work on the second display
+        # (agent_screen/mac/service.py) and the person's pointer and keyboard
         # are never touched. Off by default: the main screen. The controller
         # view sets it from the run's `control`.
-        self.sandbox = False
+        self.agent_screen = False
 
         trusted = AXIsProcessTrusted()
         if not trusted:
@@ -103,9 +103,9 @@ class ControllerService:
 
     def release_all_inputs(self):
         """Emergency release all hardware inputs (keyboard + mouse) via pyautogui."""
-        # A sandbox run pressed nothing of the person's: the keys and buttons
+        # An Agent screen run pressed nothing of the person's: the keys and buttons
         # held now are their own.
-        if self.sandbox:
+        if self.agent_screen:
             return
         try:
             for key in ['shift', 'ctrl', 'alt', 'shiftleft', 'shiftright',
@@ -163,14 +163,14 @@ class ControllerService:
         Full click sequence with ONE event source (proven working approach):
         force-focus target app → warp cursor → move event → click down/up.
 
-        In a sandbox run the click goes to the second display instead: the
-        same point and count, sent by the sandbox to the app that has a
+        In an Agent screen run the click goes to the second display instead: the
+        same point and count, sent by the Agent screen to the app that has a
         window there. No app comes in front and the pointer does not move.
         A click it could not send is raised, and the tool that asked for it
         reports the reason.
         """
-        if self.sandbox:
-            self._sandbox_click(x, y, click_count)
+        if self.agent_screen:
+            self._click_on_agent_screen(x, y, click_count)
             return
 
         self._force_focus_target_app()
@@ -220,12 +220,12 @@ class ControllerService:
         """
         Full right-click sequence with ONE event source.
 
-        Not in a sandbox run: the second display sends no right click. A
+        Not in an Agent screen run: the second display sends no right click. A
         menu it opens in an app that is not in front takes the person's
         keyboard for as long as it is open (Mac_CUA.rs, `press`). It is
         raised here so that it can never fall through to the real pointer.
         """
-        if self.sandbox:
+        if self.agent_screen:
             raise RuntimeError("right_click does not work on the second screen yet")
 
         self._force_focus_target_app()
@@ -523,42 +523,42 @@ class ControllerService:
             except Exception:
                 pass
 
-    # ---- A sandbox run (AutoCua SB is picked): the tools' orders to the second display.
-    # The sandbox itself (CUA_Sandbox/mac/service.py) only carries an order to its program.
+    # ---- An Agent screen run (Agent screen is picked): the tools' orders to the second display.
+    # The Agent screen itself (agent_screen/mac/service.py) only carries an order to its program.
     # What a click, typed text or a set text does there is the tools' own code, in
-    # tool/sandbox_tools.rs, which is built into that program.
+    # tool/agent_screen_tools.rs, which is built into that program.
 
-    def _sandbox_click(self, x, y, clicks=1):
-        """A sandbox run: `clicks` clicks of the left button at a point of the
+    def _click_on_agent_screen(self, x, y, clicks=1):
+        """An Agent screen run: `clicks` clicks of the left button at a point of the
         second display, in the points all screens share (what a scan's rect
         holds). The person's pointer does not move and nothing comes in front."""
-        from ...CUA_Sandbox.mac.service import sandbox
-        return sandbox().ask(f"click {float(x)} {float(y)} {int(clicks)}", _SANDBOX_CLICK_WAIT)
+        from ...agent_screen.mac.service import agent_screen
+        return agent_screen().ask(f"click {float(x)} {float(y)} {int(clicks)}", _AGENT_SCREEN_CLICK_WAIT)
 
-    def _sandbox_type(self, text):
-        """A sandbox run: type a text into the app the agent last acted on (the
+    def _type_on_agent_screen(self, text):
+        """An Agent screen run: type a text into the app the agent last acted on (the
         one it last clicked in, set a text in, or opened), at its caret. It
         rides on key events handed to that app: the person's keyboard is not
         used. A line end is the Return key."""
-        from ...CUA_Sandbox.mac.service import sandbox
-        return sandbox().ask("type " + str(text).encode("utf-8").hex(), _SANDBOX_TYPE_WAIT)
+        from ...agent_screen.mac.service import agent_screen
+        return agent_screen().ask("type " + str(text).encode("utf-8").hex(), _AGENT_SCREEN_TYPE_WAIT)
 
-    def _sandbox_set(self, number, text):
-        """A sandbox run: put a text into element `number` of the last scan, in
+    def _set_on_agent_screen(self, number, text):
+        """An Agent screen run: put a text into element `number` of the last scan, in
         place of what is in it. The element is clicked first, so the app's
         keyboard is in it afterwards."""
-        from ...CUA_Sandbox.mac.service import sandbox
-        return sandbox().ask(f"set {int(number)} " + str(text).encode("utf-8").hex(), _SANDBOX_TYPE_WAIT)
+        from ...agent_screen.mac.service import agent_screen
+        return agent_screen().ask(f"set {int(number)} " + str(text).encode("utf-8").hex(), _AGENT_SCREEN_TYPE_WAIT)
 
-    def _sandbox_web_page_at(self, x, y):
-        """A sandbox run: the process id of the app whose web page is at a
+    def _agent_screen_web_page_at(self, x, y):
+        """An Agent screen run: the process id of the app whose web page is at a
         point of the second display. None when what is there is no part of a
         web page: a field of a Mac app, or a browser's own address bar. Only
         the app that has its window there, on the second display, is asked,
         through Accessibility."""
         try:
-            from ...CUA_Sandbox.mac.service import sandbox
-            left, top, wide, high = sandbox().place
+            from ...agent_screen.mac.service import agent_screen
+            left, top, wide, high = agent_screen().place
             if not (left <= x < left + wide and top <= y < top + high):
                 return None
             pid = None
@@ -587,11 +587,11 @@ class ControllerService:
                     return None
                 element = ax_attr(element, "AXParent")
         except Exception as e:
-            logger.warning(f"sandbox: could not tell whether {x},{y} is in a web page: {e}")
+            logger.warning(f"Agent screen: could not tell whether {x},{y} is in a web page: {e}")
         return None
 
-    def _sandbox_select_all(self, pid):
-        """A sandbox run: select all that is in the field an app's keyboard is
+    def _select_all_on_agent_screen(self, pid):
+        """An Agent screen run: select all that is in the field an app's keyboard is
         in, by pressing the app's own Select All menu entry (the one with the
         shortcut Cmd+A) through Accessibility. No key is sent and no menu
         opens. True when the entry was pressed."""
@@ -607,11 +607,11 @@ class ControllerService:
                         if ax_attr(entry, "AXMenuItemCmdChar") == "A" and not ax_attr(entry, "AXMenuItemCmdModifiers"):
                             return AXUIElementPerformAction(entry, "AXPress") == 0
         except Exception as e:
-            logger.warning(f"sandbox: Select All could not be pressed: {e}")
+            logger.warning(f"Agent screen: Select All could not be pressed: {e}")
         return False
 
-    def _sandbox_key(self, pid, keycode):
-        """A sandbox run: one key, down and up, handed to one app of the
+    def _key_on_agent_screen(self, pid, keycode):
+        """An Agent screen run: one key, down and up, handed to one app of the
         second display by its process id. The person's keyboard is not used
         and no app comes in front."""
         source = CGEventSourceCreate(kCGEventSourceStatePrivate)   # none of the keys the person holds get in
@@ -639,26 +639,26 @@ class ControllerService:
                 return {"status": "error", "action": "input", "index": index,
                         "message": f"Element is hidden (clipped by '{clipped_by}'). Scroll to make it visible first."}
 
-            # A sandbox run (AutoCua SB is picked): the text goes into the
+            # An Agent screen run (Agent screen is picked): the text goes into the
             # element on the second display, in place of what was there. The
             # person's pointer, keyboard and clipboard are not used.
-            if self.sandbox:
+            if self.agent_screen:
                 value = "" if value is None else str(value)
                 x, y = self._rect_center(element_info['rect'])
-                page = self._sandbox_web_page_at(x, y)
+                page = self._agent_screen_web_page_at(x, y)
                 # A field of a web page is typed into, as on the main screen:
                 # click, select all, delete, then the text on keys. A text
                 # that is only set shows in the page, but the page is not told
                 # (seen in Brave, in a rich text box: no input event came),
                 # and what was typed next came before it, not after it.
                 if page is not None:
-                    self._sandbox_click(x, y, 1)
+                    self._click_on_agent_screen(x, y, 1)
                     time.sleep(0.15)      # the page takes the click first
-                    if not self._sandbox_select_all(page):
+                    if not self._select_all_on_agent_screen(page):
                         page = None       # no Select All to press: the text is set, as below
                 if page is not None:
                     time.sleep(0.05)
-                    self._sandbox_key(page, _KEY_DELETE)
+                    self._key_on_agent_screen(page, _KEY_DELETE)
                     time.sleep(0.05)
                     # In a field of one line a line end is typed as a space:
                     # the Return key would send the form the field is in.
@@ -669,7 +669,7 @@ class ControllerService:
                 else:
                     # A field of a Mac app, or a browser's own (its address
                     # bar): it is clicked and the whole text is set in it.
-                    self._sandbox_set(index, value)
+                    self._set_on_agent_screen(index, value)
                 self._note_click(index, x, y)
                 time.sleep(0.5)
                 return {"status": "success", "action": "input", "index": index, "value": value,
@@ -963,15 +963,15 @@ class ControllerService:
     def typewrite(self, text):
         """Type text directly into currently focused location (no element targeting)."""
         try:
-            # A sandbox run: the sandbox types it into the app the agent last
+            # An Agent screen run: the Agent screen types it into the app the agent last
             # acted on, on the second display. The person's keyboard is not
             # used. Long texts go in pieces, with a Stop check between them.
-            if self.sandbox:
+            if self.agent_screen:
                 text = "" if text is None else str(text)
                 for start in range(0, len(text), 200):
                     if self.stop_event and self.stop_event.is_set():
                         return {"status": "stopped", "action": "typewrite", "message": "Stopped by user"}
-                    self._sandbox_type(text[start:start + 200])
+                    self._type_on_agent_screen(text[start:start + 200])
                 time.sleep(0.22)
                 return {"status": "success", "action": "typewrite", "text": text,
                         "message": "verify yourself using visual"}

@@ -1,0 +1,262 @@
+HANDOFF: done on Windows, to do and test on Mac and Linux
+Branch: sandbox_creation. Written 2026-12-06 on the Windows PC, updated 2026-12-07.
+
+Everything below was built and checked on Windows only. Start on each machine with:
+  1. git pull the branch.
+  2. Build the Rust module there (it changed: the tool registries, and later computer/service.rs).
+  3. Then go through the items below in order.
+
+Linux has no Agent screen, so the Agent screen items (3, 4, 5, 7, 10, 11) are Mac only.
+
+
+=====================================================================
+1. screenshot tool: the dummy "clicks" field is gone          PUSHED (2614608)
+=====================================================================
+Done on Windows:
+  - The field is removed from the tool in all three registries:
+    mac, windows and linux tool_registry/service.rs.
+  - A screenshot is now:  screenshot {"id": 15}
+Mac and Linux:
+  - The code is already changed for you (same commit).
+  - Test: build, then one run that takes a screenshot. The model must send only "id".
+
+
+=====================================================================
+2. right_click tool: the dummy "clicks" field is gone         PUSHED (6dc5c5d)
+=====================================================================
+Done on Windows:
+  - The field is removed from right_click in all three registries. left_click keeps "clicks"
+    (double and triple click).
+  - A right click is now:  right_click {"id": 9}
+  - A model that still sends "clicks" gets no error: the extra field is dropped.
+Mac and Linux:
+  - The code is already changed for you (same commit).
+  - Test: build, then one right click on any element.
+
+
+=====================================================================
+3. Agent screen: input (clear a field and write in it)        PUSHED (8785456)
+=====================================================================
+Done on Windows (windows/controller/service.py, _input_on_agent_screen):
+  - input clicks the element, deletes what is in it (ctrl+a, Backspace), then types the text.
+    All as window messages on the second desktop. Never the clipboard (it is the user's).
+  - Guard: the keyboard focus must be in the window the click went to. If not, nothing is
+    deleted or typed and the model is told so.
+  - Bleed found and fixed: Notepad's find bar is drawn over the text area. Typing into the find
+    box first clicked the text area under it, and ctrl+a + Backspace deleted the whole document.
+  - The Agent screen scan now keeps Document elements (a text area such as Notepad's).
+Mac:
+  - The Mac's Agent screen already has input, done its own way. Test the same risks there:
+      a. input into two windows, one after the other: no text crosses over.
+      b. input into a search or find box drawn over a text area: the text under it is NOT deleted.
+      c. the clipboard is unchanged after input.
+      d. the user's own mouse and keyboard are never used.
+
+
+=====================================================================
+4. Agent screen: the scan skips an element that went away     PUSHED (72ca15a)
+=====================================================================
+Done on Windows (windows/tree/element.py, _scan_agent_screen):
+  - This error ended a run:
+      (-2147220991, 'An event was unable to invoke any of the subscribers', ...)
+  - It means "element not available": an element went away while the scan read it. Here it
+    was a Brave page changing right after typing and Enter.
+  - The Agent screen scan now skips such an element, as the normal scan always did.
+Mac:
+  - The Mac's Agent screen scan is done by its own program (Mac_CUA.rs). Test: on the Agent screen, open a browser, type an address,
+    press Enter, and let the next scan read the page while it changes. The run must go on.
+  - If an element that went away can end the Mac scan, skip that element the same way.
+
+
+=====================================================================
+5. Agent screen: the "open on Agent screen" list beside LIVE  PUSHED (6634b47)
+=====================================================================
+Done on Windows:
+  - The list the Mac already had now works on Windows too.
+  - /api/agent_screen/opened in ui/service.py now asks Windows as well as the Mac.
+  - Windows counts an app as open while it has a window on the second desktop. It does not go
+    by the process started: Notepad's first process hands its window to a second Notepad and
+    ends.
+Mac:
+  - Nothing new to build: the Mac had this first.
+  - Test: the list beside LIVE still shows the apps on the Mac (the endpoint's code changed).
+
+
+=====================================================================
+6. <switch_app> in the packet (main screen and Agent screen)  PUSHED (7f3003f)
+=====================================================================
+Done on Windows. Each step, right before <element_tree>, the model gets:
+
+  <switch_app>
+  {"selected": "YouTube - Brave"}
+  [2]: *hi how are you - Notepad
+  [3]: Untitled - Paint
+  </switch_app>
+
+  - "selected" is the app being scanned, named exactly as <application name> in the tree.
+  - [2], [3] and on are the other app windows the agent worked in that are still open, by their
+    window title now, in the order first seen. A closed window drops off.
+  - Two lists: one for the main screen, one for the Agent screen. Each lasts while the app runs.
+  - Cost: 0.024 ms per step for ten windows. No thread, no UI Automation.
+Windows files:
+  - windows/tree/element.py: UIElementScanner._worked_in and switch_app_text(), and
+    AgentScreenScanner's own _worked_in.
+  - computer/service.rs: the block right after the element tree is wrapped. It is added only
+    when the scanner has switch_app_text, and a failure there only leaves it out.
+  - computer/windows/system_prompt.md, claude_prompt.md, fast_system_prompt.md: input item 6.
+Mac and Linux, to build:
+  - computer/service.rs needs no change: it already adds the tag for any scanner with
+    switch_app_text(). Until the scanner has it, Mac and Linux get no tag (expected).
+  - mac/tree/element.py and linux/tree/element.py: a switch_app_text() method giving the same
+    text. Keep one list for the main screen and one for the Agent screen apart (Agent screen: Mac only).
+  - computer/mac/*.md and computer/linux/*.md: the same input item 6 line as Windows.
+  - Test: two apps open, the packet (memory_log.txt of the run) shows selected + [2]; close
+    one, it drops off.
+
+
+=====================================================================
+7. Agent screen tools: Windows has more than the Mac           (earlier commits on this branch)
+=====================================================================
+  - Windows Agent screen: shell, switch_app, left_click, right_click, input, typewrite, hotkey.
+  - Mac Agent screen:     open_app, left_click, input, typewrite.
+    right_click and hotkey are still refused on the Mac (mac/controller/view.py,
+    _NOT_ON_SECOND_SCREEN).
+  - Port right_click and hotkey to the Mac's Agent screen when you are on the Mac.
+
+
+=====================================================================
+8. shell tool: how to open an app, in the tool's text         PUSHED (bee281c)
+=====================================================================
+Done on Windows (windows/tool_registry/service.rs, the shell tool's text). The model is told
+how to open apps with PowerShell, the way open_app did:
+  find:           Get-StartApps spotify   (each app's Name and AppID)
+  open:           Start-Process 'shell:AppsFolder\<AppID>' -WindowStyle Maximized
+  Chromium apps:  Start-Process msedge -ArgumentList '--force-renderer-accessibility' -WindowStyle Maximized
+  already open:   switch_app when it is in <switch_app>, else its taskbar button
+                  (Get-Process | Where-Object MainWindowTitle lists them)
+  second window:  run the same start command again; a browser takes --new-window
+  - Every command was run through the shell tool first: Calculator, Paint, Character Map and Edge
+    opened, and each opened a second window when its command ran again.
+Mac and Linux:
+  - Their shell tool text needs the same lines with that system's own commands, each one run there
+    first.
+
+
+=====================================================================
+9. open_app removed, switch_app tool added                    PUSHED (bee281c)
+=====================================================================
+Done on Windows:
+  - open_app is gone: from the tool registry (its entry, SCREEN_TOOLS, the defaults), from
+    windows/controller/view.py, and windows/controller/tool/open_app.py is deleted.
+  - New tool  switch_app {"id": 2}: the app with that id in <switch_app> comes on top, and a
+    minimized one is restored. It opens and closes nothing. The ids are those of the last
+    <switch_app> sent: switch_app_text keeps them (_switch_ids), one list for the main screen and
+    one for the Agent screen.
+      main screen:  the foreground calls with their workarounds (moved over from open_app.py)
+      Agent screen:   restore, then the "always on top, then plain again" step a click uses there
+  - switch_app is Rust (the owner's order): windows/controller/tool/switch_app/service.rs, laid out
+    as Android's Rust tools. lib.rs builds it on Windows only and registers it as
+    AutoCua.agent_native.windows.controller.tool.switch_app.service; view.py imports switch_app
+    from there and calls switch_app(id, agent_screen). No Python switch_app is left.
+  - The prompts: an app now opens with `shell`, and <switch_app> (input item 6) names the tool.
+  - The screenshot tool started the Snipping Tool through open_app: now by its AppID.
+  - The Agent screen test page (agent_screen/windows/test.py) has no open_app option any more.
+  - Checked 27 of 27 with the Rust switch_app: the registry; the main screen with Calculator and
+    Paint; the Agent screen with Character Map and Paint; a minimized app restored; a wrong id and a closed app
+    refused. The Linux and macOS cargo checks pass.
+  - Apps open on the Agent screen through the shell (item 10).
+Mac and Linux:
+  - Their registries still have open_app. To match Windows: take it out, add switch_app with the
+    same text, a switch_app tool in Rust that brings a window on top by its id
+    (<system>/controller/tool/switch_app/service.rs, as on Windows), and the ids kept by
+    switch_app_text (item 6). On the Mac, the Agent screen needs its own way to bring a window on top.
+    Then the prompts as on Windows.
+
+
+=====================================================================
+10. shell tool on the Agent screen                            PUSHED (bee281c)
+=====================================================================
+Done on Windows:
+  - On the Agent screen the shell's PowerShell runs on the second desktop, so an app a command starts
+    opens there, not on the user's screen. Full control is unchanged.
+      agent_screen/windows/Win_CUA.rs: run(command, folder): powershell -NoProfile -Command started
+                                       there (CreateProcessW with lpDesktop), no console window, the
+                                       output through pipes, at most 10 minutes in all and 1 minute
+                                       with no output (as on the user's screen), in the Agent screen's job.
+      agent_screen/windows/service.py: AgentScreen.run(command, folder).
+      windows/controller/view.py:      with control 'agent_screen' the shell tool runs its commands through
+                                       _SecondDesktopShell. Its refusal is gone; the reply reads the same.
+  - A Store app (Paint) the shell starts there is started by Windows outside the Agent screen's job, so it
+    stayed after the Agent screen had gone. Now the Agent screen's thread puts every Store app with a window
+    there in a job of the Agent screen, at least once a second (keep_in_jobs in Win_CUA.rs). The user's
+    own Paint, opened while the agent's runs, stays when the Agent screen ends (checked).
+  - A Store app started by its AppID (shell:AppsFolder\family!app) opens on the user's screen, even
+    when asked from the second desktop. On the Agent screen such a command is not run: the reply gives the
+    app's program file to start instead (Paint opens there that way), or says it cannot open there
+    (Calculator has no program file).
+  - The "open on Agent screen" list beside LIVE names the apps the shell opened there: a Store app by its
+    Start menu name, another by its program's description.
+  - Checked 17 of 17, and the 1 minute rule.
+  - Known limit, as with open_app before: an app that keeps one copy (a browser already running on
+    the user's screen; Edge often runs in the background) hands a new start to that copy, on the
+    user's screen.
+Mac:
+  - The Mac's Agent screen shell: make what a command starts open on the Mac's Agent screen, or keep the shell refused
+    there.
+
+
+=====================================================================
+11. Agent screen: Explorer's pane, half-hidden elements       PUSHED (53eaafb)
+=====================================================================
+Done on Windows (windows/controller/service.py and windows/tree/element.py, Agent screen code only):
+  - A click on Downloads in Explorer's navigation pane opened Gallery. A posted click carries the
+    point inside the window, and the pane reads it as a point on the screen: the folder about
+    193 px higher opened, and a right click's menu came up there too.
+  - The pane's items (the same pane is in the Open and Save dialogs) are now pressed through UI
+    Automation: a click selects the item, which opens it; a double click also shows or hides its
+    folders; a right click asks for the item's own menu (UI Automation selects the item first, so
+    it opens too, and the menu shows key letters).
+  - The Agent screen scan gives an element half hidden by its list or pane the part that shows as its box,
+    with how much shows, as the scan of the main screen does. Before, a click on a row cut by the
+    bottom of a list hit what lay under its hidden half (the status bar). The scan reads the raw
+    view, so a web page's scroll box cuts the buttons in it too.
+  - Checked 12 of 12 in the pane, 4 of 4 for left clicks and a half-hidden row, 6 of 6 in Edge on
+    a page with a button cut by a scroll box; the scan lists the same 88 elements as before.
+Mac:
+  - The pane fix is Windows only (Explorer's own control).
+  - Test on the Mac's Agent screen: a row cut in half by the bottom of a list (Finder), and a button cut by a
+    web page's scroll box. A click on each must hit it, not what lies under its hidden half.
+
+
+=====================================================================
+12. Agent screen: the code names renamed                      PUSHED (709c4d0)
+=====================================================================
+Done on Windows (the owner's order): no code name of the Agent screen says sandbox or sb any more.
+  folder           AutoCua/CUA_Sandbox/                 ->  AutoCua/agent_screen/
+  Rust part        agent_native.cua_sandbox             ->  agent_native.agent_screen  (Windows only)
+  Mac tools file   mac/controller/tool/sandbox_tools.rs ->  mac/controller/tool/agent_screen_tools.rs
+  control value    'sandbox'                            ->  'agent_screen'  (the UI, ui/service.py,
+                                                            agent_launcher.py, computer/service.rs, both views)
+  routes           /api/sandbox/live, /api/sandbox/opened -> /api/agent_screen/live, /api/agent_screen/opened
+  scanner          SandboxScanner                       ->  AgentScreenScanner
+  service          Sandbox, sandbox(), SandboxError     ->  AgentScreen, agent_screen(), AgentScreenError
+  attribute        .sandbox (controller, hotkey)        ->  .agent_screen
+  methods          _sandbox_click, _sandbox_type, ...   ->  _click_on_agent_screen, _type_on_agent_screen, ...
+                   _open_in_sandbox, _not_in_sandbox    ->  _open_on_agent_screen, _not_on_agent_screen
+  Mac constants    _SANDBOX_CLICK_WAIT, ..._TYPE_, ..._SCAN_  ->  _AGENT_SCREEN_CLICK_WAIT, ...
+  Windows helpers  _sb_click, _SB_DESKTOP, ...          ->  _agent_screen_click, _AGENT_SCREEN_DESKTOP, ...
+  strip picker     sb_toggle.js, .sb-option, SB_MARK, ... ->  strip_picker.js, .pick-option, PICK_MARK, ...
+                   (the picker of all four modes, so Linux has it too)
+  LIVE label       "open in sandbox"                    ->  "open on Agent screen"
+  Not renamed, as they are other things: the coder's sandbox, the shell tool's own runner
+  (ShellService.sandbox), sandbox_workspace on the Desktop, the Electron and Chromium sandbox.
+Mac:
+  - git leaves the old folder AutoCua/CUA_Sandbox behind with its build leftovers (mac/build/Mac_CUA,
+    __pycache__). Delete that folder after the pull.
+  - The Mac program builds itself again on the first Agent screen run (into agent_screen/mac/build).
+  - Build the Rust module (computer/service.rs changed), then restart the app.
+  - Test: pick Agent screen, one run with open_app, a click and typing; LIVE and the
+    "open on Agent screen" list beside it.
+Linux:
+  - Build the Rust module, then restart the app.
+  - Test: the strip picker in each mode opens, picks and shows its mark.

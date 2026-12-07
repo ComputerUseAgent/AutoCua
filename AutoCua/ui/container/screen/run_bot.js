@@ -16,7 +16,7 @@
 //   window.runVideoFailed(chatId)      the backend / the player: no video after all
 //   window.screenStageVideoIn()        the run's video is in (screen.js)
 //   window.screenStageOff()            back to the plain box (resetChatUi)
-// A run on the second screen (AutoCua SB) marks the tool box LIVE: that is
+// A run on the second screen (Agent screen) marks the tool box LIVE: that is
 // live_view.js's (window.screenLive), ended here with the stage.
 // =====================================================================
 (function () {

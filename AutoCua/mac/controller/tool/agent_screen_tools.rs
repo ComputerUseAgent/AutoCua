@@ -1,13 +1,13 @@
-// What the controller's tools do on the second display (AutoCua SB): clicks, keys and typed text
+// What the controller's tools do on the second display (Agent screen): clicks, keys and typed text
 // with no pointer and no keyboard of yours, the scan, the orders --serve takes for them, and their
 // self-test (--computer-use and --scan).
 //
-// This file is no program of its own and no part of the Rust crate. The sandbox file,
-// AutoCua/CUA_Sandbox/mac/Mac_CUA.rs, only makes the sandbox: the display, the apps on it and its
+// This file is no program of its own and no part of the Rust crate. The Agent screen file,
+// AutoCua/agent_screen/mac/Mac_CUA.rs, only makes the Agent screen: the display, the apps on it and its
 // pictures. It takes this file in at its end (include!), so the two are built into the one program,
-// and this file uses the sandbox file's small helpers (`msg!`, `Cf`, `ax_get`, the list of windows,
+// and this file uses the Agent screen file's small helpers (`msg!`, `Cf`, `ax_get`, the list of windows,
 // the apps that were started). The tools of the Mac controller (AutoCua/mac/controller/service.py)
-// reach it through the orders of `Tools::order`, when AutoCua SB is picked.
+// reach it through the orders of `Tools::order`, when Agent screen is picked.
 //
 // Input, with no pointer and no keyboard of yours: every event is handed
 // straight to the one app it is for, by process id, and only to apps this
@@ -31,7 +31,7 @@
 // It stands on two parts of macOS that Apple does not document: event field 51 with
 // CGEventSetWindowLocation, and SLPSPostEventRecordTo. Each is named where it is used.
 
-// The functions of macOS that only the tools use. The sandbox file declares the others.
+// The functions of macOS that only the tools use. The Agent screen file declares the others.
 
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
