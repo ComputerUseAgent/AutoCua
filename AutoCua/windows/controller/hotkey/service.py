@@ -8,7 +8,7 @@ from interception import Interception, KeyStroke
 logger = logging.getLogger(__name__)
 
 
-# ---- AutoCua SB: a key pressed in the app in front on the agent's own desktop (HotkeyService.send).
+# ---- Agent screen: a key pressed in the app in front on the agent's own desktop (HotkeyService.send).
 # The names are the ones the keyboard library takes in Full control, written without spaces or
 # underscores ("page up", "page_up" and "pageup" are one key): (the key's Windows code, whether a key
 # message marks it as extended).
@@ -27,7 +27,7 @@ _SB_NAMED_KEYS = {
 }
 _SB_SIGNS = {"comma": ",", "period": ".", "dot": ".", "slash": "/", "backslash": chr(92), "semicolon": ";",
              "equal": "=", "equals": "="}
-_SB_USERS_OWN = "acts on the user's own desktop: it cannot be pressed in AutoCua SB"
+_SB_USERS_OWN = "acts on the user's own desktop: it cannot be pressed on the Agent screen"
 
 
 def _sandbox_key_code(name):
@@ -89,8 +89,8 @@ def _sandbox_keys(keys):
         raise ValueError(f"'{wanted}' is a shortcut Windows itself handles: it {_SB_USERS_OWN}")
     if ((ctrl and key in (ord("C"), ord("X"), ord("V"))) or ((ctrl or shift) and key == 0x2D)
             or (shift and not ctrl and not alt and key == 0x2E)):
-        raise ValueError(f"'{wanted}' would use the clipboard, and the clipboard is the user's own (AutoCua SB "
-                         "shares it with their desktop): it cannot be pressed in AutoCua SB. To put a text "
+        raise ValueError(f"'{wanted}' would use the clipboard, and the clipboard is the user's own (the Agent screen "
+                         "shares it with their desktop): it cannot be pressed on the Agent screen. To put a text "
                          "somewhere, type it with typewrite.")
     return ctrl, shift, alt, key, extended, wanted
 
@@ -163,7 +163,7 @@ class HotkeyService:
     
     def __init__(self, stop_event=None):
         self.stop_event = stop_event
-        # True in AutoCua SB (ControllerView.control): a shortcut is pressed
+        # True on the Agent screen (ControllerView.control): a shortcut is pressed
         # on the agent's own desktop, never on the user's keyboard.
         self.sandbox = False
 
@@ -291,7 +291,7 @@ class HotkeyService:
         """
         try:
             if self.sandbox:
-                # AutoCua SB: the same shortcut, pressed in the app in front
+                # Agent screen: the same shortcut, pressed in the app in front
                 # on the agent's own desktop (_sandbox_press above), with no
                 # keyboard of the user's. The key limit is checked there too.
                 # Refused, in words: a Windows-key shortcut and the ones

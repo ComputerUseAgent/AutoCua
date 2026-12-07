@@ -10,8 +10,8 @@
 //   - Coder: Auto / Manual, who types in the terminal. agent_mode.js keeps
 //     that and is its one writer: a pick asks it ('shellinput:set'), and the
 //     picker shows what the composer's data-shell-input says.
-//   - Computer use: AutoCua SB / Full control, where the agent works.
-//     AutoCua SB is the sandbox, a desktop of its own, so your mouse,
+//   - Computer use: Agent screen / Full control, where the agent works.
+//     Agent screen is the sandbox, a desktop of its own, so your mouse,
 //     keyboard and screen stay yours. Full control, the default, is your own
 //     screen, as it always was. It is kept here; window.agentControl() gives
 //     it ('sandbox' or 'full'), and a change fires 'agentcontrol:changed'.

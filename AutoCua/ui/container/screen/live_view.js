@@ -1,5 +1,5 @@
 // =====================================================================
-// The second screen, live (AutoCua SB; live_view.css). A run that works on
+// The second screen, live (Agent screen; live_view.css). A run that works on
 // the second screen shows "LIVE" below its bot (LiveButton in screen.tsx),
 // from the run's first picture until the run is over. A click on it opens
 // the screen box big, in its own place in the chat: it grows down from where

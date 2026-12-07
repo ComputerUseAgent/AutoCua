@@ -1,5 +1,5 @@
-"""AutoCua SB on Windows: the second desktop the computer-use agent works on
-when the chat box's picker says AutoCua SB (ui/chat_input/sb_toggle.js).
+"""Agent screen on Windows: the second desktop the computer-use agent works on
+when the chat box's picker says Agent screen (ui/chat_input/sb_toggle.js).
 
 This file only makes the sandbox and keeps it. The second desktop is kept by
 the app itself: Win_CUA.rs beside this file is a part of the app's Rust module
@@ -9,12 +9,12 @@ started that have a window there (`opened`), and
 gives its pictures (`shot`, and `film` for the app's big
 live view, with the agent's mouse drawn into it). No program is built or started for it: until 2026-11-27 one was,
 Win_CUA.exe in the temp folder, and an antivirus took it for a threat. The
-desktop is made on the first AutoCua SB run and lives as long as this app:
+desktop is made on the first Agent screen run and lives as long as this app:
 when the app ends, Windows ends every app on the second desktop with it. Stop
 stops the agent, not the sandbox.
 
 What a tool does on the second desktop is not here. The tools of the Windows
-controller hold that, under their check for AutoCua SB (windows/controller:
+controller hold that, under their check for the Agent screen (windows/controller:
 service.py and hotkey/service.py), and the scan is the Windows
 scanner's (SandboxScanner in windows/tree/element.py). They work there from a
 thread of their own that joins the second desktop.
@@ -42,7 +42,7 @@ except (ImportError, AttributeError) as _error:
     # keeps the one it loaded when it started.
     raise ImportError(
         "AutoCua/agent_native is an older build than this code: its "
-        "'cua_sandbox' part (AutoCua SB's second desktop) is missing or older. "
+        "'cua_sandbox' part (the Agent screen) is missing or older. "
         "Close every AutoCua window and start again.") from _error
 
 
@@ -69,7 +69,7 @@ _FILM_PACE = 0.1
 # away, slow to land), then it presses: it shrinks toward its tip in the steps
 # your own pointer takes when you press a button (agent_glow.CLICK_STEPS). The
 # click goes out _MOUSE_PRESS seconds after the press began, while the arrow
-# is down, and the arrow comes up again after it. So a click in AutoCua SB
+# is down, and the arrow comes up again after it. So a click on the Agent screen
 # waits half a second, whether anybody watches the film or not; Full control
 # clicks at once. While it moves the film makes a picture every _MOUSE_PACE
 # seconds, evenly (60 a second; one takes 2 to 9 ms), and the camera takes no
@@ -93,11 +93,11 @@ _INSIDE_RGBA = (14, 11, 26, 165)   # the arrow's inside: dark, a little see-thro
 
 
 class SandboxError(RuntimeError):
-    """AutoCua SB could not do what was asked; the words say why."""
+    """Agent screen could not do what was asked; the words say why."""
 
 
 def _ask(function, *args):
-    """One call to the second desktop (cua_sandbox in Win_CUA.rs), its failure in AutoCua SB's own error."""
+    """One call to the second desktop (cua_sandbox in Win_CUA.rs), its failure in Agent screen's own error."""
     try:
         return function(*args)
     except RuntimeError as e:

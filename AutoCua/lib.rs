@@ -2395,7 +2395,7 @@ pub mod agent_conversation {
     }
 }
 
-/// AutoCua SB's second desktop on Windows
+/// Agent screen's second desktop on Windows
 /// (AutoCua/CUA_Sandbox/windows/Win_CUA.rs): the desktop itself, its picture
 /// and a program started on it, called from
 /// CUA_Sandbox/windows/service.py. It runs inside the app: no program of its
@@ -2436,7 +2436,7 @@ fn agent_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_submodule(&part)?;
         modules.set_item(format!("AutoCua.agent_native.{name}"), &part)?;
     }
-    // AutoCua SB's second desktop, on Windows only (cua_sandbox above).
+    // Agent screen's second desktop, on Windows only (cua_sandbox above).
     #[cfg(windows)]
     {
         let part = PyModule::new(py, "cua_sandbox")?;

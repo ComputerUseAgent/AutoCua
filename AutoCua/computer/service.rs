@@ -596,9 +596,9 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
     // PC: they are listed offline, refused if called, and no phone is looked
     // for.
     me.setattr("daisy_chain", args.daisy_chain.is_truthy()?)?;
-    // AutoCua SB (the chat box's picker): the agent works on a second desktop
+    // Agent screen (the chat box's picker): the agent works on a second desktop
     // of its own, through that system's SandboxScanner (windows/tree/element.py,
-    // mac/tree/element.py) and the AutoCua SB branches of its controller's
+    // mac/tree/element.py) and the Agent screen branches of its controller's
     // tools (windows/controller, mac/controller). The desktop itself is made
     // in AutoCua/CUA_Sandbox. "full", the default, is the user's own screen,
     // as it always was. Windows and the Mac bind a SandboxScanner, and the
@@ -688,7 +688,7 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
     // This PC: the phone sub-agents are refused
     let daisy_chain = me.getattr("daisy_chain")?;
     me.getattr("controller")?.setattr("daisy_chain", daisy_chain)?;
-    // AutoCua SB: the screen tools act on the agent's own desktop
+    // Agent screen: the screen tools act on the agent's own desktop
     let control = me.getattr("control")?;
     me.getattr("controller")?.setattr("control", control)?;
 

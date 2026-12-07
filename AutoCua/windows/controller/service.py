@@ -189,7 +189,7 @@ def _restore_clipboard(saved):
 
 
 # ---------------------------------------------------------------------------
-# AutoCua SB: the left click on the agent's own desktop (see _sandbox_click)
+# Agent screen: the left click on the agent's own desktop (see _sandbox_click)
 # ---------------------------------------------------------------------------
 # No real mouse reaches that desktop: real input only reaches the desktop you
 # see. So the click is given straight to the app, the way that kind of app
@@ -302,7 +302,7 @@ class _NotDone(Exception):
 def _on_second_desktop(work, limit=30):
     """Run work() on a thread of its own that has joined the agent's desktop, and give back what it gives. A
     window takes messages only from a thread of its own desktop, and the app's own threads are on yours.
-    The tools of AutoCua SB do their work there this way: the clicks and typed text (this file), the keys
+    The tools of the Agent screen do their work there this way: the clicks and typed text (this file), the keys
     (hotkey/service.py) and the scan (SandboxScanner in windows/tree/element.py)."""
     desk = _user32.OpenDesktopW(_SB_DESKTOP, 0, False, 0x10000000)
     if not desk:
@@ -478,7 +478,7 @@ def _sb_key_target():
     Gives (the app's window, the window to send to)."""
     top = next((hwnd for hwnd in _sb_windows() if _sb_is_app_window(hwnd)), None)
     if top is None:
-        raise _NotDone("no app is open in AutoCua SB to type in: open one first")
+        raise _NotDone("no app is open on the Agent screen to type in: open one first")
     if not _sb_answers(top):
         raise _NotDone(f"{_sb_title(top)} does not answer")
     info = _sb_gui(_sb_thread(top))
@@ -930,7 +930,7 @@ def _sb_click_part(top, target, part, x, y, clicks, takes, right=False):
         return "opened the window's menu"
     if right and part != _CLIENT:
         raise _NotDone(f"a right click at that place of {title} (its menu bar, a scroll bar or its edge) cannot be "
-                       "made in AutoCua SB")
+                       "made on the Agent screen")
     # The title bar's buttons, by their meaning. Never the messages of a press there (see the top of this part).
     if part == _CLOSE:
         _sb_button_usable(target, 5, "Close")
@@ -966,10 +966,10 @@ def _sb_click_part(top, target, part, x, y, clicks, takes, right=False):
         _sb_bring_forward(top)
         return _sb_open_bar_item(target, x, y)
     if part in (_H_SCROLL, _V_SCROLL):
-        raise _NotDone(f"that place is a scroll bar of {title}: left_click cannot press it in AutoCua SB yet")
+        raise _NotDone(f"that place is a scroll bar of {title}: left_click cannot press it on the Agent screen yet")
     if part == _HELP:
         raise _NotDone(f"the Help button of {title} waits for a second click of the real mouse: it cannot be "
-                       "pressed in AutoCua SB")
+                       "pressed on the Agent screen")
     if part != _CLIENT:
         raise _NotDone(f"there is nothing to click at that place: it is the edge of {title}")
     if _sb_class(target) == "SysTreeView32" and _sb_class(_user32.GetAncestor(target, 1)) == "NamespaceTreeControl":
@@ -985,7 +985,7 @@ def _sb_click_part(top, target, part, x, y, clicks, takes, right=False):
     if _sb_is_winui(target):
         # WinUI content: what is drawn in it takes no mouse messages.
         if clicks > 1:
-            raise _NotDone(f"only a single click can be made in {title} in AutoCua SB so far: it is a WinUI app, "
+            raise _NotDone(f"only a single click can be made in {title} on the Agent screen so far: it is a WinUI app, "
                            "which is pressed, not clicked")
         _sb_bring_forward(top)
         did = _sb_press_at(top, x, y, right, target)
@@ -1046,14 +1046,14 @@ class ControllerService:
         self.elements_mapping = {}  # Will store {index: element_info}
         self.application_name = ""  # Current application name for typing mode detection
         self.stop_event = stop_event
-        # True in AutoCua SB (ControllerView.control): the agent works on a
+        # True on the Agent screen (ControllerView.control): the agent works on a
         # desktop of its own (CUA_Sandbox/windows), the tools below act there,
         # and the user's keys and buttons are never touched.
         self.sandbox = False
 
     def release_all_inputs(self):
         """Emergency release all hardware inputs (keyboard + mouse) via both Interception and pyautogui.
-        Not in AutoCua SB: the keys held down then are the user's."""
+        Not on the Agent screen: the keys held down then are the user's."""
         if self.sandbox:
             return
         kernel_release()
@@ -1390,7 +1390,7 @@ class ControllerService:
             element_info = self.elements_mapping[index]
             element = element_info['element']
             
-            # AutoCua SB: the click is made on the agent's own desktop, at the element's
+            # Agent screen: the click is made on the agent's own desktop, at the element's
             # place. It never reaches the code below, which moves the user's mouse.
             if self.sandbox:
                 return self._sandbox_click(index, 1)
@@ -1603,7 +1603,7 @@ class ControllerService:
             element_info = self.elements_mapping[index]
             element = element_info['element']
 
-            # AutoCua SB: the same input on the agent's own desktop (_sandbox_input). It never reaches
+            # Agent screen: the same input on the agent's own desktop (_sandbox_input). It never reaches
             # the code below, which uses the user's mouse, keyboard and clipboard.
             if self.sandbox:
                 return self._sandbox_input(index, value)
@@ -1703,7 +1703,7 @@ class ControllerService:
             element_info = self.elements_mapping[index]
             element = element_info['element']
             
-            # AutoCua SB: the double click is made on the agent's own desktop (see click).
+            # Agent screen: the double click is made on the agent's own desktop (see click).
             if self.sandbox:
                 return self._sandbox_click(index, 2)
 
@@ -1820,7 +1820,7 @@ class ControllerService:
             element_info = self.elements_mapping[index]
             element = element_info['element']
 
-            # AutoCua SB: the triple click is made on the agent's own desktop (see click).
+            # Agent screen: the triple click is made on the agent's own desktop (see click).
             if self.sandbox:
                 return self._sandbox_click(index, 3)
 
@@ -1931,7 +1931,7 @@ class ControllerService:
             element_info = self.elements_mapping[index]
             element = element_info['element']
             
-            # AutoCua SB: the right click is made on the agent's own desktop (see click).
+            # Agent screen: the right click is made on the agent's own desktop (see click).
             if self.sandbox:
                 return self._sandbox_click(index, 1, right=True)
 
@@ -2160,12 +2160,12 @@ class ControllerService:
                 "message": str(e)
             }
 
-    # ---- AutoCua SB (a sandbox run): what these tools do on the second desktop.
+    # ---- Agent screen (a sandbox run): what these tools do on the second desktop.
     # The sandbox itself (CUA_Sandbox/windows/service.py) only makes that desktop. The clicks and the
-    # typed text are this file's own code: the part "AutoCua SB" above the class.
+    # typed text are this file's own code: the part "Agent screen" above the class.
 
     def _sandbox_type(self, text):
-        """AutoCua SB: type a text into the app in front on the second desktop,
+        """Agent screen: type a text into the app in front on the second desktop,
         where its cursor is (_sb_type, above the class). It goes as messages
         to that app: the user's keyboard is not used. A line end is the Enter
         key, a tab the Tab key. SandboxError with the reason when it was not
@@ -2177,7 +2177,7 @@ class ControllerService:
             raise SandboxError(str(e)) from None
 
     def _sandbox_click(self, index, clicks=1, right=False):
-        """AutoCua SB: a left click on an element of the scan, on the second
+        """Agent screen: a left click on an element of the scan, on the second
         desktop: one click, two (a double click) or three (a triple click),
         or a right click.
         An element of that scan holds no object to press, so it is clicked at
@@ -2206,7 +2206,7 @@ class ControllerService:
                 did = _on_second_desktop(lambda: _sb_click(x, y, clicks, right))
             finally:
                 second_desktop.mouse_up()    # after a failure or a Stop too, or the arrow stays down
-            logger.info(f"AutoCua SB: {action} on element {index} at ({x}, {y}): {did}")
+            logger.info(f"Agent screen: {action} on element {index} at ({x}, {y}): {did}")
         except (SandboxError, _NotDone) as e:
             return {"status": "error", "action": action, "index": index, "message": str(e)}
         # The same rest as after a click on the user's screen: what the click set off has shown by the next look.
@@ -2214,7 +2214,7 @@ class ControllerService:
         return {"status": "success", "action": action, "index": index, "element_name": element_info.get('name', 'Unknown')}
 
     def _sandbox_input(self, index, value):
-        """AutoCua SB: input on the second desktop, done as on the user's screen: the element is clicked
+        """Agent screen: input on the second desktop, done as on the user's screen: the element is clicked
         (_sandbox_click: the agent's mouse goes there in the live view), its text is selected and deleted
         (ctrl+a, then Backspace, pressed as the hotkey tool presses keys there), and the value is typed where
         the cursor is (typewrite). All of it goes as messages to the app there: the user's mouse, keyboard
@@ -2260,7 +2260,7 @@ class ControllerService:
             typed = self.typewrite(value)
             if typed.get("status") != "success":
                 return {**typed, "action": "input", "index": index}
-        logger.info(f"AutoCua SB: input of {len(value)} characters into element {index}")
+        logger.info(f"Agent screen: input of {len(value)} characters into element {index}")
         return {"status": "success", "action": "input", "index": index, "value": value,
                 "element_name": self.elements_mapping[index].get('name', 'Unknown'),
                 "message": "verify yourself using Raw Vision"}
@@ -2278,7 +2278,7 @@ class ControllerService:
             dict: Result of canvas input operation
         """
         if self.sandbox:
-            # AutoCua SB: the same typing, into the app in front on the
+            # Agent screen: the same typing, into the app in front on the
             # agent's own desktop. The user's keyboard is not used. The app
             # there reads each character before the next goes, so a long text
             # takes the time the app needs: it goes in pieces, and Stop is

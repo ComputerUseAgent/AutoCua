@@ -11,7 +11,7 @@ import { AgentMode } from '../agent_mode/agent_mode.tsx';
 import { MemoryBar } from '../memory_bar/memory_bar.tsx';
 
 // The marks of the strip's picker (the strip above the chat box), drawn once
-// each. AutoCua SB / Full control: a box (the sandbox) and the mode picker's
+// each. Agent screen / Full control: a box (the sandbox) and the mode picker's
 // This PC monitor. Coder's Auto / Manual: a round face made of a prompt, a
 // > over a smile, and the keyboard. One part of each takes a soft fill in
 // its colour (chat_input.css).
@@ -107,14 +107,14 @@ export function ChatInput() {
                 over and the whole strip comes up a little: the other row stands with
                 it, one under the other, the tick on the one that is on. Picking one
                 brings the strip back down (sb_toggle.js). Which two rows, by the mode
-                (data-group, set by sb_toggle.js): Full control / AutoCua SB in
+                (data-group, set by sb_toggle.js): Full control / Agent screen in
                 Computer use, Headful / Headless in Browser, Real device / Simulation
                 in Mobile use, Auto / Manual in Coder. */}
             <div className="agent-response-strip" id="agentResponseStrip" data-group="control" data-control="full">
                 <div className="sb-row">
                     <div className="sb-options" id="sbPick" role="menu">
                         <button className="sb-option selected" data-group="control" data-value="full" role="menuitemradio" aria-checked="true" type="button">{SB_PC}<span>Full control</span>{SB_MARK}</button>
-                        <button className="sb-option" data-group="control" data-value="sandbox" role="menuitemradio" aria-checked="false" type="button">{SB_BOX}<span>AutoCua SB</span>{SB_MARK}</button>
+                        <button className="sb-option" data-group="control" data-value="sandbox" role="menuitemradio" aria-checked="false" type="button">{SB_BOX}<span>Agent screen</span>{SB_MARK}</button>
                         <button className="sb-option selected" data-group="browser" data-value="headful" role="menuitemradio" aria-checked="true" type="button">{SB_WINDOW}<span>Headful</span>{SB_MARK}</button>
                         <button className="sb-option" data-group="browser" data-value="headless" role="menuitemradio" aria-checked="false" type="button">{SB_NO_WINDOW}<span>Headless</span>{SB_MARK}</button>
                         <button className="sb-option selected" data-group="phone" data-value="hardware" role="menuitemradio" aria-checked="true" type="button">{SB_PHONE}<span>Real device</span>{SB_MARK}</button>

@@ -1,5 +1,5 @@
 /* =====================================================================
-   The second screen, live (AutoCua SB; live_view.js). A run that works on
+   The second screen, live (Agent screen; live_view.js). A run that works on
    the second screen shows "LIVE" below its bot. A click on it opens the
    screen box big, in its own place in the chat: it grows down from where
    it is, to the frame's bottom at most, with that screen as a film in it

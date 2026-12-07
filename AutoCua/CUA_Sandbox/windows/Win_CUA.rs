@@ -1,4 +1,4 @@
-//! AutoCua SB on Windows: a second desktop for the agent, inside your own
+//! Agent screen on Windows: a second desktop for the agent, inside your own
 //! Windows session, kept by the app itself.
 //!
 //! Shared with your main desktop: the same user, files, internet, installed apps
@@ -34,7 +34,7 @@
 //!     launch(command)  start a program on it
 //!     run(command, folder)
 //!                      run a PowerShell command on it and give its output
-//!                      (the shell tool in AutoCua SB)
+//!                      (the shell tool on the Agent screen)
 //!     stop()           end every app on it and let it go
 //! One thread of the app lives on the second desktop and answers them one at a
 //! time (device_loop): PrintWindow reaches that desktop's windows only from a
@@ -711,7 +711,7 @@ static DEVICE: Mutex<Option<Device>> = Mutex::new(None);
 /// program is given 10 seconds to show a window: this is well beyond that.
 const ASK_TIMEOUT: Duration = Duration::from_secs(120);
 
-const STOPPED: &str = "AutoCua SB's desktop has stopped";
+const STOPPED: &str = "the Agent screen has stopped";
 
 /// The second desktop's own thread. It reads the picture's place while it is
 /// still on your desktop (the screen without the taskbar strip, in real
@@ -937,7 +937,7 @@ unsafe fn run_on_desktop(command: &str, folder: &str) -> Res<(Vec<u8>, Vec<u8>, 
         // The job is taken while the sandbox is held, so a stop cannot close it meanwhile.
         let device = DEVICE.lock().map_err(|_| STOPPED.to_string())?;
         let Some(job) = device.as_ref().map(|up| up.job as Handle) else {
-            return Err("AutoCua SB's desktop is not started".to_string());
+            return Err("the Agent screen is not started".to_string());
         };
         let env = fresh_environment();
         let flags = CREATE_NO_WINDOW | if env.is_null() { 0 } else { CREATE_UNICODE_ENVIRONMENT };
@@ -1015,14 +1015,14 @@ fn failed(why: String) -> PyErr {
 fn ask(py: Python<'_>, what: Ask) -> PyResult<Answer> {
     let asks = DEVICE.lock().map_err(|_| failed(STOPPED.to_string()))?.as_ref().map(|up| up.asks.clone());
     let Some(asks) = asks else {
-        return Err(failed("AutoCua SB's desktop is not started".to_string()));
+        return Err(failed("the Agent screen is not started".to_string()));
     };
     py.detach(move || -> Reply {
         let (tell, told) = channel();
         asks.send((what, tell)).map_err(|_| STOPPED.to_string())?;
         match told.recv_timeout(ASK_TIMEOUT) {
             Ok(reply) => reply,
-            Err(RecvTimeoutError::Timeout) => Err(format!("AutoCua SB's desktop did not answer in {} s", ASK_TIMEOUT.as_secs())),
+            Err(RecvTimeoutError::Timeout) => Err(format!("the Agent screen did not answer in {} s", ASK_TIMEOUT.as_secs())),
             Err(RecvTimeoutError::Disconnected) => Err(STOPPED.to_string()),
         }
     })

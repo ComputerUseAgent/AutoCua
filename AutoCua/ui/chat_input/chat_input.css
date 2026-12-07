@@ -751,7 +751,7 @@ body.left-bar-animating .chat-container-wrapper {
 /* The picker's rows: the mode picker's own trigger (.agent-btn, agent_mode.css)
    with the side's mark and name in its colour. Closed, the row that is not on
    has no height, so the strip is one row. Which two rows the strip has:
-   data-group (Full control / AutoCua SB in Computer use, Headful / Headless
+   data-group (Full control / Agent screen in Computer use, Headful / Headless
    in Browser, Real device / Simulation in Mobile use, Auto / Manual in
    Coder). */
 .sb-options {
@@ -811,7 +811,7 @@ body.left-bar-animating .chat-container-wrapper {
 .sb-option[data-value="auto"] .sb-auto-face { fill: #ede9fe; }
 .sb-option[data-value="manual"] { color: #2563eb; }
 .sb-option[data-value="manual"] .sb-keys-body { fill: #dbeafe; }
-/* The real thing in Full control's orange, the stand-in in AutoCua SB's teal. */
+/* The real thing in Full control's orange, the stand-in in Agent screen's teal. */
 .sb-option[data-value="headful"],
 .sb-option[data-value="hardware"] { color: #ea580c; }
 .sb-option[data-value="headful"] .sb-win-body,

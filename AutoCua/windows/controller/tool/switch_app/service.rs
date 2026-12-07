@@ -4,11 +4,11 @@
 //! (windows/controller/view.py) calls switch_app(id, sandbox) here.
 //!
 //! The ids are the scanner's (switch_app_text in windows/tree/element.py), one
-//! list for your screen (UIElementScanner._switch_ids) and one for AutoCua SB
+//! list for your screen (UIElementScanner._switch_ids) and one for the Agent screen
 //! (SandboxScanner._switch_ids), read from there at each call.
 //!
 //! On your screen the window is brought to the foreground by the foreground
-//! calls and their workarounds (bring_to_front). In AutoCua SB it comes in
+//! calls and their workarounds (bring_to_front). On the Agent screen it comes in
 //! front on a thread of the agent's desktop, as a click brings a window
 //! forward there (sb_switch). The clicks keep their own copy of that in
 //! Python (_sb_bring_forward in windows/controller/service.py).
@@ -122,7 +122,7 @@ extern "system" {
 // ---------------------------------------------------------------- the tool
 
 /// switch_app {"id": 2}: the window with that id in <switch_app> on top, in
-/// AutoCua SB when `sandbox` is true, else on your screen. Gives the tool's
+/// Agent screen when `sandbox` is true, else on your screen. Gives the tool's
 /// reply: status, action, id, app (the window's title, once it is found) and
 /// message.
 #[pyfunction]
@@ -256,7 +256,7 @@ fn process_of(hwnd: Hwnd) -> u32 {
     pid
 }
 
-// ---------------------------------------------------------------- AutoCua SB
+// ---------------------------------------------------------------- Agent screen
 
 /// Runs work on a thread of its own that has joined the agent's desktop, and
 /// gives what it gives: a window takes messages only from a thread of its
@@ -305,7 +305,7 @@ fn on_second_desktop<T: Send + 'static>(
     done
 }
 
-/// switch_app in AutoCua SB, on a thread of the agent's desktop: a minimized
+/// switch_app on the Agent screen, on a thread of the agent's desktop: a minimized
 /// window is restored, then it comes in front as a click brings a window
 /// forward there (sb_bring_forward). Gives whether it is the app window in
 /// front now.

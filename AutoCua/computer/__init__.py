@@ -111,7 +111,7 @@ def _bind_windows():
                        decode_results, encode_results, wire_calls_from,
                        snapshot_turn, compression_dump, compression_entry,
                        _looks_native, SKIPPED_THINKING, REASONING_RESULT)
-    # SandboxScanner is AutoCua SB's scanner: init picks it when the run's control is 'sandbox'
+    # SandboxScanner is Agent screen's scanner: init picks it when the run's control is 'sandbox'
     from ..windows.tree.element import UIElementScanner, ELEMENT_CONFIG, SandboxScanner
     from ..windows.controller import ControllerView
     from .skills import DomainKnowledgeService

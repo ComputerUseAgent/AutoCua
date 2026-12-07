@@ -114,7 +114,7 @@
                     // ⚡/✨ toggle state lives only in the .quality class (read live at send)
                     speed: (flipToggle && !flipToggle.classList.contains('quality')) ? 'fast' : 'quality',
                     // The strip's picker (sb_toggle.js), each in the mode it shows in.
-                    // Computer use: AutoCua SB runs on a desktop of its own, Full
+                    // Computer use: Agent screen runs on a desktop of its own, Full
                     // control on the user's screen.
                     control: (agentMode === 'computer' && window.agentControl) ? window.agentControl() : 'full',
                     // Browser: Headless runs Chrome with no window.
@@ -257,7 +257,7 @@
             // Not when Stop came first (its reply is already up).
             if (runBot && !document.querySelector('#agentContainer.show-reply')) {
                 if (window.screenStageStart) window.screenStageStart();
-                // On the second screen (AutoCua SB, the backend says so): the
+                // On the second screen (Agent screen, the backend says so): the
                 // tool box is marked LIVE, and a click on that shows that
                 // screen big (live_view.js).
                 if (window.screenLive) window.screenLive(data.control === 'sandbox');

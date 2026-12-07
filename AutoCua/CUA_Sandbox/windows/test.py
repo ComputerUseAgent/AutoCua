@@ -1,4 +1,4 @@
-"""Show the agent's second desktop (AutoCua SB) live, and call the agent's
+"""Show the agent's second desktop (Agent screen) live, and call the agent's
 tools on it.
 
 From D:\\AutoCua:
@@ -19,7 +19,7 @@ From D:\\AutoCua:
 
 No tool is written here. This file starts the sandbox and makes each call
 through the agent's own controller (windows/controller/view.py), set to
-AutoCua SB as an AutoCua SB run sets it: the same tools, called the same way.
+Agent screen as an Agent screen run sets it: the same tools, called the same way.
 
 Nothing is built and no program is started for it. The second desktop is a
 part of the app's own Rust module (Win_CUA.rs beside this file, loaded as
@@ -47,7 +47,7 @@ HERE = Path(__file__).resolve().parent                # AutoCua\CUA_Sandbox\wind
 ROOT = HERE.parents[2]                                # D:\AutoCua
 DEBUG = ROOT / "debug"                                # where every saved picture goes
 FRAME_INTERVAL = 0.25                                 # seconds between two pictures for the page
-# The agent's tools that work in AutoCua SB so far, and the name each gives
+# The agent's tools that work on the Agent screen so far, and the name each gives
 # what it takes (windows/tool_registry/service.rs).
 TOOLS = {"typewrite": "text", "hotkey": "value"}
 
@@ -131,7 +131,7 @@ PAGE = """<!doctype html>
 
 
 def sandbox_service():
-    """AutoCua SB's service (service.py beside this file), with the app's Rust
+    """Agent screen's service (service.py beside this file), with the app's Rust
     module built first, as the app does on its own start."""
     sys.path.insert(0, str(ROOT))
     from AutoCua.utils.rust import ensure_built
@@ -141,8 +141,9 @@ def sandbox_service():
 
 
 def agent_controller():
-    """The agent's own controller (windows/controller/view.py), set to AutoCua
-    SB as an AutoCua SB run sets it: its tools are the ones called here."""
+    """The agent's own controller (windows/controller/view.py), set to the
+    Agent screen as an Agent screen run sets it: its tools are the ones called
+    here."""
     from AutoCua.windows.controller.view import ControllerView
     controller = ControllerView()
     controller.control = "sandbox"

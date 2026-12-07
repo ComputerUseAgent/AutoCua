@@ -1966,7 +1966,7 @@ def get_screenshot():
 
 @app.route('/api/sandbox/live')
 def sandbox_live():
-    """The second screen (AutoCua SB) as it is now, as a film, for the page's
+    """The second screen (Agent screen) as it is now, as a film, for the page's
     big live view (container/screen/live_view.js): JPEG pictures on one
     request that stays open, each taking the place of the one before it
     (multipart/x-mixed-replace, which an <img> shows). On a request of its own
@@ -2015,7 +2015,7 @@ def sandbox_live():
 
 @app.route('/api/sandbox/opened')
 def sandbox_opened():
-    """What is open on the second screen (AutoCua SB), for the list beside the
+    """What is open on the second screen (Agent screen), for the list beside the
     page's big live view (container/screen/live_view.js): {"apps": [names]},
     the apps started there that still run. Empty while there is no second
     display: asking never makes one. On macOS and Windows."""
@@ -2398,7 +2398,7 @@ def _start_agent_run(data, via=None, hooks=None):
         agent_mode = (data.get('mode') or 'computer').strip().lower()
         device_os = (data.get('os') or '').strip().lower()
         speed = (data.get('speed') or 'quality').strip().lower()   # ⚡/✨ toggle
-        # AutoCua SB (the chat box's picker, sb_toggle.js): Computer use works on
+        # Agent screen (the chat box's picker, sb_toggle.js): Computer use works on
         # a second desktop of its own (AutoCua/CUA_Sandbox/windows) or, on a
         # Mac, on a second display of its own (AutoCua/CUA_Sandbox/mac), so the
         # user keeps their screen, mouse and keyboard. Linux has none so far:
@@ -2406,7 +2406,7 @@ def _start_agent_run(data, via=None, hooks=None):
         sb_asked = (data.get('control') or '').strip().lower() == 'sandbox'
         sb_run = agent_mode == 'computer' and sb_asked
         if sb_run and not (IS_WINDOWS or IS_MAC):
-            return jsonify({'error': 'AutoCua SB runs on Windows and macOS only for now. '
+            return jsonify({'error': 'Agent screen runs on Windows and macOS only for now. '
                                      'Pick Full control to run on this computer.'}), 400
         # The strip's picker in Browser: Headless runs Chrome with no window;
         # Headful, the default, in a window as always. Every headless run
@@ -2422,7 +2422,7 @@ def _start_agent_run(data, via=None, hooks=None):
                    else PLATFORM_PKG)
         # Every Computer use run is recorded, on a machine that can (not Browser
         # or iOS: their screen box goes once the task is done).
-        # Not AutoCua SB yet: the recorder films the user's screen, where that
+        # Not Agent screen yet: the recorder films the user's screen, where that
         # agent does not work.
         record = agent_mode == 'computer' and run_recorder.supported() and not sb_run
         # The run's package folder — the todo/milestone watchers and resets below
@@ -2599,7 +2599,7 @@ def _start_agent_run(data, via=None, hooks=None):
                 # Computer use only — browser and iOS runs don't drive this desktop.
                 # Inside the try, so the finally below always takes it back —
                 # on completion, on error, and on Stop.
-                # Not AutoCua SB: that agent does not drive this desktop.
+                # Not Agent screen: that agent does not drive this desktop.
                 if run_pkg == PLATFORM_PKG and not sb_run:
                     agent_glow.start()
                 # The browser and Android agents are Rust extensions
@@ -2649,7 +2649,7 @@ def _start_agent_run(data, via=None, hooks=None):
                 # sends its device): the phone sub-agents are reachable. This PC,
                 # and every Telegram task, lists them offline. Computer use only
                 # (run_pkg is the host's package): the other agents have no flag.
-                # AutoCua SB rides the same way (control: 'sandbox' or 'full').
+                # Agent screen rides the same way (control: 'sandbox' or 'full').
                 daisy = ({"daisy_chain": device_os == "daisy", "control": "sandbox" if sb_run else "full"}
                          if run_pkg == PLATFORM_PKG else {})
 
@@ -2802,7 +2802,7 @@ def _start_agent_run(data, via=None, hooks=None):
 
         # Return the chat session id so a brand-new chat's id reaches the frontend,
         # and the run's id: its video finds its turn in the chat by it. `control`
-        # says where the run works: on the second screen (AutoCua SB) the page
+        # says where the run works: on the second screen (Agent screen) the page
         # marks the tool box LIVE (container/screen/live_view.js).
         return jsonify({'status': 'started', 'session_id': chat_session_id, 'run_id': current_session_id,
                         'control': 'sandbox' if sb_run else 'full'})

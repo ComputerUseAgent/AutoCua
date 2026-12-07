@@ -3461,7 +3461,7 @@ class UIElementScanner:
     
     # <switch_app> in the agent's packet (computer/service.rs puts it right before <element_tree>): the app
     # windows the agent worked in, by their handles, the first one seen first. One list for your screen (this
-    # class) and one for AutoCua SB (SandboxScanner's own): each lasts while the app runs, across tasks, and a
+    # class) and one for the Agent screen (SandboxScanner's own): each lasts while the app runs, across tasks, and a
     # window drops off once it is closed. The switch_app tool brings one of them on top by its id in the last
     # list sent (_switch_ids; windows/controller/tool/switch_app/service.rs).
     _worked_in = []
@@ -3715,7 +3715,7 @@ class UIElementScanner:
     
     def _grab_screen(self):
         """The picture the scan's boxes are drawn on: the whole primary
-        screen. AutoCua SB's scanner (SandboxScanner, at the end of this
+        screen. Agent screen's scanner (SandboxScanner, at the end of this
         file) gives the second desktop's instead."""
         return ImageGrab.grab()
 
@@ -3773,7 +3773,7 @@ class UIElementScanner:
         return result
 
 
-# ---------------------------------------------------------------- AutoCua SB (a sandbox run)
+# ---------------------------------------------------------------- Agent screen (a sandbox run)
 
 # Explorer's own windows on the second desktop: not the app the agent works in.
 _SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
@@ -3913,7 +3913,7 @@ def _sandbox_scan(seen, scanner):
 
 
 class SandboxScanner(UIElementScanner):
-    """The agent loop's scanner in an AutoCua SB run: what can be clicked or
+    """The agent loop's scanner in an Agent screen run: what can be clicked or
     typed in on the second desktop, and its picture, in the same form the
     Windows scan above gives for your screen. The tree text, the numbered
     boxes, the JPEG for the model and the preview for the app's screen box
@@ -3923,12 +3923,12 @@ class SandboxScanner(UIElementScanner):
     nothing of your own desktop is asked. An element holds no `element`: a
     tool acts on it by its place."""
 
-    _worked_in = []                 # <switch_app>'s list for AutoCua SB, apart from your screen's
+    _worked_in = []                 # <switch_app>'s list for the Agent screen, apart from your screen's
     _switch_ids = {}                # and the ids of the last one sent, for switch_app
 
     def __init__(self, config=None, frontend_callback=None):
         super().__init__(config or ELEMENT_CONFIG, frontend_callback=frontend_callback)
-        from ...CUA_Sandbox.windows.service import sandbox   # only an AutoCua SB run makes the second desktop
+        from ...CUA_Sandbox.windows.service import sandbox   # only an Agent screen run makes the second desktop
         self.sandbox = sandbox()
         self._picture = None
         self._seen = set()          # the windows of the scan before (see _sandbox_scan)
@@ -3944,7 +3944,7 @@ class SandboxScanner(UIElementScanner):
         self.element_index = 0
         # It has no taskbar of its own: the tree says so instead of listing one.
         self.taskbar_visible = False
-        self.taskbar_hidden_reason = "AutoCua SB: the agent's own desktop has no taskbar"
+        self.taskbar_hidden_reason = "Agent screen: the agent's own screen has no taskbar"
 
         windows = {window["hwnd"]: window for window in found["windows"]}
         top = next((window for window in found["windows"] if _app_window(window)), None)

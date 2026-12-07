@@ -523,7 +523,7 @@ class ControllerService:
             except Exception:
                 pass
 
-    # ---- A sandbox run (AutoCua SB is picked): the tools' orders to the second display.
+    # ---- A sandbox run (Agent screen is picked): the tools' orders to the second display.
     # The sandbox itself (CUA_Sandbox/mac/service.py) only carries an order to its program.
     # What a click, typed text or a set text does there is the tools' own code, in
     # tool/sandbox_tools.rs, which is built into that program.
@@ -639,7 +639,7 @@ class ControllerService:
                 return {"status": "error", "action": "input", "index": index,
                         "message": f"Element is hidden (clipped by '{clipped_by}'). Scroll to make it visible first."}
 
-            # A sandbox run (AutoCua SB is picked): the text goes into the
+            # A sandbox run (Agent screen is picked): the text goes into the
             # element on the second display, in place of what was there. The
             # person's pointer, keyboard and clipboard are not used.
             if self.sandbox:

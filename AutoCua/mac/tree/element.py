@@ -2664,7 +2664,7 @@ class UIElementScanner:
 
 # ========== MAIN PROGRAM ==========
 
-# ---------------------------------------------------------------- a sandbox run (AutoCua SB)
+# ---------------------------------------------------------------- a sandbox run (Agent screen)
 
 # Seconds the scan of the second display may take before it counts as lost.
 _SANDBOX_SCAN_WAIT = 30

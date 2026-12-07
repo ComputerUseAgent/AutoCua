@@ -71,8 +71,8 @@ CODER_UI_MARKER = "__CODER_UI_EVENT__:"
 
 
 class _SecondDesktopShell:
-    """What the shell tool (ShellService) runs its commands through in AutoCua
-    SB, in place of its own sandbox: a PowerShell on the agent's own desktop
+    """What the shell tool (ShellService) runs its commands through on the
+    Agent screen, in place of its own sandbox: a PowerShell on the agent's own desktop
     (Sandbox.run, CUA_Sandbox/windows/service.py), in the same folder. A
     program a command starts opens there, never on the user's screen. The
     tool's reply reads as it does on the user's screen."""
@@ -97,9 +97,9 @@ class _SecondDesktopShell:
             program = self.store_program(*store.groups())
             instead = (f"Start its program file instead, which opens here: Start-Process '{program}' "
                        "-WindowStyle Maximized" if program else
-                       "This one has no desktop program file to start here instead, so it cannot open in "
-                       "AutoCua SB.")
-            return {"success": False, "error": "Not run: in AutoCua SB, a Store app started by its AppID opens "
+                       "This one has no desktop program file to start here instead, so it cannot open on "
+                       "the Agent screen.")
+            return {"success": False, "error": "Not run: from the Agent screen, a Store app started by its AppID still opens "
                                                f"on the user's own screen. {instead}"}
         from ...CUA_Sandbox.windows.service import sandbox
         return sandbox().run(command, self.folder)
@@ -210,13 +210,13 @@ class ControllerView:
         self.daisy_chain = False      # Daisy chain mode: the phone sub-agent is reachable; set by the main driver (off = This PC)
         self.speed = None             # The main agent's speed, so a browser agent runs the same way
         self.scan_on = True           # The `scan` tool's switch; the main driver reads it each step
-        self._control = 'full'        # AutoCua SB or your own screen: the main driver sets `control`
+        self._control = 'full'        # Agent screen or your own screen: the main driver sets `control`
 
     @property
     def control(self):
-        """Where the agent works: 'sandbox' (AutoCua SB, a desktop of its own,
+        """Where the agent works: 'sandbox' (Agent screen, a desktop of its own,
         CUA_Sandbox/windows/service.py) or 'full' (the user's own screen). The
-        main driver sets it. In AutoCua SB each screen tool does its work
+        main driver sets it. On the Agent screen each screen tool does its work
         there, by the sandbox branch in the tool itself (left_click,
         right_click, input, typewrite, hotkey, switch_app so far), the shell's
         commands run in a PowerShell there (_SecondDesktopShell), and the
@@ -231,16 +231,16 @@ class ControllerView:
                                       else self._full_shell)
 
     def _not_in_sandbox(self, action_item):
-        """AutoCua SB: the refusal for a tool that does not work on the
+        """Agent screen: the refusal for a tool that does not work on the
         agent's own desktop yet, or None for one that does. Such a tool never
         falls back to the user's screen, mouse or keys. The coder's shell and
         the browser agent's browser would work on the user's screen."""
         kind = action_item.get("type")
         if kind in ("scroll", "screenshot"):
-            message = (f"{kind} does not work in AutoCua SB yet. shell, switch_app, left_click, right_click, "
+            message = (f"{kind} does not work on the Agent screen yet. shell, switch_app, left_click, right_click, "
                        "input, typewrite and hotkey work there so far.")
         elif kind == "sub_agent" and action_item.get("agent_type", "coder_agent") in ("coder_agent", "browser_agent"):
-            message = (f"The {action_item.get('agent_type', 'coder_agent')} sub-agent does not work in AutoCua SB "
+            message = (f"The {action_item.get('agent_type', 'coder_agent')} sub-agent does not work on the Agent screen "
                        "yet: it would work on the user's own screen.")
         else:
             return None
@@ -641,7 +641,7 @@ class ControllerView:
                     logger.warning(f"Action item missing 'type' field: {action_item}")
                     continue
 
-                # AutoCua SB: a tool that does not work on the agent's own
+                # Agent screen: a tool that does not work on the agent's own
                 # desktop yet says so. The ones that do (left_click, right_click,
                 # typewrite, hotkey, switch_app) have their sandbox branch where the tool is.
                 if self._control == 'sandbox':
@@ -732,7 +732,7 @@ class ControllerView:
                         return result
 
                 elif action_type == "switch_app":
-                    # An app of <switch_app> on top, by its id there: on your screen, or in AutoCua SB on
+                    # An app of <switch_app> on top, by its id there: on your screen, or on the Agent screen on
                     # the agent's own desktop (tool/switch_app/service.rs).
                     result = switch_app(action_item.get("id"), self.controller_service.sandbox)
                     results.append(result)

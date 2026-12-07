@@ -46,7 +46,7 @@ _AGENT_DIRS = (_PACKAGE / "browser", _PACKAGE / "android", _PACKAGE / "coder",
                _PACKAGE / "linux", _PACKAGE / "vault", _PACKAGE / "llm_provider",
                _PACKAGE / "universal_tool",
                _PACKAGE / "memory_compression", _PACKAGE / "agent_conversation")
-# AutoCua SB's second desktop (CUA_Sandbox/windows/Win_CUA.rs, which lib.rs
+# Agent screen's second desktop (CUA_Sandbox/windows/Win_CUA.rs, which lib.rs
 # names by its path) is compiled on Windows only, so it counts on Windows
 # only: on macOS or Linux a newer Win_CUA.rs would call the module stale on
 # every start, and no build there would ever bring it up to date. Only that
@@ -83,7 +83,7 @@ else:
 # Directories under an agent's folder that hold no crate sources.
 _NOT_SOURCE = {"target", "tests", "scratchpad", "__pycache__"}
 # A .rs under an agent's folder that the walk below leaves out: what the Mac
-# controller's tools do on AutoCua SB's second display (mac/controller/tool).
+# controller's tools do on Agent screen's second display (mac/controller/tool).
 # It is no source of the crate: rustc builds it into the sandbox program with
 # CUA_Sandbox/mac/Mac_CUA.rs, which takes it in (CUA_Sandbox/mac/service.py
 # builds that). Counted here, a newer copy of it would call the module stale
