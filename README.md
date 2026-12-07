@@ -27,10 +27,10 @@ https://github.com/user-attachments/assets/f02ac3e9-fe6c-42f8-a685-88001d8d178e
 
 **See everything AutoCua can do → [agent_capabilities.md](https://github.com/ComputerUseAgent/AutoCua/blob/main/agent_capabilities.md)**
 
-<a href="https://github.com/ComputerUseAgent/Mind2Web-Benchmark">
+<a href="https://github.com/ComputerUseAgent/Benchmark">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/benchmarks/online_mind2web_dark.svg">
-    <img alt="AutoCua on Online-Mind2Web. 88.0% with the official judge and 98.7% with the Browser Use judge prompt, next to other agents." src="assets/benchmarks/online_mind2web_light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/benchmarks/web_benchmarks_dark.svg">
+    <img alt="AutoCua on Online-Mind2Web (98.7% with the Browser Use judge prompt) and WebVoyager (99.84% with the Alumnium vanilla judge on GPT-5.5), next to other agents, with each agent's model, judge and judge model." src="assets/benchmarks/web_benchmarks_light.svg">
   </picture>
 </a>
 
