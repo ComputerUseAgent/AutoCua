@@ -465,8 +465,8 @@ def _sb_frame(hwnd):
 
 
 def _sb_is_app_window(hwnd):
-    """An app's own window: titled and at least 100 by 100, as the agent's open_app counts them, and not
-    the desktop or a taskbar. Explorer's own windows come up on a new desktop too: those are not."""
+    """An app's own window: titled and at least 100 by 100, and not the desktop or a taskbar. Explorer's own
+    windows come up on a new desktop too: those are not."""
     left, top, right, bottom = _sb_frame(hwnd)
     return bool(_sb_text(_user32.GetWindowTextW, hwnd).strip() and right - left >= 100 and bottom - top >= 100
                 and _sb_class(hwnd) not in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"))

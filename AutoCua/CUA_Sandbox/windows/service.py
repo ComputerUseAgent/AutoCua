@@ -4,7 +4,8 @@ when the chat box's picker says AutoCua SB (ui/chat_input/sb_toggle.js).
 This file only makes the sandbox and keeps it. The second desktop is kept by
 the app itself: Win_CUA.rs beside this file is a part of the app's Rust module
 (AutoCua.agent_native.cua_sandbox). This file starts it once, starts a program
-on it (`launch`), lists the apps it started that have a window there (`opened`), and
+on it (`launch`), runs the shell tool's commands on it (`run`), lists the apps it
+started that have a window there (`opened`), and
 gives its pictures (`shot`, and `film` for the app's big
 live view, with the agent's mouse drawn into it). No program is built or started for it: until 2026-11-27 one was,
 Win_CUA.exe in the temp folder, and an antivirus took it for a threat. The
@@ -14,7 +15,7 @@ stops the agent, not the sandbox.
 
 What a tool does on the second desktop is not here. The tools of the Windows
 controller hold that, under their check for AutoCua SB (windows/controller:
-service.py, hotkey/service.py, tool/open_app.py), and the scan is the Windows
+service.py and hotkey/service.py), and the scan is the Windows
 scanner's (SandboxScanner in windows/tree/element.py). They work there from a
 thread of their own that joins the second desktop.
 """
@@ -28,6 +29,7 @@ import time
 from ctypes import wintypes
 
 import psutil
+import win32api
 from PIL import Image, ImageChops, ImageFilter
 
 try:
@@ -112,6 +114,11 @@ _user32.EnumDesktopWindows.argtypes = [wintypes.HANDLE, _EACH_WINDOW, wintypes.L
 _user32.CloseDesktop.argtypes = [wintypes.HANDLE]
 _user32.IsWindowVisible.argtypes = [wintypes.HWND]
 _user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_kernel32.OpenProcess.restype = wintypes.HANDLE
+_kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+_kernel32.GetApplicationUserModelId.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.UINT), wintypes.LPWSTR]
+_kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 
 
 def _window_owners():
@@ -134,6 +141,42 @@ def _window_owners():
     finally:
         _user32.CloseDesktop(desk)
     return owners
+
+
+# The second desktop's own Explorer (its wallpaper, started with it): not an app the agent opened.
+_EXPLORER = os.path.normcase(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "explorer.exe"))
+
+
+def _described(pid, program):
+    """An app's name as Windows shows it: a Store app's name in the Start menu ("Paint": its program file has
+    no description), else its program's description ("Character Map"), else its file name."""
+    process = _kernel32.OpenProcess(0x1000, False, pid)        # PROCESS_QUERY_LIMITED_INFORMATION
+    if process:
+        size = wintypes.UINT(256)
+        app_id = ctypes.create_unicode_buffer(size.value)
+        stored = _kernel32.GetApplicationUserModelId(process, ctypes.byref(size), app_id) == 0
+        _kernel32.CloseHandle(process)
+        if stored:
+            import pythoncom                 # here, not at the top: only the list's own thread uses COM for it
+            from win32com.shell import shell, shellcon
+            try:
+                pythoncom.CoInitialize()     # the app's web server asks from threads of its own
+            except pythoncom.com_error:
+                pass                         # COM is up on this thread already, the other way
+            try:
+                item = shell.SHCreateItemFromParsingName(f"shell:AppsFolder\\{app_id.value}", None,
+                                                         shell.IID_IShellItem)
+                return item.GetDisplayName(shellcon.SIGDN_NORMALDISPLAY)
+            except pythoncom.com_error:
+                pass
+    try:
+        language, page = win32api.GetFileVersionInfo(program, "\\VarFileInfo\\Translation")[0]
+        name = win32api.GetFileVersionInfo(program, f"\\StringFileInfo\\{language:04x}{page:04x}\\FileDescription")
+        if name and name.strip():
+            return name.strip()
+    except Exception:
+        pass
+    return os.path.splitext(os.path.basename(program))[0]
 
 
 def _eased(part):
@@ -268,17 +311,28 @@ class Sandbox:
             self._apps.append((name, os.path.normcase(program)))
         return started
 
+    def run(self, command, folder):
+        """Run a PowerShell command there, in `folder`, as the shell tool runs one on your desktop: a program it
+        starts opens on the second desktop, not on your screen, and ends with the sandbox. The result the
+        coder's sandbox gives, which the shell tool reads (run in Win_CUA.rs)."""
+        return _ask(_desktop.run, command, folder)
+
     def opened(self):
         """What is open on the second desktop, for the list beside the app's big live view: the names of the
         apps started on it that have a window there, in the order they were started, each once, as the Mac's
         sandbox gives them. A window of any process of the app's program file counts, not only of the one
-        started: Notepad's starts a second Notepad that takes the window, and ends (measured)."""
-        shown = set()
+        started: Notepad's starts a second Notepad that takes the window, and ends (measured). An app the
+        shell started there (run) is named as Windows names it (_described) once its window is seen; the
+        desktop's own Explorer is not listed."""
+        shown = {}                           # program file -> a process of it with a window there
         for pid in _window_owners():
             try:
-                shown.add(os.path.normcase(psutil.Process(pid).exe()))
+                shown[os.path.normcase(psutil.Process(pid).exe())] = pid
             except psutil.Error:
                 pass                         # it has ended, or is not this user's to read
+        known = {program for _, program in self._apps}
+        for program in sorted(set(shown) - known - {_EXPLORER}):
+            self._apps.append((_described(shown[program], program), program))
         names = []
         for name, program in list(self._apps):
             if program in shown and name not in names:

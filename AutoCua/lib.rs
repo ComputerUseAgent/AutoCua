@@ -1842,8 +1842,8 @@ pub mod mac {
 }
 
 /// Windows' pieces that moved from Python (AutoCua/windows), its own files
-/// in its own folders: the controller's scratchpad and todo list, and the
-/// tool registry.
+/// in its own folders: the controller's scratchpad, todo list and switch_app
+/// tool, and the tool registry.
 pub mod windows {
     use pyo3::prelude::*;
 
@@ -1856,6 +1856,16 @@ pub mod windows {
         pub mod task_tracker {
             pub mod service;
         }
+        /// The controller's tools that are Rust, one service.rs per tool
+        /// folder as in ../android/controller. Windows only: they are
+        /// Windows' own calls.
+        #[cfg(windows)]
+        pub mod tool {
+            /// switch_app: an app of <switch_app> on top (view.py calls it).
+            pub mod switch_app {
+                pub mod service;
+            }
+        }
     }
     /// Every tool the computer-use agent can call on Windows, and its
     /// LLMManager.
@@ -1866,7 +1876,9 @@ pub mod windows {
     /// This part's name in sys.modules (AutoCua.agent_native.windows...).
     pub const NATIVE: &str = "AutoCua.agent_native.windows";
 
-    /// Fills the windows part.
+    /// Fills the windows part: what every system has, then on Windows the
+    /// controller's switch_app tool, also put in sys.modules under its full
+    /// name (view.py imports it from there).
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         crate::system_part::register(
             m,
@@ -1874,7 +1886,25 @@ pub mod windows {
             controller::scratchpad::service::register,
             controller::task_tracker::service::register,
             tool_registry::service::register,
-        )
+        )?;
+        #[cfg(windows)]
+        {
+            let py = m.py();
+            let service = PyModule::new(py, &format!("{NATIVE}.controller.tool.switch_app.service"))?;
+            controller::tool::switch_app::service::register(&service)?;
+            let switch_app = PyModule::new(py, &format!("{NATIVE}.controller.tool.switch_app"))?;
+            switch_app.add("service", &service)?;
+            let tool = PyModule::new(py, &format!("{NATIVE}.controller.tool"))?;
+            tool.add("switch_app", &switch_app)?;
+            m.getattr("controller")?.setattr("tool", &tool)?;
+            let modules = py.import("sys")?.getattr("modules")?;
+            for (name, module) in
+                [("tool", &tool), ("tool.switch_app", &switch_app), ("tool.switch_app.service", &service)]
+            {
+                modules.set_item(format!("{NATIVE}.controller.{name}"), module)?;
+            }
+        }
+        Ok(())
     }
 }
 

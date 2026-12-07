@@ -3462,20 +3462,23 @@ class UIElementScanner:
     # <switch_app> in the agent's packet (computer/service.rs puts it right before <element_tree>): the app
     # windows the agent worked in, by their handles, the first one seen first. One list for your screen (this
     # class) and one for AutoCua SB (SandboxScanner's own): each lasts while the app runs, across tasks, and a
-    # window drops off once it is closed.
+    # window drops off once it is closed. The switch_app tool brings one of them on top by its id in the last
+    # list sent (_switch_ids; windows/controller/tool/switch_app/service.rs).
     _worked_in = []
+    _switch_ids = {}
 
     def switch_app_text(self):
         """<switch_app>'s body, after scan_elements: {"selected": the app this scan is of, by the tree's name
         for it}, then the other app windows the agent worked in that are still open, from [2] in the order first
         seen, each by its title now. Two plain Windows calls per window and no UI Automation: 0.024 ms for ten
-        (measured), so it needs no thread."""
+        (measured), so it needs no thread. Its ids are kept for the switch_app tool (_switch_ids)."""
         top = self.top_layer_info or {}
         hwnd = top.get("hwnd")
         if hwnd and top.get("type") == "app" and top.get("class") not in ("Progman", "WorkerW"):
             if hwnd not in self._worked_in:
                 self._worked_in.append(hwnd)
         lines = [json.dumps({"selected": self.application_name}, ensure_ascii=False)]
+        self._switch_ids.clear()                       # this list's ids, for the switch_app tool
         for other in list(self._worked_in):
             if not win32gui.IsWindow(other):
                 self._worked_in.remove(other)          # it was closed
@@ -3487,6 +3490,7 @@ class UIElementScanner:
             except win32gui.error:
                 continue
             if title:
+                self._switch_ids[len(lines) + 1] = other
                 lines.append(f"[{len(lines) + 1}]: {title}")
         return "\n".join(lines)
 
@@ -3889,6 +3893,7 @@ class SandboxScanner(UIElementScanner):
     tool acts on it by its place."""
 
     _worked_in = []                 # <switch_app>'s list for AutoCua SB, apart from your screen's
+    _switch_ids = {}                # and the ids of the last one sent, for switch_app
 
     def __init__(self, config=None, frontend_callback=None):
         super().__init__(config or ELEMENT_CONFIG, frontend_callback=frontend_callback)

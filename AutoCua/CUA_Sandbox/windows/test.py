@@ -4,15 +4,15 @@ tools on it.
 From D:\\AutoCua:
     venv\\Scripts\\python.exe AutoCua\\CUA_Sandbox\\windows\\test.py
         A window with the second desktop in it, live, and a tool call under
-        it: pick the tool (open_app, typewrite, hotkey), type what it takes
-        (an app's name, the text, the keys) and press Enter. A line under the
+        it: pick the tool (typewrite, hotkey), type what it takes (the text,
+        the keys) and press Enter. A line under the
         field says how it went and how long it took. Closing the window ends
         everything that runs on the second desktop.
     venv\\Scripts\\python.exe AutoCua\\CUA_Sandbox\\windows\\test.py --shot shot.png
         Save one picture of it and exit.
-    venv\\Scripts\\python.exe AutoCua\\CUA_Sandbox\\windows\\test.py --open notepad --type "hello" --key ctrl+a --scan scan.png
-        Make tool calls there first, in the order given (--open, --type and
-        --key can repeat), then save the agent's scan of it: the picture with
+    venv\\Scripts\\python.exe AutoCua\\CUA_Sandbox\\windows\\test.py --type "hello" --key ctrl+a --scan scan.png
+        Make tool calls there first, in the order given (--type and --key can
+        repeat), then save the agent's scan of it: the picture with
         the numbered boxes, as the model gets it, and the list of what can be
         clicked or typed in on the terminal.
     --wait SEC   seconds the apps get before --shot or --scan (default 3)
@@ -49,7 +49,7 @@ DEBUG = ROOT / "debug"                                # where every saved pictur
 FRAME_INTERVAL = 0.25                                 # seconds between two pictures for the page
 # The agent's tools that work in AutoCua SB so far, and the name each gives
 # what it takes (windows/tool_registry/service.rs).
-TOOLS = {"open_app": "value", "typewrite": "text", "hotkey": "value"}
+TOOLS = {"typewrite": "text", "hotkey": "value"}
 
 PAGE = """<!doctype html>
 <html>
@@ -72,7 +72,6 @@ PAGE = """<!doctype html>
 <div id="screen"><img id="desktop" alt="the second desktop"></div>
 <form id="call">
   <select id="tool">
-    <option value="open_app" data-takes="an app's name">open_app</option>
     <option value="typewrite" data-takes="the text to type">typewrite</option>
     <option value="hotkey" data-takes="the keys, like ctrl+s">hotkey</option>
   </select>
@@ -340,7 +339,7 @@ def main():
         raise SystemExit("this second desktop is for Windows only")
     sys.stdout.reconfigure(errors="replace")    # cp1252 when piped on Windows: a scanned name or a typed text can hold any character
     args = sys.argv[1:]
-    tools = {"--open": "open_app", "--type": "typewrite", "--key": "hotkey"}
+    tools = {"--type": "typewrite", "--key": "hotkey"}
     calls, shot, scan, wait = [], None, None, 3.0
     while args:
         option = args.pop(0)

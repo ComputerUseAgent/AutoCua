@@ -1,10 +1,10 @@
 import logging
+import os
 import time
 import keyboard
 
 from ...tree.element import UIElementScanner, ELEMENT_CONFIG
 from ..service import ControllerService
-from .open_app import open_on_windows
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +22,7 @@ class ScreenshotService:
         Smart Snipping Tool management (single instance policy):
         - Case 1: Already the topmost window → skip opening, go straight to scan
         - Case 2: Running on taskbar but not focused → click taskbar icon to bring to front
-        - Case 3: Not running at all → launch fresh via open_on_windows
+        - Case 3: Not running at all → launch fresh by its Start menu AppID
         
         After Snipping Tool is in foreground, the flow is always:
         1. Scan for app elements
@@ -50,7 +50,12 @@ class ScreenshotService:
         
         else:
             logger.info("Screenshot: Snipping Tool not running, opening fresh")
-            success = open_on_windows("snipping tool")
+            try:
+                # By its Start menu AppID, as the Start menu starts it.
+                os.startfile("shell:AppsFolder\\Microsoft.ScreenSketch_8wekyb3d8bbwe!App")
+                success = True
+            except OSError:
+                success = False
             if not success:
                 return {
                     "status": "error",

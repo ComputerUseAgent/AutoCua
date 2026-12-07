@@ -32,6 +32,9 @@
 //!     start()          make the second desktop (once), give the picture's place
 //!     shot()           one picture of it
 //!     launch(command)  start a program on it
+//!     run(command, folder)
+//!                      run a PowerShell command on it and give its output
+//!                      (the shell tool in AutoCua SB)
 //!     stop()           end every app on it and let it go
 //! One thread of the app lives on the second desktop and answers them one at a
 //! time (device_loop): PrintWindow reaches that desktop's windows only from a
@@ -43,7 +46,12 @@
 
 use std::collections::HashSet;
 use std::ffi::c_void;
+use std::fs::File;
+use std::io::Read;
 use std::mem::{size_of, zeroed};
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Stdio};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -64,10 +72,14 @@ type Res<T> = Result<T, String>;
 
 const GENERIC_ALL: u32 = 0x1000_0000;
 const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const TOKEN_DUPLICATE: u32 = 0x0002;
 const TOKEN_QUERY: u32 = 0x0008;
 const STARTF_FORCEOFFFEEDBACK: u32 = 0x0000_0080;
 const STARTF_USESHOWWINDOW: u32 = 0x0000_0001;
+const STARTF_USESTDHANDLES: u32 = 0x0000_0100;
+const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+const WAIT_OBJECT_0: u32 = 0;
 const SW_SHOWMAXIMIZED: u16 = 3;
 const WM_NULL: u32 = 0x0000;
 const SMTO_ABORTIFHUNG: u32 = 0x0002;
@@ -75,6 +87,9 @@ const STILL_ACTIVE: u32 = 259;
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
 const JOB_EXTENDED_LIMITS: i32 = 9;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+const PROCESS_SET_QUOTA: u32 = 0x0100;
+const PROCESS_TERMINATE: u32 = 0x0001;
+const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
 const SPI_GETWORKAREA: u32 = 0x0030;
 const GW_HWNDNEXT: u32 = 2;
 const GWL_EXSTYLE: i32 = -20;
@@ -205,6 +220,7 @@ extern "system" {
     fn ReleaseDC(hwnd: Handle, dc: Handle) -> i32;
     fn SystemParametersInfoW(action: u32, param: u32, value: *mut c_void, change: u32) -> i32;
     fn SetThreadDpiAwarenessContext(context: isize) -> isize;
+    fn GetWindowThreadProcessId(hwnd: Handle, pid: *mut u32) -> u32;
 }
 
 #[link(name = "gdi32")]
@@ -235,6 +251,12 @@ extern "system" {
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
     fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
     fn GetCurrentProcess() -> Handle;
+    fn CreatePipe(read: *mut Handle, write: *mut Handle, security: *mut c_void, size: u32) -> i32;
+    fn SetHandleInformation(handle: Handle, mask: u32, flags: u32) -> i32;
+    fn WaitForSingleObject(handle: Handle, ms: u32) -> u32;
+    fn TerminateProcess(process: Handle, code: u32) -> i32;
+    fn IsProcessInJob(process: Handle, job: Handle, result: *mut i32) -> i32;
+    fn GetPackageFullName(process: Handle, length: *mut u32, name: *mut u16) -> i32;
 }
 
 #[link(name = "advapi32")]
@@ -314,16 +336,30 @@ unsafe fn fresh_environment() -> *mut c_void {
 /// Windows closes them when the app is gone, which ends what is in them.
 static EXTRA_JOBS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
-/// Start `command` with its windows on `desktop`, and put it in `job` right
-/// after, so it ends with the sandbox. It is started as any program starts
-/// another: not paused first (a program started paused, put in a job and
-/// then let go is what an antivirus took for a threat, see the top of this
-/// file).
-///
+/// Put a program on the second desktop in `job`, so it ends with the sandbox.
 /// A Store app cannot join the job: Windows has put it in a job of its own. A
 /// new job made just for it sits inside that one and ends the app the same
 /// way, and only that app. Without one, Paint and ChatGPT stayed running on
 /// the second desktop after the sandbox had gone (seen).
+unsafe fn put_in_job(job: Handle, process: Handle, what: &str) {
+    if AssignProcessToJobObject(job, process) == 0 {
+        let own = kill_on_close_job().unwrap_or(null_mut());
+        if !own.is_null() && AssignProcessToJobObject(own, process) != 0 {
+            EXTRA_JOBS.lock().unwrap().push(own as usize);
+        } else {
+            eprintln!("{what} could not be put in a job: it will not end with the sandbox");
+            if !own.is_null() {
+                CloseHandle(own);
+            }
+        }
+    }
+}
+
+/// Start `command` with its windows on `desktop`, and put it in `job` right
+/// after (put_in_job), so it ends with the sandbox. It is started as any
+/// program starts another: not paused first (a program started paused, put in
+/// a job and then let go is what an antivirus took for a threat, see the top
+/// of this file).
 ///
 /// The job is not named in the start-up attributes, though that would put the
 /// program in it from its first moment. Tried and measured with Paint: Windows
@@ -357,17 +393,7 @@ unsafe fn start_on_desktop(command: &str, desktop: &str, job: Handle, show: Opti
     if ok == 0 {
         return Err(error.to_string());
     }
-    if AssignProcessToJobObject(job, pi.process) == 0 {
-        let own = kill_on_close_job().unwrap_or(null_mut());
-        if !own.is_null() && AssignProcessToJobObject(own, pi.process) != 0 {
-            EXTRA_JOBS.lock().unwrap().push(own as usize);
-        } else {
-            eprintln!("{command} could not be put in a job: it will not end with the sandbox");
-            if !own.is_null() {
-                CloseHandle(own);
-            }
-        }
-    }
+    put_in_job(job, pi.process, command);
     CloseHandle(pi.thread);
     CloseHandle(pi.process);
     Ok(pi.process_id)
@@ -578,8 +604,8 @@ unsafe fn frame_of(hwnd: Handle) -> Rect {
     f
 }
 
-/// An app's own window: titled and at least 100 by 100, as the agent's
-/// open_app counts them, and not the desktop or a taskbar. While the second
+/// An app's own window: titled and at least 100 by 100, and not the
+/// desktop or a taskbar. While the second
 /// desktop is new, Explorer's own windows come up there too, the desktop
 /// ("Program Manager") and small untitled ones (seen): those are not.
 unsafe fn is_app_window(hwnd: Handle) -> bool {
@@ -591,8 +617,43 @@ unsafe fn is_app_window(hwnd: Handle) -> bool {
 
 // ---------------------------------------------------------------- the device: the app's agent works here
 
+/// A Store app the shell starts here is started by Windows outside the
+/// sandbox's job, though as the shell's own child and on this desktop
+/// (measured with Paint: it stayed after the sandbox had gone). So each Store
+/// app with a window on the second desktop that is in no job of the sandbox
+/// is put in one (put_in_job): device_loop looks at least once a second and
+/// before each request. Only Store apps are looked at. `looked`: the
+/// processes with a window here at the last look; each new one is looked at
+/// once.
+unsafe fn keep_in_jobs(job: Handle, looked: &mut HashSet<u32>) {
+    let mut now = HashSet::new();
+    let mut hwnd = GetTopWindow(null_mut());
+    for _ in 0..5000 {
+        if hwnd.is_null() {
+            break;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != 0 && now.insert(pid) && !looked.contains(&pid) {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+            if !process.is_null() {
+                let (mut length, mut inside) = (0u32, 0i32);
+                if GetPackageFullName(process, &mut length, null_mut()) == ERROR_INSUFFICIENT_BUFFER
+                    && IsProcessInJob(process, job, &mut inside) != 0
+                    && inside == 0
+                {
+                    put_in_job(job, process, "a Store app");
+                }
+                CloseHandle(process);
+            }
+        }
+        hwnd = GetWindow(hwnd, GW_HWNDNEXT);
+    }
+    *looked = now;
+}
+
 /// Start a program on the second desktop for the agent, its window
-/// maximized as the agent's open_app does, and wait up to 10 seconds for a
+/// maximized, and wait up to 10 seconds for a
 /// new app window there. As JSON: the pid, the new window's title (null when
 /// none came), and whether the program ended with no window: a one-copy app
 /// can hand its start to the copy on your desktop and quit.
@@ -656,7 +717,8 @@ const STOPPED: &str = "AutoCua SB's desktop has stopped";
 /// still on your desktop (the screen without the taskbar strip, in real
 /// pixels: the setting is this thread's alone, the app's other threads keep
 /// theirs), joins the second desktop before it owns any window, and then
-/// answers one request at a time until the line to it closes. `ready` is told
+/// answers one request at a time until the line to it closes, and keeps the
+/// Store apps here in a job of the sandbox (keep_in_jobs). `ready` is told
 /// once, when it can answer, or why it cannot.
 unsafe fn device_loop(desk: usize, job: usize, asked: Receiver<(Ask, Sender<Reply>)>, ready: Sender<Res<[i32; 4]>>,
                       stopping: Arc<AtomicBool>) {
@@ -675,7 +737,14 @@ unsafe fn device_loop(desk: usize, job: usize, asked: Receiver<(Ask, Sender<Repl
     if ready.send(Ok([frames.x0, frames.y0, frames.width, frames.height])).is_err() {
         return;
     }
-    for (ask, tell) in asked {
+    let mut looked = HashSet::new();
+    loop {
+        keep_in_jobs(job as Handle, &mut looked);
+        let (ask, tell) = match asked.recv_timeout(Duration::from_secs(1)) {
+            Ok(next) => next,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         if stopping.load(Ordering::SeqCst) {
             let _ = tell.send(Err(STOPPED.to_string()));
             continue;
@@ -760,6 +829,181 @@ unsafe fn start_device() -> Res<[i32; 4]> {
     Ok(screen)
 }
 
+// ---------------------------------------------------------------- the shell tool's command, run here
+
+/// How long a shell command may run on the second desktop, as on your desktop
+/// (coder/sandbox/service.rs): ten minutes in all, and one minute with no
+/// output, after which it is taken to wait for input and is ended.
+const RUN_TIMEOUT: Duration = Duration::from_secs(600);
+const RUN_IDLE: Duration = Duration::from_secs(60);
+
+/// How a command run on the second desktop ended.
+#[derive(Clone, Copy)]
+enum Ended {
+    Exited(u32),
+    TimedOut,
+    Idle,
+}
+
+/// One argument added to a command line, quoted as the program reads it back:
+/// what Rust's Command does for the shell on your desktop.
+fn push_arg(line: &mut String, arg: &str) {
+    line.push(' ');
+    let quote = arg.is_empty() || arg.contains([' ', '\t']);
+    if quote {
+        line.push('"');
+    }
+    let mut backslashes = 0;
+    for c in arg.chars() {
+        if c == '\\' {
+            backslashes += 1;
+        } else {
+            if c == '"' {
+                // the backslashes before a quote doubled, and one more for the quote
+                line.extend(std::iter::repeat('\\').take(backslashes + 1));
+            }
+            backslashes = 0;
+        }
+        line.push(c);
+    }
+    if quote {
+        line.extend(std::iter::repeat('\\').take(backslashes));
+        line.push('"');
+    }
+}
+
+/// A pipe for the command's output: this end, read here, and its end, which
+/// the command inherits.
+unsafe fn output_pipe() -> Res<(File, File)> {
+    let (mut ours, mut theirs): (Handle, Handle) = (null_mut(), null_mut());
+    if CreatePipe(&mut ours, &mut theirs, null_mut(), 0) == 0 {
+        return Err(last_error("could not make a pipe for the command's output"));
+    }
+    SetHandleInformation(theirs, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    Ok((File::from_raw_handle(ours), File::from_raw_handle(theirs)))
+}
+
+/// What one pipe gives, read on a thread of its own as it comes.
+fn read_all(mut pipe: File) -> (Arc<Mutex<Vec<u8>>>, thread::JoinHandle<()>) {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let fill = got.clone();
+    let reader = thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = pipe.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            fill.lock().unwrap().extend_from_slice(&chunk[..n]);
+        }
+    });
+    (got, reader)
+}
+
+/// Run one PowerShell command on the second desktop, in `folder`, as the shell
+/// tool runs one on your desktop (coder/sandbox/service.rs): `powershell
+/// -NoProfile -Command`, no console window, its output read through pipes.
+/// A new program takes the desktop of the one that starts it, so what the
+/// command starts opens here, never on your screen. The shell is put in the
+/// sandbox's job right after it starts, not paused, as start_on_desktop puts
+/// a program, so what it starts ends with the sandbox. Its environment is the
+/// one Explorer gives (fresh_environment). Its input is NUL: a command that
+/// reads some gets none and goes on. Gives back its output and how it ended.
+unsafe fn run_on_desktop(command: &str, folder: &str) -> Res<(Vec<u8>, Vec<u8>, Ended)> {
+    if command.contains('\0') || folder.contains('\0') {
+        return Err("embedded null byte".to_string());
+    }
+    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let program = format!("{windir}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    let mut line = format!("\"{program}\"");
+    for arg in ["-NoProfile", "-Command", command] {
+        push_arg(&mut line, arg);
+    }
+    let nothing = File::open("NUL").map_err(|e| format!("could not open NUL: {e}"))?;
+    SetHandleInformation(nothing.as_raw_handle(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    let (out_read, out_write) = output_pipe()?;
+    let (err_read, err_write) = output_pipe()?;
+
+    let mut on_desktop = wide(&format!("WinSta0\\{DESKTOP}"));
+    let mut si: StartupInfoW = zeroed();
+    si.cb = size_of::<StartupInfoW>() as u32;
+    si.desktop = on_desktop.as_mut_ptr();
+    si.flags = STARTF_FORCEOFFFEEDBACK | STARTF_USESTDHANDLES;
+    si.std_input = nothing.as_raw_handle();
+    si.std_output = out_write.as_raw_handle();
+    si.std_error = err_write.as_raw_handle();
+    let (program, mut line, folder) = (wide(&program), wide(&line), wide(folder));
+    let mut pi: ProcessInformation = zeroed();
+    {
+        // The job is taken while the sandbox is held, so a stop cannot close it meanwhile.
+        let device = DEVICE.lock().map_err(|_| STOPPED.to_string())?;
+        let Some(job) = device.as_ref().map(|up| up.job as Handle) else {
+            return Err("AutoCua SB's desktop is not started".to_string());
+        };
+        let env = fresh_environment();
+        let flags = CREATE_NO_WINDOW | if env.is_null() { 0 } else { CREATE_UNICODE_ENVIRONMENT };
+        let ok = CreateProcessW(program.as_ptr(), line.as_mut_ptr(), null_mut(), null_mut(), 1, flags, env,
+                                folder.as_ptr(), &mut si, &mut pi);
+        let error = std::io::Error::last_os_error();
+        if !env.is_null() {
+            DestroyEnvironmentBlock(env);
+        }
+        if ok == 0 {
+            return Err(format!("PowerShell did not start on the second desktop: {error}"));
+        }
+        put_in_job(job, pi.process, "the shell");
+    }
+    CloseHandle(pi.thread);
+    drop((nothing, out_write, err_write)); // the shell has its own: the pipes end when it ends
+
+    let (out, out_reader) = read_all(out_read);
+    let (err, err_reader) = read_all(err_read);
+    let start = Instant::now();
+    let (mut seen, mut last_output) = (0, start);
+    let ended = loop {
+        let exited = WaitForSingleObject(pi.process, 100) == WAIT_OBJECT_0;
+        let size = out.lock().unwrap().len() + err.lock().unwrap().len();
+        if size != seen {
+            (seen, last_output) = (size, Instant::now());
+        }
+        if exited {
+            let mut code = 0u32;
+            GetExitCodeProcess(pi.process, &mut code);
+            break Ended::Exited(code);
+        }
+        let ended = if start.elapsed() > RUN_TIMEOUT {
+            Ended::TimedOut
+        } else if last_output.elapsed() > RUN_IDLE {
+            Ended::Idle
+        } else {
+            continue;
+        };
+        // The shell with everything it started, as on your desktop (kill_tree in coder/sandbox/service.rs).
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pi.process_id.to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        TerminateProcess(pi.process, 1);
+        break ended;
+    };
+    CloseHandle(pi.process);
+    // A program it started can keep the pipes open: the rest is waited for half a second at most.
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while !(out_reader.is_finished() && err_reader.is_finished()) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let taken = |got: &Arc<Mutex<Vec<u8>>>| std::mem::take(&mut *got.lock().unwrap());
+    Ok((taken(&out), taken(&err), ended))
+}
+
+/// Output as the shell on your desktop reads it: UTF-8 (a bad byte becomes
+/// U+FFFD), every line end as "\n".
+fn decoded(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace("\r\n", "\n").replace('\r', "\n")
+}
+
 // ---------------------------------------------------------------- what Python calls
 
 fn failed(why: String) -> PyErr {
@@ -825,6 +1069,37 @@ fn launch(py: Python<'_>, command: String) -> PyResult<String> {
 }
 
 #[pyfunction]
+#[doc = "Run a PowerShell command on the second desktop, in a folder, as the shell tool runs\n\
+one on your desktop: what it starts opens there. The coder's sandbox's result:\n\
+{\"success\", \"stdout\", \"stderr\", \"returncode\"}; ended after 10 minutes, \"timeout\";\n\
+ended after a minute with no output, \"error\": \"input_required\"; each with \"message\"\n\
+and \"last_output\"."]
+fn run<'py>(py: Python<'py>, command: String, folder: String) -> PyResult<Bound<'py, PyDict>> {
+    let (out, err, ended) = py.detach(move || unsafe { run_on_desktop(&command, &folder) }).map_err(failed)?;
+    let (stdout, stderr) = (decoded(&out), decoded(&err));
+    let result = PyDict::new(py);
+    result.set_item("success", matches!(ended, Ended::Exited(0)))?;
+    if let Ended::Exited(code) = ended {
+        result.set_item("returncode", code)?;
+    } else {
+        if let Ended::TimedOut = ended {
+            result.set_item("timeout", true)?;
+            result.set_item("message", "Command timed out after 10 minutes")?;
+        } else {
+            result.set_item("error", "input_required")?;
+            result.set_item("message", "Process idle for 60s, likely waiting for input")?;
+        }
+        // its last 200 characters
+        let both = format!("{stdout}{stderr}");
+        let from = both.char_indices().rev().nth(199).map_or(0, |(i, _)| i);
+        result.set_item("last_output", both[from..].trim())?;
+    }
+    result.set_item("stdout", stdout)?;
+    result.set_item("stderr", stderr)?;
+    Ok(result)
+}
+
+#[pyfunction]
 #[doc = "Whether the second desktop is up."]
 fn running() -> bool {
     DEVICE.lock().map(|device| device.as_ref().is_some_and(|up| !up.worker.is_finished())).unwrap_or(false)
@@ -846,6 +1121,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(start, m)?)?;
     m.add_function(wrap_pyfunction!(shot, m)?)?;
     m.add_function(wrap_pyfunction!(launch, m)?)?;
+    m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(running, m)?)?;
     m.add_function(wrap_pyfunction!(stop, m)?)?;
     Ok(())
