@@ -432,10 +432,9 @@ fn main_tools<'py>(
     };
     let actions = PyList::new(py, [
         // -- <Tool_Capability> ------------------------------------------------
-        tool("open_app", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
-                "Open an installed application. No manual search required within the OS. If the app is already running, its existing window is brought to the foreground (restored if minimized) instead of launching a duplicate instance - the result reports mode \"focused\" vs \"launched\".\n",
-                "    1. Requirement: after \"launched\", call wait 3 seconds to allow loading; after \"focused\" the UI is already loaded, a 1-second wait is enough.\n",
-                "    3. Example: open_app {\"value\": \"spotify\"}",
+        tool("switch_app", &|| Ok(display(py, &[("id", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
+                "Bring an app from <switch_app> on top, by its id there ([2], [3] and on); a minimized one is restored. That is all it does: it opens and closes nothing. To open an app, use `shell`.\n",
+                "    1. Example: switch_app {\"id\": 2}",
             ))))?,
         tool("wait", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "Pause execution to allow UI loading or to trigger a fresh screen scan.\n",
@@ -458,7 +457,7 @@ fn main_tools<'py>(
                 "Start a sub-agent on a task. It works in parallel while you carry on. It takes the first empty slot of its type in <sub_agents>, and the result names its id. When every slot of its type is busy, nothing starts: wait for one of them to finish (agent_wait).\n",
                 "    1. `agent_type`:\n",
                 "      1. `coder_agent`: complex coding and multi-step shell work. Up to 4 at once (ids 1-4).\n",
-                "      2. `browser_agent`: acts on websites in its own Chrome browser (navigate, click, fill forms). Up to 4 at once (ids 5-8), each in a tab of its own. Its Chrome window can open in front of your app. Check <sub_agents>: while a browser_agent reads running, never touch that window, and bring your own app forward with open_app. It runs on the agent's own Chrome profile, not the person's browser, so the person's signed-in accounts are not there: buying and anything that needs their accounts stay with you.\n",
+                "      2. `browser_agent`: acts on websites in its own Chrome browser (navigate, click, fill forms). Up to 4 at once (ids 5-8), each in a tab of its own. Its Chrome window can open in front of your app. Check <sub_agents>: while a browser_agent reads running, never touch that window, and bring your own app back on top with switch_app. It runs on the agent's own Chrome profile, not the person's browser, so the person's signed-in accounts are not there: buying and anything that needs their accounts stay with you.\n",
                 "      3. `android_agent`: works on the person's Android phone, plugged into this computer by USB: opens its apps, taps, types, scrolls and reads its screen. One slot: id 9. Only while it reads empty; `connecting` means the phone is still being checked.\n",
                 "    2. `value`: the full instruction. It is all the sub-agent gets, so make it self-contained.\n",
                 "    3. Example: sub_agent {\"agent_type\": \"coder_agent\", \"value\": \"instruction\"}",
@@ -471,7 +470,14 @@ fn main_tools<'py>(
             ))))?,
         tool("shell", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "Run a PowerShell command for fast execution to achieve the goal.\n",
-                "    1. Example: shell {\"value\": \"Clear-RecycleBin -Force\"}",
+                "    1. Open an app:\n",
+                "      1. Find it: `Get-StartApps spotify` lists the apps with that text in their name, each with its Name and AppID.\n",
+                "      2. Start it by its AppID, Store apps and programs alike: `Start-Process 'shell:AppsFolder\\<AppID>' -WindowStyle Maximized`\n",
+                "      3. A browser or another app built on Chromium or Electron (Edge, Chrome, Brave, VS Code, Slack, Discord): start its program file with --force-renderer-accessibility instead, so that <element_tree> shows the elements of its page: `Start-Process msedge -ArgumentList '--force-renderer-accessibility' -WindowStyle Maximized`, and Chrome and Brave the same way by the names chrome and brave. For another such app, its program file is the target of its Start menu shortcut: `(New-Object -ComObject WScript.Shell).CreateShortcut((Get-ChildItem \"$env:ProgramData\\Microsoft\\Windows\\Start Menu\", \"$env:AppData\\Microsoft\\Windows\\Start Menu\" -Recurse -Filter '*slack*.lnk' | Select-Object -First 1).FullName).TargetPath`. Give the flag to these apps only.\n",
+                "      4. It prints nothing when it works: wait 3 seconds for the app to load. Running it again opens a second window.\n",
+                "    2. Already open (in <switch_app>, on the taskbar, or in `Get-Process | Where-Object MainWindowTitle | Select-Object Id, ProcessName, MainWindowTitle`, where some Store apps show as ApplicationFrameHost): bring it on top instead of starting it again: with switch_app when it is in <switch_app>, otherwise by its button on the taskbar. Do the same when an app you started opened behind another window.\n",
+                "    3. A second window of an app that is already open: run its start command again. A browser: `Start-Process msedge -ArgumentList '--new-window'`. An app that keeps one window (Settings, for one) only brings that window back.\n",
+                "    4. Example: shell {\"value\": \"Start-Process 'shell:AppsFolder\\\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App' -WindowStyle Maximized\"}",
             ))))?,
         tool("todo_list", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "Create the ToDo task list (iteration 1 by default; you may also create/expand it later if complexity emerges). See <todo_capability>.\n",
@@ -492,9 +498,9 @@ fn main_tools<'py>(
                 "    1. Example: left_click {\"id\": 8, \"clicks\": 2}\n",
                 "    2. Sequence example: left_click {\"id\": 9, \"clicks\": 1}, left_click {\"id\": 10, \"clicks\": 1}",
             ))))?,
-        tool("right_click", &|| Ok(display(py, &[("id", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any()), ("clicks", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
+        tool("right_click", &|| Ok(display(py, &[("id", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "right mouse click, open context menu/options.\n",
-                "    1. Example: right_click {\"id\": 9 , \"clicks\": 1}",
+                "    1. Example: right_click {\"id\": 9}",
             ))))?,
         tool("input", &|| Ok(display(py, &[("id", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any()), ("text", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "replace an element's text with `text`: the field is cleared, then the whole string is inserted at once, exactly as given.\n",
@@ -517,11 +523,11 @@ fn main_tools<'py>(
                 "        1. hotkey {\"value\": \"enter\"}\n",
                 "        2. hotkey {\"value\": \"ctrl+shift+s\"}",
             ))))?,
-        tool("screenshot", &|| Ok(display(py, &[("id", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any()), ("clicks", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
+        tool("screenshot", &|| Ok(display(py, &[("id", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "Capture a UI element part as an image and copy it to the clipboard for pasting elsewhere.\n",
                 "    1. It takes a screenshot without annotation, so do not trigger it to capture the magenta element number.\n",
-                "    2. Image is ready to paste with ctrl+v. The clicks field is a dummy (always 1).\n",
-                "    3. Example: screenshot {\"id\": 15, \"clicks\": 1}",
+                "    2. Image is ready to paste with ctrl+v.\n",
+                "    3. Example: screenshot {\"id\": 15}",
             ))))?,
         tool("done", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "Use `done` as a dedicated final step only, after reviewing <agent_history> to confirm every requested task is finished and doing a final visual verification from the latest image.\n",
@@ -715,7 +721,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     // The tools that act on the screen. While the main driver's scan is off
     // (the `scan` tool) they are taken out of the tool list sent to the model and
     // out of the names it may call, and they come back with scan on.
-    let screen_tools = PyTuple::new(py, [intern!(py, "left_click"), intern!(py, "right_click"), intern!(py, "input"), intern!(py, "typewrite"), intern!(py, "scroll"), intern!(py, "hotkey"), intern!(py, "screenshot"), intern!(py, "open_app")])?;
+    let screen_tools = PyTuple::new(py, [intern!(py, "left_click"), intern!(py, "right_click"), intern!(py, "input"), intern!(py, "typewrite"), intern!(py, "scroll"), intern!(py, "hotkey"), intern!(py, "screenshot"), intern!(py, "switch_app")])?;
     store(m, "SCREEN_TOOLS", screen_tools.as_any())?;
 
     // def _main_tools(track: dict, notes: dict = None) -> list:
@@ -739,13 +745,13 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     let defaults = display(py, &[
         ("reasoning", display(py, &[("thinking", &empty), ("memory", &empty), ("next_goal", &empty)])?.as_any()),
         ("left_click", display(py, &[("id", &zero), ("clicks", &one)])?.as_any()),
-        ("right_click", display(py, &[("id", &zero), ("clicks", &one)])?.as_any()),
-        ("screenshot", display(py, &[("id", &zero), ("clicks", &one)])?.as_any()),
+        ("right_click", display(py, &[("id", &zero)])?.as_any()),
+        ("screenshot", display(py, &[("id", &zero)])?.as_any()),
         ("input", display(py, &[("id", &zero), ("text", &empty)])?.as_any()),
         ("typewrite", display(py, &[("text", &empty)])?.as_any()),
         ("scroll", display(py, &[("id", &zero), ("direction", intern!(py, "down").as_any())])?.as_any()),
         ("hotkey", display(py, &[("value", &empty)])?.as_any()),
-        ("open_app", display(py, &[("value", &empty)])?.as_any()),
+        ("switch_app", display(py, &[("id", &zero)])?.as_any()),
         ("wait", display(py, &[("value", &empty)])?.as_any()),
         ("scan", display(py, &[("value", &empty)])?.as_any()),
         ("web", display(py, &[("value", &empty)])?.as_any()),

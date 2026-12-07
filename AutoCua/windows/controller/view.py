@@ -1,4 +1,5 @@
 import base64
+import ctypes
 import json
 import logging
 import time
@@ -7,15 +8,19 @@ import os
 import threading
 import subprocess
 import uuid
+import re
 from pathlib import Path
+from xml.etree import ElementTree
 
 from .service import ControllerService
 from .task_tracker.service import TaskTrackerService
 from .scratchpad.service import ScratchpadService
-from .tool import open_on_windows, open_in_sandbox, ShellService
+from .tool import ShellService
 from .hotkey.service import HotkeyService
 from AutoCua.universal_tool.web import WebService
 from .tool.screenshot import ScreenshotService
+# switch_app is Rust (tool/switch_app/service.rs), in the extension the scratchpad's loader above has built.
+from AutoCua.agent_native.windows.controller.tool.switch_app.service import switch_app
 try:
     from app import debug_log, app_data_dir
 except ImportError:
@@ -65,6 +70,76 @@ def _read_new_lines(path: Path, live: dict, key: str) -> list:
 CODER_UI_MARKER = "__CODER_UI_EVENT__:"
 
 
+class _SecondDesktopShell:
+    """What the shell tool (ShellService) runs its commands through on the
+    Agent screen, in place of its own sandbox: a PowerShell on the agent's own desktop
+    (AgentScreen.run, agent_screen/windows/service.py), in the same folder. A
+    program a command starts opens there, never on the user's screen. The
+    tool's reply reads as it does on the user's screen."""
+
+    # The shell's rule on the user's screen (is_command_safe in coder/sandbox/service.rs).
+    BLOCKED = ("c:\\windows", "c:/windows")
+    # A Store app's AppID in a command: its package family, "!", its id there (Microsoft.Paint_8wekyb3d8bbwe!App).
+    # Windows starts an app named so on the user's own screen, wherever it is asked from (measured with Paint);
+    # its program file starts it here.
+    STORE_APP = re.compile(r"shell:AppsFolder\\([\w.-]+_[a-z0-9]{13})!([\w.-]+)", re.IGNORECASE)
+
+    def __init__(self, folder):
+        self.folder = folder
+
+    def run(self, command, input_text=None):
+        """input_text: the shell tool sends none; a command there reads NUL."""
+        for blocked in self.BLOCKED:
+            if blocked in command.lower():
+                return {"success": False, "error": f"BLOCKED: Access to system folder not allowed - {blocked}"}
+        store = self.STORE_APP.search(command)
+        if store:
+            program = self.store_program(*store.groups())
+            instead = (f"Start its program file instead, which opens here: Start-Process '{program}' "
+                       "-WindowStyle Maximized" if program else
+                       "This one has no desktop program file to start here instead, so it cannot open on "
+                       "the Agent screen.")
+            return {"success": False, "error": "Not run: from the Agent screen, a Store app started by its AppID still opens "
+                                               f"on the user's own screen. {instead}"}
+        from ...agent_screen.windows.service import agent_screen
+        return agent_screen().run(command, self.folder)
+
+    def get_cwd(self):
+        return self.folder
+
+    @staticmethod
+    def store_program(family, app):
+        """The program file of a Store app, from its package's manifest. None when it has none: an app that is
+        not a desktop program (Calculator) runs only on the user's own screen."""
+        kernel32 = ctypes.WinDLL("kernel32")
+        count, length = ctypes.c_uint32(0), ctypes.c_uint32(0)
+        kernel32.GetPackagesByPackageFamily(family, ctypes.byref(count), None, ctypes.byref(length), None)
+        if not count.value:
+            return None
+        names = (ctypes.c_wchar_p * count.value)()
+        text = ctypes.create_unicode_buffer(length.value)
+        if kernel32.GetPackagesByPackageFamily(family, ctypes.byref(count), names, ctypes.byref(length), text):
+            return None
+        for full_name in names:
+            size = ctypes.c_uint32(0)
+            kernel32.GetPackagePathByFullName(full_name, ctypes.byref(size), None)
+            folder = ctypes.create_unicode_buffer(size.value)
+            if kernel32.GetPackagePathByFullName(full_name, ctypes.byref(size), folder):
+                continue
+            try:
+                root = ElementTree.parse(Path(folder.value) / "AppxManifest.xml").getroot()
+            except (OSError, ElementTree.ParseError):
+                continue
+            for entry in root.iter():
+                if entry.tag.endswith("}Application") and entry.get("Id") == app:
+                    desktop = entry.get("EntryPoint") == "Windows.FullTrustApplication" or any(
+                        key.endswith("}RuntimeBehavior") and value in ("packagedClassicApp", "win32App")
+                        for key, value in entry.attrib.items())
+                    program = entry.get("Executable")
+                    return str(Path(folder.value) / program) if desktop and program else None
+        return None
+
+
 class ControllerView:
     def __init__(self, provider: str = None, model: str = None, web_callback=None, shell_callback=None, cli_callback=None, api_key: str = None, stop_event=None, external_terminal: bool = False, cli_report_usage: bool = False, cli_request_no: int = None, cli_history_file=None):
         """Initialize the Controller View - central router for all actions
@@ -103,6 +178,7 @@ class ControllerView:
         self.hotkey_service = HotkeyService(stop_event=stop_event)
         self.screenshot_service = ScreenshotService(self.controller_service)
         self.shell_service = ShellService()
+        self._full_shell = self.shell_service.sandbox   # what runs its commands on your screen (see `control`)
         self.provider = provider
         self.model = model
         self.web_callback = web_callback
@@ -134,38 +210,37 @@ class ControllerView:
         self.daisy_chain = False      # Daisy chain mode: the phone sub-agent is reachable; set by the main driver (off = This PC)
         self.speed = None             # The main agent's speed, so a browser agent runs the same way
         self.scan_on = True           # The `scan` tool's switch; the main driver reads it each step
-        self._control = 'full'        # AutoCua SB or your own screen: the main driver sets `control`
+        self._control = 'full'        # Agent screen or your own screen: the main driver sets `control`
 
     @property
     def control(self):
-        """Where the agent works: 'sandbox' (AutoCua SB, a desktop of its own,
-        CUA_Sandbox/windows/service.py) or 'full' (the user's own screen). The
-        main driver sets it. In AutoCua SB each screen tool does its work
-        there, by the sandbox branch in the tool itself (typewrite, hotkey,
-        open_app so far), and the user's keys and buttons are never touched,
-        on Stop either."""
+        """Where the agent works: 'agent_screen' (Agent screen, a desktop of its own,
+        agent_screen/windows/service.py) or 'full' (the user's own screen). The
+        main driver sets it. On the Agent screen each screen tool does its work
+        there, by the Agent screen branch in the tool itself (left_click,
+        right_click, input, typewrite, hotkey, switch_app so far), the shell's
+        commands run in a PowerShell there (_SecondDesktopShell), and the
+        user's mouse, keys and buttons are never touched, on Stop either."""
         return self._control
 
     @control.setter
     def control(self, value):
-        self._control = 'sandbox' if value == 'sandbox' else 'full'
-        self.controller_service.sandbox = self.hotkey_service.sandbox = self._control == 'sandbox'
+        self._control = 'agent_screen' if value == 'agent_screen' else 'full'
+        self.controller_service.agent_screen = self.hotkey_service.agent_screen = self._control == 'agent_screen'
+        self.shell_service.sandbox = (_SecondDesktopShell(self._full_shell.get_cwd()) if self._control == 'agent_screen'
+                                      else self._full_shell)
 
-    def _not_in_sandbox(self, action_item):
-        """AutoCua SB: the refusal for a tool that does not work on the
+    def _not_on_agent_screen(self, action_item):
+        """Agent screen: the refusal for a tool that does not work on the
         agent's own desktop yet, or None for one that does. Such a tool never
-        falls back to the user's screen, mouse or keys. The programs the
-        shell starts open on the user's screen (seen: `Start-Process charmap`
-        from an AutoCua SB run opened Character Map there), and so do the
-        coder's shell and the browser agent's browser."""
+        falls back to the user's screen, mouse or keys. The coder's shell and
+        the browser agent's browser would work on the user's screen."""
         kind = action_item.get("type")
-        if kind in ("left_click", "right_click", "input", "scroll", "screenshot"):
-            message = f"{kind} does not work in AutoCua SB yet. open_app, typewrite and hotkey work there so far."
-        elif kind == "shell":
-            message = ("shell does not work in AutoCua SB yet: the programs it starts would open on the user's "
-                       "own screen. Use open_app to open an app.")
+        if kind in ("scroll", "screenshot"):
+            message = (f"{kind} does not work on the Agent screen yet. shell, switch_app, left_click, right_click, "
+                       "input, typewrite and hotkey work there so far.")
         elif kind == "sub_agent" and action_item.get("agent_type", "coder_agent") in ("coder_agent", "browser_agent"):
-            message = (f"The {action_item.get('agent_type', 'coder_agent')} sub-agent does not work in AutoCua SB "
+            message = (f"The {action_item.get('agent_type', 'coder_agent')} sub-agent does not work on the Agent screen "
                        "yet: it would work on the user's own screen.")
         else:
             return None
@@ -566,11 +641,11 @@ class ControllerView:
                     logger.warning(f"Action item missing 'type' field: {action_item}")
                     continue
 
-                # AutoCua SB: a tool that does not work on the agent's own
-                # desktop yet says so. The ones that do (typewrite, hotkey,
-                # open_app) have their sandbox branch where the tool is.
-                if self._control == 'sandbox':
-                    refused = self._not_in_sandbox(action_item)
+                # Agent screen: a tool that does not work on the agent's own
+                # desktop yet says so. The ones that do (left_click, right_click,
+                # typewrite, hotkey, switch_app) have their Agent screen branch where the tool is.
+                if self._control == 'agent_screen':
+                    refused = self._not_on_agent_screen(action_item)
                     if refused:
                         return refused
 
@@ -656,44 +731,13 @@ class ControllerView:
                     if result.get("status") == "error":
                         return result
 
-                elif action_type == "open_app":
-                    app_name = action_item.get("value")
-                    logger.info(f"Opening application: {app_name}")
-
-                    if self._control == 'sandbox':
-                        # AutoCua SB: the same app, opened on the agent's own desktop
-                        result = open_in_sandbox(app_name or "")
-                        results.append(result)
-                        if result.get("status") == "error":
-                            return result
-                        continue
-
-                    mode = open_on_windows(app_name)
-
-                    if mode == "focused":
-                        logger.info(f"{app_name} already running, focused existing window")
-                        result = {
-                            "status": "success",
-                            "action": "tool",
-                            "tool": "open_app",
-                            "app": app_name,
-                            "mode": "focused",
-                            "message": f"'{app_name}' was already running — existing window brought to foreground. UI is already loaded; a long wait is not needed."
-                        }
-                        results.append(result)
-                    elif mode == "launched":
-                        logger.info(f"Successfully opened {app_name}")
-                        result = {"status": "success", "action": "tool", "tool": "open_app", "app": app_name, "mode": "launched"}
-                        results.append(result)
-                    else:
-                        logger.error(f"Failed to open {app_name}")
-                        return {
-                            "status": "error",
-                            "action": "tool",
-                            "tool": "open_app",
-                            "app": app_name,
-                            "message": "No application found. Verify by typing the application name in the taskbar search. If still not visible then download it or find an alternative."
-                        }
+                elif action_type == "switch_app":
+                    # An app of <switch_app> on top, by its id there: on your screen, or on the Agent screen on
+                    # the agent's own desktop (tool/switch_app/service.rs).
+                    result = switch_app(action_item.get("id"), self.controller_service.agent_screen)
+                    results.append(result)
+                    if result.get("status") == "error":
+                        return result
                 
                 elif action_type == "wait":
                     wait_time = float(action_item.get("value", "1"))

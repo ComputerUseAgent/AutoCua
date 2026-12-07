@@ -24,6 +24,7 @@ from PIL import Image, ImageGrab, ImageDraw, ImageFont
 import numpy as np
 import os
 import io
+import json
 import base64
 import threading
 from collections import namedtuple
@@ -3458,6 +3459,41 @@ class UIElementScanner:
             elif item["children"]:
                 self._write_tree_recursive(file, item["children"], depth + 1)
     
+    # <switch_app> in the agent's packet (computer/service.rs puts it right before <element_tree>): the app
+    # windows the agent worked in, by their handles, the first one seen first. One list for your screen (this
+    # class) and one for the Agent screen (AgentScreenScanner's own): each lasts while the app runs, across tasks, and a
+    # window drops off once it is closed. The switch_app tool brings one of them on top by its id in the last
+    # list sent (_switch_ids; windows/controller/tool/switch_app/service.rs).
+    _worked_in = []
+    _switch_ids = {}
+
+    def switch_app_text(self):
+        """<switch_app>'s body, after scan_elements: {"selected": the app this scan is of, by the tree's name
+        for it}, then the other app windows the agent worked in that are still open, from [2] in the order first
+        seen, each by its title now. Two plain Windows calls per window and no UI Automation: 0.024 ms for ten
+        (measured), so it needs no thread. Its ids are kept for the switch_app tool (_switch_ids)."""
+        top = self.top_layer_info or {}
+        hwnd = top.get("hwnd")
+        if hwnd and top.get("type") == "app" and top.get("class") not in ("Progman", "WorkerW"):
+            if hwnd not in self._worked_in:
+                self._worked_in.append(hwnd)
+        lines = [json.dumps({"selected": self.application_name}, ensure_ascii=False)]
+        self._switch_ids.clear()                       # this list's ids, for the switch_app tool
+        for other in list(self._worked_in):
+            if not win32gui.IsWindow(other):
+                self._worked_in.remove(other)          # it was closed
+                continue
+            if other == hwnd or not win32gui.IsWindowVisible(other):
+                continue
+            try:
+                title = win32gui.GetWindowText(other).strip()
+            except win32gui.error:
+                continue
+            if title:
+                self._switch_ids[len(lines) + 1] = other
+                lines.append(f"[{len(lines) + 1}]: {title}")
+        return "\n".join(lines)
+
     def get_scan_data(self):
         """Get scan data for use by AgentService
         Returns: tuple (element_tree_text, annotated_image_base64, uac_detected)
@@ -3679,8 +3715,8 @@ class UIElementScanner:
     
     def _grab_screen(self):
         """The picture the scan's boxes are drawn on: the whole primary
-        screen. AutoCua SB's scanner (CUA_Sandbox/windows/service.py) gives
-        the second desktop's instead."""
+        screen. Agent screen's scanner (AgentScreenScanner, at the end of this
+        file) gives the second desktop's instead."""
         return ImageGrab.grab()
 
     def _get_tree_text_recursive(self, tree_list, depth):
@@ -3735,6 +3771,219 @@ class UIElementScanner:
                 result += self._get_tree_text_recursive(item["children"], depth + 1)
         
         return result
+
+
+# ---------------------------------------------------------------- Agent screen
+
+# Explorer's own windows on the second desktop: not the app the agent works in.
+_SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
+
+
+def _app_window(window):
+    """An app's own window in the second desktop's scan, as Win_CUA.rs's is_app_window counts them."""
+    left, top, right, bottom = window["box"]
+    return bool(window["title"].strip() and right - left >= 100 and bottom - top >= 100
+                and window["class"] not in _SHELL_CLASSES)
+
+
+# The scan of the second desktop: UI Automation's kinds of element by their number, the kinds kept even when
+# they take no keyboard, and the kinds that are a whole area, not a thing to click.
+_AGENT_SCREEN_KINDS = {50000: "Button", 50002: "CheckBox", 50003: "ComboBox", 50004: "Edit", 50005: "Hyperlink",
+             50006: "Image", 50007: "ListItem", 50008: "List", 50009: "Menu", 50010: "MenuBar",
+             50011: "MenuItem", 50013: "RadioButton", 50014: "ScrollBar", 50015: "Slider", 50018: "Tab",
+             50019: "TabItem", 50020: "Text", 50021: "ToolBar", 50023: "Tree", 50024: "TreeItem",
+             50025: "Custom", 50026: "Group", 50027: "Thumb", 50028: "DataGrid", 50029: "DataItem",
+             50030: "Document", 50031: "SplitButton", 50032: "Window", 50033: "Pane", 50037: "TitleBar"}
+_AGENT_SCREEN_CLICKABLE = {50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 50019, 50024, 50029, 50031}
+# A Document (a text area, such as Notepad's) is not one of them: the scan of the user's screen lists it too,
+# and input writes in it.
+_AGENT_SCREEN_WHOLE_AREAS = {50032, 50033}                # Window, Pane
+
+
+def _scan_agent_screen(seen, scanner):
+    """The scan of the second desktop: {"windows": its windows on show, top first, "elements": what UI
+    Automation finds to click or type in there, numbered from 1}, every box [left, top, right, bottom] in
+    screen pixels. What a window covers is dropped from the ones below it, and one element is kept per
+    place. A window whose app does not answer is not read: UI Automation would wait out its timeouts on it
+    (a scan took 114 s with one hung window there, measured). `seen` holds the windows of the scan before:
+    a window new since then is read again until two reads agree, since Chromium (so WebView2 and Electron)
+    builds its elements only when someone first asks. It runs on a thread that has joined the second
+    desktop (_on_second_desktop in windows/controller/service.py, with the window helpers it uses).
+
+    An element half hidden by the list or pane it sits in (a row cut by the bottom of Explorer's file list,
+    a button cut by a web page's scroll box) has as its box the part that shows, and its visibility says how
+    much shows: `scanner`'s own rules, the ones the scan of your screen uses (_clippers_from_stack,
+    _compute_visibility). A click goes to the middle of the box: on the full box, it hit the status bar under
+    the row (measured)."""
+    from ..controller import service as desk
+    api = comtypes.client.GetModule("UIAutomationCore.dll")
+
+    def read(uia, cache, windows):
+        items, places, above = [], set(), []
+        for hwnd in windows:
+            if desk._agent_screen_ask(hwnd, 0, wait=200) is None:
+                continue
+            w = wintypes.RECT()
+            desk._user32.GetWindowRect(hwnd, ctypes.byref(w))
+            try:
+                # The window's whole tree in one read, walked in the order FindAll gives, so each element knows
+                # the containers around it that can cut it. Its raw view: a browser's scroll box is in no other
+                # (Edge: not a "control element"). Only the control elements are listed, the ones FindAll gave
+                # (the same elements, measured).
+                todo = [(uia.ElementFromHandle(hwnd).BuildUpdatedCache(cache), [], True)]
+            except comtypes.COMError:
+                todo = []                           # it could not be read: the scan goes on without it
+            while todo:
+                element, clips, root = todo.pop()
+                try:
+                    kind = element.CachedControlType
+                    r = element.CachedBoundingRectangle
+                    name = element.CachedName or ""
+                    control, scrolls = element.CachedIsControlElement, bool(element.GetCachedPropertyValue(30034))
+                    kids = element.GetCachedChildren()
+                    kids = [kids.GetElement(i) for i in range(kids.Length)] if kids else []
+                    if _AGENT_SCREEN_KINDS.get(kind) in scanner._CLIP_BOUNDARY_TYPES or kind == 50037:
+                        # A title bar hides none of its buttons, but UI Automation's box of a classic one leaves
+                        # out the window's icon: Character Map's window menu came out 27% shown (measured).
+                        inner = []
+                    elif control or scrolls:            # of the rest of the raw view, only what scrolls hides a part
+                        inner = scanner._push_clip_entry(clips, _AGENT_SCREEN_KINDS.get(kind, "Other"),
+                                                         Rect(r.left, r.top, r.right, r.bottom), name, None, scrolls)
+                    else:
+                        inner = clips
+                    todo.extend((kid, inner, False) for kid in reversed(kids))
+                    if root or not control or element.CachedIsOffscreen or kind in _AGENT_SCREEN_WHOLE_AREAS:
+                        continue
+                    if kind not in _AGENT_SCREEN_CLICKABLE and not element.CachedIsKeyboardFocusable:
+                        continue
+                except comtypes.COMError:
+                    # It went away while it was read: UI Automation's "element not available", whose text is
+                    # "An event was unable to invoke any of the subscribers". The scan of your screen leaves such
+                    # an element out, and so does this one: the error ended a run in Brave before.
+                    continue
+                place = (max(r.left, w.left), max(r.top, w.top), min(r.right, w.right), min(r.bottom, w.bottom))
+                whole = Rect(*place)
+                visibility, shown, clipped_by = scanner._compute_visibility(
+                    None, whole, scanner._clippers_from_stack(whole, clips))
+                if shown is None:
+                    continue                        # all of it is cut off: the scan of your screen leaves it out too
+                cx, cy = (shown.left + shown.right) // 2, (shown.top + shown.bottom) // 2
+                if (shown.right - shown.left < 4 or shown.bottom - shown.top < 4
+                        or any(a[0] <= cx < a[2] and a[1] <= cy < a[3] for a in above)):
+                    continue
+                if place not in places:
+                    places.add(place)
+                    items.append({"kind": _AGENT_SCREEN_KINDS.get(kind, "Other"), "name": name, "box": list(shown),
+                                  "visibility": visibility, "clipped_by": clipped_by, "window": hwnd})
+            above.append((w.left, w.top, w.right, w.bottom))
+        return items
+
+    def scan():
+        uia = comtypes.CoCreateInstance(api.CUIAutomation._reg_clsid_, interface=api.IUIAutomation,
+                                        clsctx=comtypes.CLSCTX_INPROC_SERVER)
+        cache = uia.CreateCacheRequest()
+        # box, kind, name, takes the keyboard, is a control element, off screen, can scroll
+        for read_too in (30001, 30003, 30005, 30009, 30016, 30022, 30034):
+            cache.AddProperty(read_too)
+        cache.TreeScope = 7                         # the window's element and everything under it
+        cache.TreeFilter = uia.RawViewCondition
+        windows = desk._agent_screen_windows()
+        items = read(uia, cache, windows)
+        if any(hwnd not in seen for hwnd in windows):
+            for _ in range(3):
+                time.sleep(0.5)
+                again = read(uia, cache, windows)
+                same, items = len(again) == len(items), again
+                if same:
+                    break
+        seen.clear()
+        seen.update(windows)
+        return {"windows": [{"hwnd": hwnd, "class": desk._agent_screen_class(hwnd), "box": desk._agent_screen_frame(hwnd),
+                             "title": desk._agent_screen_text(desk._user32.GetWindowTextW, hwnd)} for hwnd in windows],
+                "elements": [dict(item, n=n) for n, item in enumerate(items, 1)]}
+
+    def work():
+        comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+        try:
+            return scan()
+        finally:
+            comtypes.CoUninitialize()
+
+    return desk._on_second_desktop(work, limit=120)
+
+
+class AgentScreenScanner(UIElementScanner):
+    """The agent loop's scanner in an Agent screen run: what can be clicked or
+    typed in on the second desktop, and its picture, in the same form the
+    Windows scan above gives for your screen. The tree text, the numbered
+    boxes, the JPEG for the model and the preview for the app's screen box
+    all come from get_scan_data there, unchanged.
+
+    The elements are those _scan_agent_screen above finds on the second desktop:
+    nothing of your own desktop is asked. An element holds no `element`: a
+    tool acts on it by its place."""
+
+    _worked_in = []                 # <switch_app>'s list for the Agent screen, apart from your screen's
+    _switch_ids = {}                # and the ids of the last one sent, for switch_app
+
+    def __init__(self, config=None, frontend_callback=None):
+        super().__init__(config or ELEMENT_CONFIG, frontend_callback=frontend_callback)
+        from ...agent_screen.windows.service import agent_screen   # only an Agent screen run makes the second desktop
+        self.agent_screen = agent_screen()
+        self._picture = None
+        self._seen = set()          # the windows of the scan before (see _scan_agent_screen)
+
+    def scan_elements(self):
+        """Read the second desktop: its windows and elements, then its picture."""
+        # {"windows": [...], "elements": [...]}, every box [left, top, right, bottom] in screen pixels.
+        found = _scan_agent_screen(self._seen, self)
+        x0, y0 = self.agent_screen.screen["x0"], self.agent_screen.screen["y0"]
+        self.top_layer_tree, self.second_layer_tree, self.taskbar_tree = [], [], []
+        self.top_layer_info = self.second_layer_info = None
+        self.elements_mapping, self.elements_to_draw = {}, []
+        self.element_index = 0
+        # It has no taskbar of its own: the tree says so instead of listing one.
+        self.taskbar_visible = False
+        self.taskbar_hidden_reason = "Agent screen: the agent's own screen has no taskbar"
+
+        windows = {window["hwnd"]: window for window in found["windows"]}
+        top = next((window for window in found["windows"] if _app_window(window)), None)
+        self.top_layer_info = {"name": top["title"], "type": "app", "hwnd": top["hwnd"]} if top else None
+        self.application_name = top["title"] if top else "Desktop"
+        for element in found["elements"]:
+            left, top_y, right, bottom = element["box"]
+            rect = Rect(left, top_y, right, bottom)         # the part that shows (_scan_agent_screen)
+            visibility, clipped_by = element["visibility"], element["clipped_by"]
+            item = {"index": element["n"], "name": element["name"], "type": element["kind"],
+                    "active": "True", "visibility": visibility, "clipped_by": clipped_by, "children": [],
+                    "element": None, "rect": rect, "visible_rect": rect}
+            in_top = top is not None and element["window"] == top["hwnd"]
+            if in_top or top is None:
+                self.top_layer_tree.append(item)
+            else:
+                if self.second_layer_info is None:
+                    other = windows.get(element["window"], {})
+                    shell = other.get("class") in _SHELL_CLASSES
+                    self.second_layer_info = {"name": "Desktop" if shell else other.get("title") or "Desktop",
+                                              "type": "app"}
+                self.second_layer_tree.append(item)
+            self.elements_mapping[str(element["n"])] = {
+                "element": None, "rect": rect, "visible_rect": rect, "name": element["name"],
+                "aria_role": "", "type": element["kind"], "value": None, "visibility": visibility,
+                "clipped_by": clipped_by}
+            # The picture starts at (x0, y0) of the screen: the boxes are drawn on it.
+            self.elements_to_draw.append({"rect": Rect(left - x0, top_y - y0, right - x0, bottom - y0),
+                                          "index": element["n"], "depth": 0, "visibility": visibility,
+                                          "source": ""})
+            self.element_index = max(self.element_index, element["n"])
+        self._picture = self.agent_screen.shot()
+
+    def _grab_screen(self):
+        """The picture get_scan_data draws on: the second desktop's, taken by the scan."""
+        if self._picture is None:
+            self._picture = self.agent_screen.shot()
+        return self._picture
+
 
 # ========== MAIN PROGRAM ==========
 def main():

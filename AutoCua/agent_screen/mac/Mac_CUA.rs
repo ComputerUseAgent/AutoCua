@@ -44,10 +44,10 @@
 //!     process ends them when the program is killed (seen with kill -9).
 //!     Work in them that was not saved is dropped.
 //!
-//! This file only makes the sandbox: the display, the apps on it, its
+//! This file only makes the Agent screen: the display, the apps on it, its
 //! pictures and the viewer. What the controller's tools do on it (clicks,
 //! keys, typed text, the scan, their orders for --serve and their self-test)
-//! is not in this file: it is in AutoCua/mac/controller/tool/sandbox_tools.rs,
+//! is not in this file: it is in AutoCua/mac/controller/tool/agent_screen_tools.rs,
 //! which is taken in at the end of this file when the program is built.
 //!
 //! The agent's mouse: macOS has one real pointer and it stays with you, so
@@ -91,29 +91,29 @@
 //! only.
 //!
 //! Build, from the root of the checkout:
-//!     mkdir -p AutoCua/CUA_Sandbox/mac/build
-//!     rustc --edition 2021 -O AutoCua/CUA_Sandbox/mac/Mac_CUA.rs -o AutoCua/CUA_Sandbox/mac/build/Mac_CUA
+//!     mkdir -p AutoCua/agent_screen/mac/build
+//!     rustc --edition 2021 -O AutoCua/agent_screen/mac/Mac_CUA.rs -o AutoCua/agent_screen/mac/build/Mac_CUA
 //!
 //! Run:
-//!     AutoCua/CUA_Sandbox/mac/build/Mac_CUA
+//!     AutoCua/agent_screen/mac/build/Mac_CUA
 //!         Make the second display, start Calculator on it, and show it live
 //!         in a window on your screen. Closing the window ends everything
 //!         that runs on it. NOT RUN YET with the window in front: so far it
 //!         was only opened with --back.
-//!     AutoCua/CUA_Sandbox/mac/build/Mac_CUA --shot shot.png
+//!     AutoCua/agent_screen/mac/build/Mac_CUA --shot shot.png
 //!         The same, but save one screenshot of it, print a report and exit.
-//!     AutoCua/CUA_Sandbox/mac/build/Mac_CUA --computer-use
+//!     AutoCua/agent_screen/mac/build/Mac_CUA --computer-use
 //!         The self-test of the tools' file. Computer use on it with no
 //!         mouse and no keyboard of yours: scan
 //!         Calculator and TextEdit with Accessibility, click, type, press
 //!         keys, turn the wheel, scan again. Its pictures are cu_1_scan.png
 //!         and cu_2_after.png. With --back the viewer window is open behind
 //!         your windows while it runs.
-//!     AutoCua/CUA_Sandbox/mac/build/Mac_CUA --run APP --scan scan.png
+//!     AutoCua/agent_screen/mac/build/Mac_CUA --run APP --scan scan.png
 //!         Start APP on it and save the scan of the tools' file: what Accessibility
 //!         finds to click or type in, numbered on a picture, and print the
 //!         list.
-//!     AutoCua/CUA_Sandbox/mac/build/Mac_CUA --serve
+//!     AutoCua/agent_screen/mac/build/Mac_CUA --serve
 //!         For another program. No app and no window: every new picture of
 //!         it goes out on stdout, and a line "run APP" on stdin starts APP
 //!         on it. The other orders are the controller tools' (a click, a
@@ -638,7 +638,7 @@ fn stop_asked() -> Option<&'static str> {
 
 /// Where a picture is saved. A name with a folder is used as it is. A file
 /// name only goes, for now, to the debug folder at the root of the checkout:
-/// the first folder above this program that holds AutoCua/CUA_Sandbox. When
+/// the first folder above this program that holds AutoCua/agent_screen. When
 /// the program is not inside a checkout, to a debug folder beside it.
 fn picture_path(name: &str) -> Res<PathBuf> {
     let given = Path::new(name);
@@ -650,7 +650,7 @@ fn picture_path(name: &str) -> Res<PathBuf> {
     }
     let exe = std::env::current_exe().map_err(|e| format!("could not find this program's folder: {e}"))?;
     let beside = exe.parent().unwrap_or(Path::new("."));
-    let root = beside.ancestors().find(|folder| folder.join("AutoCua").join("CUA_Sandbox").is_dir());
+    let root = beside.ancestors().find(|folder| folder.join("AutoCua").join("agent_screen").is_dir());
     let debug = root.unwrap_or(beside).join("debug");
     std::fs::create_dir_all(&debug).map_err(|e| format!("could not make {}: {e}", debug.display()))?;
     Ok(debug.join(given))
@@ -2917,7 +2917,7 @@ fn send(kind: &str, data: &[u8]) -> bool {
 ///   click, scan, type, set
 ///                        the orders of the controller's tools. They are not
 ///                        this file's: see `Tools::order` in
-///                        AutoCua/mac/controller/tool/sandbox_tools.rs.
+///                        AutoCua/mac/controller/tool/agent_screen_tools.rs.
 ///
 /// The agent's mouse is drawn into the pictures, where it last clicked, and a
 /// picture goes out when it moved, also when nothing else did. While the
@@ -3284,4 +3284,4 @@ fn main() {
 
 // What the controller's tools do on the second display (clicks, keys, the scan, their orders and their
 // self-test) is not this file's. It is in the tools' own file, taken in here when the program is built.
-include!("../../mac/controller/tool/sandbox_tools.rs");
+include!("../../mac/controller/tool/agent_screen_tools.rs");

@@ -1730,6 +1730,7 @@
         drag_drop:    { shape: 'dragdrop', label: 'dragging and dropping files' },
         screenshot:   { shape: 'camera',   label: 'taking a snapshot' },
         open_app:     { shape: 'appbox',   label: 'opening app' },
+        switch_app:   { shape: 'appbox',   label: 'switching app' },
         wait:         { shape: 'clock',    label: 'waiting for a while' },
         web:          { shape: 'globe',    label: 'searching the web' },
         sub_agent:    { shape: 'agent',    label: 'sub agent trigger' },

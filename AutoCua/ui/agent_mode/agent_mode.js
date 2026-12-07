@@ -11,7 +11,7 @@
 // chat and a reopened chat's lock.
 //
 // Coder also has Auto / Manual, kept here and picked in the strip above the
-// chat box (chat_input/sb_toggle.js). Each real change dispatches
+// chat box (chat_input/strip_picker.js). Each real change dispatches
 // 'shellinput:changed' (detail {mode:'auto'|'manual'}); cli_stage.js gives the
 // terminal's prompt to you (Manual) or the agent (Auto). 'shellinput:set'
 // ({mode}) asks for one (the strip's picker, and the terminal, which turns

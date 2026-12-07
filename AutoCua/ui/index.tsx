@@ -331,7 +331,7 @@ function App() {
                         <UserContainer />
                         <ScreenContainer />
                         <AgentContainer />
-                        {/* AutoCua SB: LIVE, below the run's bot (live_view.js) */}
+                        {/* Agent screen: LIVE, below the run's bot (live_view.js) */}
                         <LiveButton />
                     </div>
                 </div>

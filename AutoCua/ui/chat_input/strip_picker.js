@@ -1,4 +1,4 @@
-// The picker in the strip above the chat box (chat_input.tsx: #sbPick in
+// The picker in the strip above the chat box (chat_input.tsx: #pickMenu in
 // #agentResponseStrip). Two rows, of which the strip shows the one that is on,
 // with the caret of the model and mode pickers. A click turns the caret over
 // and the whole strip comes up a little: the other row stands with it, one
@@ -10,11 +10,11 @@
 //   - Coder: Auto / Manual, who types in the terminal. agent_mode.js keeps
 //     that and is its one writer: a pick asks it ('shellinput:set'), and the
 //     picker shows what the composer's data-shell-input says.
-//   - Computer use: AutoCua SB / Full control, where the agent works.
-//     AutoCua SB is the sandbox, a desktop of its own, so your mouse,
+//   - Computer use: Agent screen / Full control, where the agent works.
+//     Agent screen is a desktop of its own, so your mouse,
 //     keyboard and screen stay yours. Full control, the default, is your own
 //     screen, as it always was. It is kept here; window.agentControl() gives
-//     it ('sandbox' or 'full'), and a change fires 'agentcontrol:changed'.
+//     it ('agent_screen' or 'full'), and a change fires 'agentcontrol:changed'.
 //   - Browser: Headful (the default, Chrome in a window) / Headless (Chrome
 //     with no window). window.agentHeadless() gives true for Headless.
 //   - Mobile use: Real device (the default, the paired phone) / Simulation
@@ -54,7 +54,7 @@
         var bar = strip();
         if (!bar) return;
         bar.classList.toggle('open', yes);
-        var rows = bar.querySelector('.sb-options');
+        var rows = bar.querySelector('.pick-options');
         if (rows) rows.setAttribute('aria-expanded', yes ? 'true' : 'false');
     }
 
@@ -65,7 +65,7 @@
         if (bar.dataset.group !== pair) open(false);     // another mode's pair: as it stands
         bar.dataset.group = pair;
         bar.dataset.control = control;
-        Array.prototype.forEach.call(bar.querySelectorAll('.sb-option'), function (row) {
+        Array.prototype.forEach.call(bar.querySelectorAll('.pick-option'), function (row) {
             var on = row.dataset.value === side(row.dataset.group);
             row.classList.toggle('selected', on);
             row.setAttribute('aria-checked', on ? 'true' : 'false');
@@ -110,7 +110,7 @@
     function wire() {
         var bar = strip();
         if (!bar) return;
-        Array.prototype.forEach.call(bar.querySelectorAll('.sb-option'), function (row) {
+        Array.prototype.forEach.call(bar.querySelectorAll('.pick-option'), function (row) {
             row.addEventListener('click', function () {
                 if (running()) return;
                 if (!bar.classList.contains('open')) { open(true); return; }   // the one row on show: up it comes

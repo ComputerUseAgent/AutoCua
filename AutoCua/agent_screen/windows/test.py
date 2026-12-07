@@ -1,29 +1,29 @@
-"""Show the agent's second desktop (AutoCua SB) live, and call the agent's
+"""Show the agent's second desktop (Agent screen) live, and call the agent's
 tools on it.
 
 From D:\\AutoCua:
-    venv\\Scripts\\python.exe AutoCua\\CUA_Sandbox\\windows\\test.py
+    venv\\Scripts\\python.exe AutoCua\\agent_screen\\windows\\test.py
         A window with the second desktop in it, live, and a tool call under
-        it: pick the tool (open_app, typewrite, hotkey), type what it takes
-        (an app's name, the text, the keys) and press Enter. A line under the
+        it: pick the tool (typewrite, hotkey), type what it takes (the text,
+        the keys) and press Enter. A line under the
         field says how it went and how long it took. Closing the window ends
         everything that runs on the second desktop.
-    venv\\Scripts\\python.exe AutoCua\\CUA_Sandbox\\windows\\test.py --shot shot.png
+    venv\\Scripts\\python.exe AutoCua\\agent_screen\\windows\\test.py --shot shot.png
         Save one picture of it and exit.
-    venv\\Scripts\\python.exe AutoCua\\CUA_Sandbox\\windows\\test.py --open notepad --type "hello" --key ctrl+a --scan scan.png
-        Make tool calls there first, in the order given (--open, --type and
-        --key can repeat), then save the agent's scan of it: the picture with
+    venv\\Scripts\\python.exe AutoCua\\agent_screen\\windows\\test.py --type "hello" --key ctrl+a --scan scan.png
+        Make tool calls there first, in the order given (--type and --key can
+        repeat), then save the agent's scan of it: the picture with
         the numbered boxes, as the model gets it, and the list of what can be
         clicked or typed in on the terminal.
     --wait SEC   seconds the apps get before --shot or --scan (default 3)
 
-No tool is written here. This file starts the sandbox and makes each call
+No tool is written here. This file starts the Agent screen and makes each call
 through the agent's own controller (windows/controller/view.py), set to
-AutoCua SB as an AutoCua SB run sets it: the same tools, called the same way.
+Agent screen as an Agent screen run sets it: the same tools, called the same way.
 
 Nothing is built and no program is started for it. The second desktop is a
 part of the app's own Rust module (Win_CUA.rs beside this file, loaded as
-AutoCua.agent_native.cua_sandbox), reached through service.py, as the agent
+AutoCua.agent_native.agent_screen), reached through service.py, as the agent
 reaches it. Every picture it saves goes to the debug folder at the root,
 D:\\AutoCua\\debug, under the file name given.
 
@@ -43,13 +43,13 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent                # AutoCua\CUA_Sandbox\windows
+HERE = Path(__file__).resolve().parent                # AutoCua\agent_screen\windows
 ROOT = HERE.parents[2]                                # D:\AutoCua
 DEBUG = ROOT / "debug"                                # where every saved picture goes
 FRAME_INTERVAL = 0.25                                 # seconds between two pictures for the page
-# The agent's tools that work in AutoCua SB so far, and the name each gives
+# The agent's tools that work on the Agent screen so far, and the name each gives
 # what it takes (windows/tool_registry/service.rs).
-TOOLS = {"open_app": "value", "typewrite": "text", "hotkey": "value"}
+TOOLS = {"typewrite": "text", "hotkey": "value"}
 
 PAGE = """<!doctype html>
 <html>
@@ -72,7 +72,6 @@ PAGE = """<!doctype html>
 <div id="screen"><img id="desktop" alt="the second desktop"></div>
 <form id="call">
   <select id="tool">
-    <option value="open_app" data-takes="an app's name">open_app</option>
     <option value="typewrite" data-takes="the text to type">typewrite</option>
     <option value="hotkey" data-takes="the keys, like ctrl+s">hotkey</option>
   </select>
@@ -131,22 +130,23 @@ PAGE = """<!doctype html>
 """
 
 
-def sandbox_service():
-    """AutoCua SB's service (service.py beside this file), with the app's Rust
+def agent_screen_service():
+    """Agent screen's service (service.py beside this file), with the app's Rust
     module built first, as the app does on its own start."""
     sys.path.insert(0, str(ROOT))
     from AutoCua.utils.rust import ensure_built
     ensure_built()
-    from AutoCua.CUA_Sandbox.windows import service
+    from AutoCua.agent_screen.windows import service
     return service
 
 
 def agent_controller():
-    """The agent's own controller (windows/controller/view.py), set to AutoCua
-    SB as an AutoCua SB run sets it: its tools are the ones called here."""
+    """The agent's own controller (windows/controller/view.py), set to the
+    Agent screen as an Agent screen run sets it: its tools are the ones called
+    here."""
     from AutoCua.windows.controller.view import ControllerView
     controller = ControllerView()
-    controller.control = "sandbox"
+    controller.control = "agent_screen"
     return controller
 
 
@@ -163,7 +163,7 @@ class Desktop:
 
     def __init__(self, service):
         self.service = service
-        self.sandbox = service.sandbox()
+        self.agent_screen = service.agent_screen()
         self.controller = agent_controller()
         self.fresh = threading.Condition()   # told of every new picture
         self.frame, self.number = b"", 0
@@ -177,7 +177,7 @@ class Desktop:
         while not self.closed:
             try:
                 packed = io.BytesIO()
-                self.sandbox.shot().save(packed, format="JPEG", quality=85)
+                self.agent_screen.shot().save(packed, format="JPEG", quality=85)
             except Exception as e:
                 self.say(f"no picture: {e}")
                 return
@@ -309,7 +309,7 @@ def once(service, calls, shot, scan, wait):
     """Make the tool calls in order, a second apart, give the apps `wait`
     seconds, then save a picture or the agent's scan."""
     try:
-        sandbox = service.sandbox()
+        agent_screen = service.agent_screen()
         controller = agent_controller()
         for tool, value in calls:
             print(call(controller, tool, value), flush=True)
@@ -317,10 +317,11 @@ def once(service, calls, shot, scan, wait):
         time.sleep(wait)
         if shot:
             path = debug_file(shot)
-            sandbox.shot().save(path)
+            agent_screen.shot().save(path)
             print(f"picture of the second desktop: {path}")
         if scan:
-            scanner = service.SandboxScanner()
+            from AutoCua.windows.tree.element import AgentScreenScanner   # the agent's own scanner of the second desktop
+            scanner = AgentScreenScanner()
             scanner.scan_elements()
             tree, picture, _ = scanner.get_scan_data()
             path = debug_file(scan)
@@ -339,7 +340,7 @@ def main():
         raise SystemExit("this second desktop is for Windows only")
     sys.stdout.reconfigure(errors="replace")    # cp1252 when piped on Windows: a scanned name or a typed text can hold any character
     args = sys.argv[1:]
-    tools = {"--open": "open_app", "--type": "typewrite", "--key": "hotkey"}
+    tools = {"--type": "typewrite", "--key": "hotkey"}
     calls, shot, scan, wait = [], None, None, 3.0
     while args:
         option = args.pop(0)
@@ -355,7 +356,7 @@ def main():
                 wait = float(value)
         else:
             raise SystemExit(f"unknown option, or one with no value: {option}\n\n{__doc__}")
-    service = sandbox_service()
+    service = agent_screen_service()
     if not (calls or shot or scan):
         return show(service)
     return once(service, calls, shot, scan, wait)

@@ -17,7 +17,7 @@ export function ScreenContainer() {
                 {/* The run's recording, in place of the screenshot once the run is over
                     (window.showRunVideo in screen.js). */}
                 <video className="run-video" controls playsInline preload="auto" style={{ display: 'none' }}></video>
-                {/* A run on the second screen (AutoCua SB), the box opened big: that screen
+                {/* A run on the second screen (Agent screen), the box opened big: that screen
                     as a film, over the screenshot, with LIVE and Collapse on its top right
                     corner (live_view.js). */}
                 <img className="live-film" alt="" />
@@ -43,7 +43,7 @@ export function ScreenContainer() {
 }
 
 // "LIVE", a part of the live turn (index.tsx), below the run's bot: a run on
-// the second screen (AutoCua SB) shows it from its first picture until it is
+// the second screen (Agent screen) shows it from its first picture until it is
 // over. A click opens the screen box big, down to the frame's bottom, with
 // that screen as a film; a second click (or Collapse on the film) closes it.
 // live_view.js drives it; live_view.css is its look.

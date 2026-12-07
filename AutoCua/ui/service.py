@@ -1964,9 +1964,9 @@ def get_screenshot():
     return jsonify({'image': None})
 
 
-@app.route('/api/sandbox/live')
-def sandbox_live():
-    """The second screen (AutoCua SB) as it is now, as a film, for the page's
+@app.route('/api/agent_screen/live')
+def agent_screen_live():
+    """The second screen (Agent screen) as it is now, as a film, for the page's
     big live view (container/screen/live_view.js): JPEG pictures on one
     request that stays open, each taking the place of the one before it
     (multipart/x-mixed-replace, which an <img> shows). On a request of its own
@@ -1974,15 +1974,18 @@ def sandbox_live():
     (DesktopWindow). `edge` is how many pixels the view's longer side can show.
 
     Only while a run has made the second display: asking never makes one. On
-    macOS for now; elsewhere the page shows the screen box's own pictures."""
+    macOS and Windows; elsewhere the page shows the screen box's own pictures."""
     from flask import request, Response
     one = None
-    if IS_MAC:
+    if IS_MAC or IS_WINDOWS:
         try:
-            from AutoCua.CUA_Sandbox.mac.service import running
+            if IS_MAC:
+                from AutoCua.agent_screen.mac.service import running
+            else:
+                from AutoCua.agent_screen.windows.service import running
             one = running()
         except Exception:
-            debug_exception("sandbox live")
+            debug_exception("agent screen live")
     if one is None:
         return "Not found", 404
     try:
@@ -1990,15 +1993,19 @@ def sandbox_live():
     except ValueError:
         edge = 1920
 
+    # A picture's first lines: the line that ends the one before, and its own header.
+    head = b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
+
     def pictures():
         film = one.film(edge)
         try:
-            # Each picture goes out with the line that ends it, so the page
-            # shows it at once and not when the next one starts.
-            yield b"--frame\r\n"
+            # Each picture goes out with the first lines of the next one. The
+            # page shows a picture only once it has those: with the ending
+            # line alone it showed each one a picture late, up to a second on
+            # a screen that stands still (measured in Chromium, 2026-12-05).
+            yield head
             for jpeg in film:
-                yield (b"Content-Type: image/jpeg\r\nContent-Length: " + str(len(jpeg)).encode("ascii")
-                       + b"\r\n\r\n" + jpeg + b"\r\n--frame\r\n")
+                yield jpeg + b"\r\n" + head
         finally:
             film.close()   # the page left: the second display goes back to its own pace
 
@@ -2006,21 +2013,24 @@ def sandbox_live():
                     headers={'Cache-Control': 'no-store'})
 
 
-@app.route('/api/sandbox/opened')
-def sandbox_opened():
-    """What is open on the second screen (AutoCua SB), for the list beside the
+@app.route('/api/agent_screen/opened')
+def agent_screen_opened():
+    """What is open on the second screen (Agent screen), for the list beside the
     page's big live view (container/screen/live_view.js): {"apps": [names]},
     the apps started there that still run. Empty while there is no second
-    display: asking never makes one. On macOS for now."""
+    display: asking never makes one. On macOS and Windows."""
     apps = []
-    if IS_MAC:
+    if IS_MAC or IS_WINDOWS:
         try:
-            from AutoCua.CUA_Sandbox.mac.service import running
+            if IS_MAC:
+                from AutoCua.agent_screen.mac.service import running
+            else:
+                from AutoCua.agent_screen.windows.service import running
             one = running()
             if one is not None:
                 apps = one.opened()
         except Exception:
-            debug_exception("sandbox opened")
+            debug_exception("agent screen opened")
     return jsonify({'apps': apps})
 
 
@@ -2388,15 +2398,15 @@ def _start_agent_run(data, via=None, hooks=None):
         agent_mode = (data.get('mode') or 'computer').strip().lower()
         device_os = (data.get('os') or '').strip().lower()
         speed = (data.get('speed') or 'quality').strip().lower()   # ⚡/✨ toggle
-        # AutoCua SB (the chat box's picker, sb_toggle.js): Computer use works on
-        # a second desktop of its own (AutoCua/CUA_Sandbox/windows) or, on a
-        # Mac, on a second display of its own (AutoCua/CUA_Sandbox/mac), so the
+        # Agent screen (the chat box's picker, strip_picker.js): Computer use works on
+        # a second desktop of its own (AutoCua/agent_screen/windows) or, on a
+        # Mac, on a second display of its own (AutoCua/agent_screen/mac), so the
         # user keeps their screen, mouse and keyboard. Linux has none so far:
         # there the run is refused, never run on the screen.
-        sb_asked = (data.get('control') or '').strip().lower() == 'sandbox'
-        sb_run = agent_mode == 'computer' and sb_asked
-        if sb_run and not (IS_WINDOWS or IS_MAC):
-            return jsonify({'error': 'AutoCua SB runs on Windows and macOS only for now. '
+        agent_screen_asked = (data.get('control') or '').strip().lower() == 'agent_screen'
+        agent_screen_run = agent_mode == 'computer' and agent_screen_asked
+        if agent_screen_run and not (IS_WINDOWS or IS_MAC):
+            return jsonify({'error': 'Agent screen runs on Windows and macOS only for now. '
                                      'Pick Full control to run on this computer.'}), 400
         # The strip's picker in Browser: Headless runs Chrome with no window;
         # Headful, the default, in a window as always. Every headless run
@@ -2412,9 +2422,9 @@ def _start_agent_run(data, via=None, hooks=None):
                    else PLATFORM_PKG)
         # Every Computer use run is recorded, on a machine that can (not Browser
         # or iOS: their screen box goes once the task is done).
-        # Not AutoCua SB yet: the recorder films the user's screen, where that
+        # Not Agent screen yet: the recorder films the user's screen, where that
         # agent does not work.
-        record = agent_mode == 'computer' and run_recorder.supported() and not sb_run
+        record = agent_mode == 'computer' and run_recorder.supported() and not agent_screen_run
         # The run's package folder — the todo/milestone watchers and resets below
         # must follow the agent that actually runs, not the host desktop package.
         run_pkg_path = get_platform_path(run_pkg)
@@ -2589,8 +2599,8 @@ def _start_agent_run(data, via=None, hooks=None):
                 # Computer use only — browser and iOS runs don't drive this desktop.
                 # Inside the try, so the finally below always takes it back —
                 # on completion, on error, and on Stop.
-                # Not AutoCua SB: that agent does not drive this desktop.
-                if run_pkg == PLATFORM_PKG and not sb_run:
+                # Not Agent screen: that agent does not drive this desktop.
+                if run_pkg == PLATFORM_PKG and not agent_screen_run:
                     agent_glow.start()
                 # The browser and Android agents are Rust extensions
                 # (AutoCua/browser/agent and AutoCua/android/agent hold .rs, not .py):
@@ -2639,8 +2649,8 @@ def _start_agent_run(data, via=None, hooks=None):
                 # sends its device): the phone sub-agents are reachable. This PC,
                 # and every Telegram task, lists them offline. Computer use only
                 # (run_pkg is the host's package): the other agents have no flag.
-                # AutoCua SB rides the same way (control: 'sandbox' or 'full').
-                daisy = ({"daisy_chain": device_os == "daisy", "control": "sandbox" if sb_run else "full"}
+                # Agent screen rides the same way (control: 'agent_screen' or 'full').
+                daisy = ({"daisy_chain": device_os == "daisy", "control": "agent_screen" if agent_screen_run else "full"}
                          if run_pkg == PLATFORM_PKG else {})
 
                 agent = AgentService(
@@ -2783,7 +2793,7 @@ def _start_agent_run(data, via=None, hooks=None):
             # with where it came from over it, and the run as started.
             info = json.dumps({"task": task, "mode": agent_mode, "os": device_os or None, "speed": speed,
                                "session_id": chat_session_id, "run_id": current_session_id, "via": via,
-                               "control": "sandbox" if sb_run else "full"},
+                               "control": "agent_screen" if agent_screen_run else "full"},
                               ensure_ascii=False)
             try:
                 webview_window.evaluate_js(f"window.remoteRunStarted && window.remoteRunStarted('{_js_escape(info)}')")
@@ -2792,10 +2802,10 @@ def _start_agent_run(data, via=None, hooks=None):
 
         # Return the chat session id so a brand-new chat's id reaches the frontend,
         # and the run's id: its video finds its turn in the chat by it. `control`
-        # says where the run works: on the second screen (AutoCua SB) the page
+        # says where the run works: on the second screen (Agent screen) the page
         # marks the tool box LIVE (container/screen/live_view.js).
         return jsonify({'status': 'started', 'session_id': chat_session_id, 'run_id': current_session_id,
-                        'control': 'sandbox' if sb_run else 'full'})
+                        'control': 'agent_screen' if agent_screen_run else 'full'})
 
     except Exception as e:
         debug_exception("start_agent API")

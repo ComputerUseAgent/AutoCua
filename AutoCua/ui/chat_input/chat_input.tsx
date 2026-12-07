@@ -11,31 +11,31 @@ import { AgentMode } from '../agent_mode/agent_mode.tsx';
 import { MemoryBar } from '../memory_bar/memory_bar.tsx';
 
 // The marks of the strip's picker (the strip above the chat box), drawn once
-// each. AutoCua SB / Full control: a box (the sandbox) and the mode picker's
+// each. Agent screen / Full control: a box (the Agent screen) and the mode picker's
 // This PC monitor. Coder's Auto / Manual: a round face made of a prompt, a
 // > over a smile, and the keyboard. One part of each takes a soft fill in
 // its colour (chat_input.css).
-const SB_BOX = (
+const PICK_BOX = (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path className="sb-box-top" d="M12 3l8 4.5-8 4.5-8-4.5z" />
+        <path className="pick-box-top" d="M12 3l8 4.5-8 4.5-8-4.5z" />
         <path d="M4 7.5v9l8 4.5 8-4.5v-9" /><path d="M12 12v9" />
     </svg>
 );
-const SB_PC = (
+const PICK_PC = (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect className="sb-pc-screen" x="3" y="4" width="18" height="12" rx="1" />
+        <rect className="pick-pc-screen" x="3" y="4" width="18" height="12" rx="1" />
         <path d="M7 20h10" /><path d="M9 16v4" /><path d="M15 16v4" />
     </svg>
 );
-const SB_AUTO = (
+const PICK_AUTO = (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <circle className="sb-auto-face" cx="12" cy="12" r="9" />
+        <circle className="pick-auto-face" cx="12" cy="12" r="9" />
         <path d="M10.5 7.5l3.5 2.5-3.5 2.5" /><path d="M8 14.8c2 2.6 6 2.6 8 0" />
     </svg>
 );
-const SB_MANUAL = (
+const PICK_MANUAL = (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect className="sb-keys-body" x="2" y="4" width="20" height="16" rx="2" />
+        <rect className="pick-keys-body" x="2" y="4" width="20" height="16" rx="2" />
         <path d="M6 8h.01" /><path d="M10 8h.01" /><path d="M14 8h.01" /><path d="M18 8h.01" />
         <path d="M8 12h.01" /><path d="M12 12h.01" /><path d="M16 12h.01" /><path d="M7 16h10" />
     </svg>
@@ -43,36 +43,36 @@ const SB_MANUAL = (
 // Browser's Headful / Headless: a browser window, and the same window dashed
 // (no window on screen). Mobile use's Real device / Simulation: a phone, and
 // the same phone dashed.
-const SB_WINDOW = (
+const PICK_WINDOW = (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect className="sb-win-body" x="3" y="4" width="18" height="16" rx="2" />
+        <rect className="pick-win-body" x="3" y="4" width="18" height="16" rx="2" />
         <path d="M3 9h18" /><path d="M6.5 6.5h.01" /><path d="M9.5 6.5h.01" />
     </svg>
 );
-const SB_NO_WINDOW = (
+const PICK_NO_WINDOW = (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect className="sb-win-ghost" x="3" y="4" width="18" height="16" rx="2" strokeDasharray="3 3" />
+        <rect className="pick-win-ghost" x="3" y="4" width="18" height="16" rx="2" strokeDasharray="3 3" />
         <path d="M3 9h18" strokeDasharray="3 3" />
     </svg>
 );
-const SB_PHONE = (
+const PICK_PHONE = (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect className="sb-phone-body" x="6" y="2" width="12" height="20" rx="2.5" />
+        <rect className="pick-phone-body" x="6" y="2" width="12" height="20" rx="2.5" />
         <path d="M11 18h2" />
     </svg>
 );
-const SB_SIM_PHONE = (
+const PICK_SIM_PHONE = (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect className="sb-phone-ghost" x="6" y="2" width="12" height="20" rx="2.5" strokeDasharray="3 3" />
+        <rect className="pick-phone-ghost" x="6" y="2" width="12" height="20" rx="2.5" strokeDasharray="3 3" />
         <path d="M11 18h2" />
     </svg>
 );
 // At a row's right, in one place: the pickers' caret while the strip is
 // closed, the tick on the side that is on while it is open.
-const SB_MARK = (
-    <span className="sb-mark" aria-hidden="true">
-        <svg className="chat-dropdown-chevron sb-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 15l-6-6-6 6" /></svg>
-        <svg className="sb-tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12l5 5L20 7" /></svg>
+const PICK_MARK = (
+    <span className="pick-mark" aria-hidden="true">
+        <svg className="chat-dropdown-chevron pick-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 15l-6-6-6 6" /></svg>
+        <svg className="pick-tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12l5 5L20 7" /></svg>
     </span>
 );
 
@@ -106,23 +106,23 @@ export function ChatInput() {
                 with the caret of the model and mode pickers. A click turns the caret
                 over and the whole strip comes up a little: the other row stands with
                 it, one under the other, the tick on the one that is on. Picking one
-                brings the strip back down (sb_toggle.js). Which two rows, by the mode
-                (data-group, set by sb_toggle.js): Full control / AutoCua SB in
+                brings the strip back down (strip_picker.js). Which two rows, by the mode
+                (data-group, set by strip_picker.js): Full control / Agent screen in
                 Computer use, Headful / Headless in Browser, Real device / Simulation
                 in Mobile use, Auto / Manual in Coder. */}
             <div className="agent-response-strip" id="agentResponseStrip" data-group="control" data-control="full">
-                <div className="sb-row">
-                    <div className="sb-options" id="sbPick" role="menu">
-                        <button className="sb-option selected" data-group="control" data-value="full" role="menuitemradio" aria-checked="true" type="button">{SB_PC}<span>Full control</span>{SB_MARK}</button>
-                        <button className="sb-option" data-group="control" data-value="sandbox" role="menuitemradio" aria-checked="false" type="button">{SB_BOX}<span>AutoCua SB</span>{SB_MARK}</button>
-                        <button className="sb-option selected" data-group="browser" data-value="headful" role="menuitemradio" aria-checked="true" type="button">{SB_WINDOW}<span>Headful</span>{SB_MARK}</button>
-                        <button className="sb-option" data-group="browser" data-value="headless" role="menuitemradio" aria-checked="false" type="button">{SB_NO_WINDOW}<span>Headless</span>{SB_MARK}</button>
-                        <button className="sb-option selected" data-group="phone" data-value="hardware" role="menuitemradio" aria-checked="true" type="button">{SB_PHONE}<span>Real device</span>{SB_MARK}</button>
-                        <button className="sb-option" data-group="phone" data-value="simulation" role="menuitemradio" aria-checked="false" type="button">{SB_SIM_PHONE}<span>Simulation</span>{SB_MARK}</button>
-                        <button className="sb-option selected" data-group="input" data-value="auto" role="menuitemradio" aria-checked="true" type="button">{SB_AUTO}<span>Auto</span>{SB_MARK}</button>
-                        <button className="sb-option" data-group="input" data-value="manual" role="menuitemradio" aria-checked="false" type="button">{SB_MANUAL}<span>Manual</span>{SB_MARK}</button>
+                <div className="pick-row">
+                    <div className="pick-options" id="pickMenu" role="menu">
+                        <button className="pick-option selected" data-group="control" data-value="full" role="menuitemradio" aria-checked="true" type="button">{PICK_PC}<span>Full control</span>{PICK_MARK}</button>
+                        <button className="pick-option" data-group="control" data-value="agent_screen" role="menuitemradio" aria-checked="false" type="button">{PICK_BOX}<span>Agent screen</span>{PICK_MARK}</button>
+                        <button className="pick-option selected" data-group="browser" data-value="headful" role="menuitemradio" aria-checked="true" type="button">{PICK_WINDOW}<span>Headful</span>{PICK_MARK}</button>
+                        <button className="pick-option" data-group="browser" data-value="headless" role="menuitemradio" aria-checked="false" type="button">{PICK_NO_WINDOW}<span>Headless</span>{PICK_MARK}</button>
+                        <button className="pick-option selected" data-group="phone" data-value="hardware" role="menuitemradio" aria-checked="true" type="button">{PICK_PHONE}<span>Real device</span>{PICK_MARK}</button>
+                        <button className="pick-option" data-group="phone" data-value="simulation" role="menuitemradio" aria-checked="false" type="button">{PICK_SIM_PHONE}<span>Simulation</span>{PICK_MARK}</button>
+                        <button className="pick-option selected" data-group="input" data-value="auto" role="menuitemradio" aria-checked="true" type="button">{PICK_AUTO}<span>Auto</span>{PICK_MARK}</button>
+                        <button className="pick-option" data-group="input" data-value="manual" role="menuitemradio" aria-checked="false" type="button">{PICK_MANUAL}<span>Manual</span>{PICK_MARK}</button>
                     </div>
-                    <div className="sb-run">
+                    <div className="strip-run">
                         <canvas className="agent-orb" width="40" height="40" aria-hidden="true"></canvas>
                         <span className="agent-label t-shimmer" data-text="Agent running…">Agent running…</span>
                         <span className="agent-text" id="agentText"></span>

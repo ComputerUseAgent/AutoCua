@@ -596,13 +596,15 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
     // PC: they are listed offline, refused if called, and no phone is looked
     // for.
     me.setattr("daisy_chain", args.daisy_chain.is_truthy()?)?;
-    // AutoCua SB (the chat box's picker): the agent works on a second desktop
-    // of its own, through the sandbox's scanner (SandboxScanner) and the
-    // controller's sandbox tools (AutoCua/CUA_Sandbox/windows/service.py).
-    // "full", the default, is the user's own screen, as it always was. Only
-    // Windows binds a SandboxScanner, and the app asks for one only there.
-    let sandbox = args.control.extract::<String>().is_ok_and(|c| c.trim().eq_ignore_ascii_case("sandbox"));
-    me.setattr("control", if sandbox { "sandbox" } else { "full" })?;
+    // Agent screen (the chat box's picker): the agent works on a second desktop
+    // of its own, through that system's AgentScreenScanner (windows/tree/element.py,
+    // mac/tree/element.py) and the Agent screen branches of its controller's
+    // tools (windows/controller, mac/controller). The desktop itself is made
+    // in AutoCua/agent_screen. "full", the default, is the user's own screen,
+    // as it always was. Windows and the Mac bind a AgentScreenScanner, and the
+    // app asks for one only there.
+    let agent_screen = args.control.extract::<String>().is_ok_and(|c| c.trim().eq_ignore_ascii_case("agent_screen"));
+    me.setattr("control", if agent_screen { "agent_screen" } else { "full" })?;
 
     // Initialize LLM Manager with optional runtime API key. The driver speaks
     // NATIVE TOOL CALLING: its action tools ARE the output contract (no
@@ -651,7 +653,7 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
     me.setattr("stop_event", &args.stop_event)?;
 
     // Initialize UI Element Scanner with optional frontend callback for image streaming
-    let scanner_cls = g(py, if sandbox { "SandboxScanner" } else { "UIElementScanner" })?;
+    let scanner_cls = g(py, if agent_screen { "AgentScreenScanner" } else { "UIElementScanner" })?;
     let config = g(py, "ELEMENT_CONFIG")?;
     let kwargs = keyword(py, "frontend_callback", &args.frontend_callback)?;
     me.setattr("scanner", scanner_cls.call((config,), Some(&kwargs))?)?;
@@ -686,7 +688,7 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
     // This PC: the phone sub-agents are refused
     let daisy_chain = me.getattr("daisy_chain")?;
     me.getattr("controller")?.setattr("daisy_chain", daisy_chain)?;
-    // AutoCua SB: the screen tools act on the agent's own desktop
+    // Agent screen: the screen tools act on the agent's own desktop
     let control = me.getattr("control")?;
     me.getattr("controller")?.setattr("control", control)?;
 
@@ -2021,6 +2023,20 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
 
         // Wrap element tree in proper tags
         formatted_element_tree = fstr(py, &[L("<element_tree>\n"), V(&element_tree_text), L("\n</element_tree>")])?;
+
+        // <switch_app> right before it, as the browser agent's <all_tabs>: the app this scan is of and the
+        // other apps the agent worked in (switch_app_text in windows/tree/element.py; only Windows' scanners
+        // keep that list). It rides with the tree, so a step with no tree has none. A failure there only
+        // leaves it out: it must never end a run.
+        let scanner = me.getattr("scanner")?;
+        if scanner.hasattr("switch_app_text")? {
+            if let Ok(apps) = scanner.call_method0("switch_app_text") {
+                formatted_element_tree = fstr(
+                    py,
+                    &[L("<switch_app>\n"), V(&apps), L("\n</switch_app>\n\n"), V(&formatted_element_tree)],
+                )?;
+            }
+        }
 
         // Skills are matched against the screen we JUST scanned, so they are
         // looked up here and nowhere else. A digest iteration never reaches

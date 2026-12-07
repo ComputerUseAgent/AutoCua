@@ -144,48 +144,48 @@ class ControllerView:
 
     @property
     def control(self):
-        """Where the agent works: 'sandbox' (the second screen, a display of
-        its own, CUA_Sandbox/mac/service.py) or 'full' (the person's own
+        """Where the agent works: 'agent_screen' (the second screen, a display of
+        its own, agent_screen/mac/service.py) or 'full' (the person's own
         screen, the default). The main driver sets it. On the second screen a
-        screen tool does its work there by the sandbox branch in the tool
+        screen tool does its work there by the Agent screen branch in the tool
         itself (open_app, left_click, input and typewrite so far), and the
         person's pointer, keys and buttons are never touched, on Stop either."""
         return self._control
 
     @control.setter
     def control(self, value):
-        self._control = 'sandbox' if value == 'sandbox' else 'full'
-        self.controller_service.sandbox = self._control == 'sandbox'
+        self._control = 'agent_screen' if value == 'agent_screen' else 'full'
+        self.controller_service.agent_screen = self._control == 'agent_screen'
 
     # The tools that touch the screen, the pointer or the keyboard and have no
-    # sandbox branch yet. One leaves this list when its branch is written.
+    # Agent screen branch yet. One leaves this list when its branch is written.
     _NOT_ON_SECOND_SCREEN = ("right_click", "scroll", "hotkey", "drag_drop", "screenshot", "applescript")
 
-    def _open_in_sandbox(self, app_name):
-        """open_app in a sandbox run: a new copy of the app is started on the
+    def _open_on_agent_screen(self, app_name):
+        """open_app in an Agent screen run: a new copy of the app is started on the
         second screen, by its name or the path of its .app. A browser built
         on Chromium (Brave, Chrome, Edge) runs there on a profile folder of
         its own, and a second open_app of it gives the copy that runs there.
-        The sandbox says in words why an app cannot run there (an Electron
+        The Agent screen says in words why an app cannot run there (an Electron
         app, one that keeps to a single copy and runs already, a name it does
         not know).
 
         The name is matched to an installed app the way open_app matches it
         on the person's own screen (`find_app`: "brave" is Brave Browser), and
-        the sandbox gets the path of that .app: by itself it only knows an
+        the Agent screen gets the path of that .app: by itself it only knows an
         app by its exact name. A name that matches no app goes to it as it
         is, and it says the app is not there."""
-        from ...CUA_Sandbox.mac.service import sandbox, SandboxError
+        from ...agent_screen.mac.service import agent_screen, AgentScreenError
         name = str(app_name or "").strip()
         try:
-            sandbox().launch(find_app(name)[1] or name)
-        except SandboxError as e:
+            agent_screen().launch(find_app(name)[1] or name)
+        except AgentScreenError as e:
             return {"status": "error", "action": "tool", "tool": "open_app", "app": app_name,
                     "message": f"{app_name} could not be opened on the second screen: {e}"}
         return {"status": "success", "action": "tool", "tool": "open_app", "app": app_name}
 
-    def _not_in_sandbox(self, action_item):
-        """A sandbox run: the refusal for a tool that does not work on the
+    def _not_on_agent_screen(self, action_item):
+        """An Agent screen run: the refusal for a tool that does not work on the
         second screen yet, or None for one that does. Such a tool never falls
         back to the person's screen, pointer or keys. What the shell starts
         opens on the person's screen, and so do the coder's shell and the
@@ -708,11 +708,11 @@ class ControllerView:
                     logger.warning(f"Action item missing 'type' field: {action_item}")
                     continue
 
-                # A sandbox run: a tool that does not work on the second
+                # An Agent screen run: a tool that does not work on the second
                 # screen yet says so. The ones that do (open_app, left_click,
-                # input, typewrite) have their sandbox branch where the tool is.
-                if self._control == 'sandbox':
-                    refused = self._not_in_sandbox(action_item)
+                # input, typewrite) have their Agent screen branch where the tool is.
+                if self._control == 'agent_screen':
+                    refused = self._not_on_agent_screen(action_item)
                     if refused:
                         return refused
 
@@ -818,10 +818,10 @@ class ControllerView:
                     app_name = action_item.get("value")
                     logger.info(f"Opening application: {app_name}")
 
-                    # A sandbox run: a new copy of the app starts on the second
+                    # An Agent screen run: a new copy of the app starts on the second
                     # screen, and nothing opens on the person's own.
-                    if self._control == 'sandbox':
-                        result = self._open_in_sandbox(app_name)
+                    if self._control == 'agent_screen':
+                        result = self._open_on_agent_screen(app_name)
                         results.append(result)
                         if result.get("status") == "error":
                             return result
