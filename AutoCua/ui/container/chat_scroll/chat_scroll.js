@@ -18,6 +18,9 @@
 //     the one beside its reply (run_reply.css).
 //   • A sub-agent's box opening or closing under the live turn's tools
 //     (sub_agents.js): a view at the chat's end goes along with it (follow).
+//   • The agent asks (container/ask): the chat goes down with the question,
+//     so the live turn's tools and bot stay in view above the box the user
+//     answers in (keepAsk).
 //   window.chatScroll = { archiveLive, addPast, clear, toLive, toEnd, follow,
 //                         setLive, setLiveScreen, setLiveShape, setLiveBot, videoTurn, showVideo }
 // =====================================================================
@@ -204,7 +207,7 @@
         if (!turn.dataset.rec) turn.dataset.rec = recOf(url);
     }
 
-    // t = { text, stage, ar, image, video, cover, reply (html), ended, run, rec, msgH, bot }
+    // t = { text, stage, ar, image, video, cover, reply (html), ended, run, rec, msgH, bot, asks (html) }
     function buildTurn(t) {
         var turn = div('chat-turn');
         if (t.stage) turn.dataset.stage = '1';
@@ -223,6 +226,12 @@
         text.textContent = t.text || '';
         msg.appendChild(text);
         turn.appendChild(msg);
+
+        if (t.asks) {                     // the agent's questions and their answers (container/ask)
+            var asks = div('container-zone ask-container');
+            asks.innerHTML = String(t.asks);
+            turn.appendChild(asks);
+        }
 
         if (t.reply != null) {
             var bottom = div('container-zone agent-container show-reply');
@@ -289,6 +298,7 @@
         var top = live.getBoundingClientRect().top;
         var noScreen = live.classList.contains('no-screen');
         var viaEl = byId('userMessageVia');
+        var askEl = byId('askContainer');
         var turn = buildTurn({
             text: msg.textContent,
             via: (viaEl && !viaEl.hidden) ? viaEl.textContent : '',
@@ -302,7 +312,8 @@
             run: live.dataset.run || '',
             rec: live.dataset.rec || recOf(vsrc),
             msgH: live.style.getPropertyValue('--turn-msg-h'),
-            bot: live.dataset.bot || ''
+            bot: live.dataset.bot || '',
+            asks: (askEl && !askEl.classList.contains('is-empty')) ? askEl.innerHTML : ''
         });
         place(turn);
         return { turn: turn, top: top };
@@ -478,6 +489,34 @@
         followRaf = 0;
     }
 
+    // The agent asked (container/ask/ask.tsx): its question comes in above the
+    // live turn's tools and pushes them and the run's bot down, while the box
+    // the user answers in opens over the chat's bottom (user_choice.tsx), both
+    // 0.34 s. On every frame they move (a ResizeObserver on both, wire), the
+    // chat gets room under its end as tall as that box covers it, and goes
+    // down as far as it takes for the tools to stay in view above the box:
+    // never so far that the question's top goes out at the top, and never up.
+    // The box closing gives the room back.
+    var askRoom = 0;
+    function keepAsk() {
+        var sc = byId('chatScroll'), live = byId('liveTurn'), ask = byId('askContainer');
+        var strip = byId('agentResponseStrip');
+        if (!sc || !live || !ask || !strip) return;
+        var asking = !!strip.querySelector('.user-choice');
+        var frame = sc.getBoundingClientRect();
+        var line = asking ? Math.min(frame.bottom, strip.getBoundingClientRect().top) : frame.bottom;
+        var room = Math.max(0, Math.round(frame.bottom - line));
+        if (room !== askRoom) {
+            askRoom = room;
+            sc.style.paddingBottom = room ? 'calc(var(--main-pad) + ' + room + 'px)' : '';
+        }
+        if (!asking || ask.classList.contains('is-empty')) return;
+        var pad = parseFloat(getComputedStyle(sc).paddingTop) || 0;
+        var by = Math.min(live.getBoundingClientRect().bottom - (line - pad),
+                          ask.getBoundingClientRect().top - (frame.top + pad));
+        if (by > 0.5) sc.scrollTop += by;
+    }
+
     function wire() {
         var sc = byId('chatScroll');
         if (!sc) return;
@@ -502,6 +541,11 @@
                 }
                 size = now;
             }).observe(sc);
+        }
+        // The agent's question and the box the user answers it in (keepAsk).
+        if ('ResizeObserver' in window) {
+            var askRO = new ResizeObserver(keepAsk);
+            ['askContainer', 'agentResponseStrip'].forEach(function (id) { if (byId(id)) askRO.observe(byId(id)); });
         }
         // The live turn's message box, once its component has mounted it.
         var live = byId('liveTurn');

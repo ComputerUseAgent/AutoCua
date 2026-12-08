@@ -1,6 +1,6 @@
 /* =====================================================================
    Agent Notes styles (13px to match the todo list). The main container's
-   notes stage is gone (parked in container/dead/notes_stage/); these rules
+   notes stage is gone (its folder is the ask container now, container/ask/); these rules
    stay for Coder's notes rows under the terminal (cli_container/
    coder_card.css builds on them) and for the shared .md Markdown styles
    every rendered reply uses (run_reply.js, tracking progress). Same accent

@@ -82,7 +82,7 @@ conversation = _LazyConversation()
 
 # Markdown -> HTML for everything the agent writes to the user (scratchpad
 # notes, done/exit summaries). The single place that formatting happens.
-from AutoCua.ui.markdown import render as md_render, render_notes as md_render_notes
+from AutoCua.ui.markdown import render as md_render, render_inline as md_render_inline, render_notes as md_render_notes
 # The desktop look while a run is live: lavender cursor + breathing edge glow on
 # Windows, the glow alone on macOS. Paired to the start/finally of every agent
 # run below; a no-op on Linux.
@@ -2645,6 +2645,29 @@ def _start_agent_run(data, via=None, hooks=None):
                     if hooks.get("cli"):
                         hooks["cli"](event_type, *args)
 
+                def ask_in_page(tool, question, options):
+                    """The browser agent's user_choice / ask_user (controller/view.rs
+                    ask_user): the question in the strip above the chat box
+                    (chat_input/user_choice), and the run held, with no time limit,
+                    until the user answers there (/api/user-answer). Returns (row
+                    picked, text), or None once the run is stopped."""
+                    global _question
+                    waiting = {"event": threading.Event(), "answer": None}
+                    with _question_lock:
+                        _question = waiting
+                    box = {"question": md_render(question), "options": [md_render_inline(o) for o in options]}
+                    if webview_window and run_is_current():
+                        webview_window.evaluate_js(f"window.showUserChoice && window.showUserChoice({json.dumps(box)})")
+                    try:
+                        while not stop_event.is_set():
+                            if waiting["event"].wait(0.25):
+                                return waiting["answer"]
+                        return None
+                    finally:
+                        with _question_lock:
+                            if _question is waiting:
+                                _question = None
+
                 # Computer use → Daisy chain (os "daisy", sent the way Mobile use
                 # sends its device): the phone sub-agents are reachable. This PC,
                 # and every Telegram task, lists them offline. Computer use only
@@ -2670,6 +2693,9 @@ def _start_agent_run(data, via=None, hooks=None):
                     **daisy,
                     # Browser only: the strip's Headless (Chrome with no window).
                     **({"headless": True} if headless else {}),
+                    # Browser only: user_choice and ask_user, which wait for the
+                    # user. No other run gets them (it has nobody to answer).
+                    **({"ask_callback": ask_in_page} if run_pkg == 'browser' else {}),
                 )
                 # The page shows the phone in the iOS agent's box: no phone window
                 if run_pkg == 'mac':
@@ -3835,6 +3861,31 @@ def stop_agent():
             debug_exception("stop_agent tree kill")
         return jsonify({'status': 'stopped'})
     return jsonify({'status': 'no_agent_running'})
+
+
+# The question a Browser run is waiting on (its user_choice / ask_user, see
+# ask_in_page in _start_agent_run), while one is up.
+_question = None
+_question_lock = threading.Lock()
+
+
+@app.route('/api/user-answer', methods=['POST'])
+def user_answer():
+    """The user's answer from the question box (chat_input/user_choice): {pick,
+    text}, the row picked and its words. The waiting run goes on with it."""
+    from flask import request
+    data = request.get_json() or {}
+    with _question_lock:
+        waiting = _question
+    if waiting is None:
+        return jsonify({'status': 'no_question'})
+    try:
+        pick = int(data.get('pick') or 0)
+    except (TypeError, ValueError):
+        pick = 0
+    waiting["answer"] = (pick, str(data.get('text') or '').strip())
+    waiting["event"].set()
+    return jsonify({'status': 'ok'})
 
 
 @app.route('/api/new-chat', methods=['POST'])

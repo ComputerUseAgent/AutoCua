@@ -705,12 +705,15 @@ impl AgentService {
     /// browser driver has no CLI agent, so it is ignored. **_extra absorbs
     /// kwargs meant for other agents (external_terminal) — agent_launcher's
     /// signature filter forwards everything to an extension type.
+    /// ask_callback: the app's Browser mode alone passes it, so only that run
+    /// has user_choice and ask_user (ControllerView::ask_user).
     #[new]
     #[pyo3(signature = (provider, model, save_conversation=false, frontend_callback=None,
         text_callback=None, web_callback=None, shell_callback=None, cli_callback=None,
         tool_callback=None, token_callback=None, api_key=None, stop_event=None,
         prior_history=None, speed=None, headless=false, browser_port=None,
-        session_id=None, single_tab=false, browser_profile=None, fullscreen=false, **_extra))]
+        session_id=None, single_tab=false, browser_profile=None, fullscreen=false,
+        ask_callback=None, **_extra))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -734,6 +737,7 @@ impl AgentService {
         single_tab: bool,
         browser_profile: Option<String>,
         fullscreen: bool,
+        ask_callback: Option<Py<PyAny>>,
         _extra: Option<Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         let _ = cli_callback;
@@ -781,6 +785,7 @@ impl AgentService {
             py,
             crate::browser::tool_registry::service::LLMManager::build(
                 py, &provider, &model, api_key_str, false, "main", &speed_final, single_tab,
+                ask_callback.is_some(),
             )?,
         )?;
 
@@ -873,6 +878,7 @@ impl AgentService {
             single_tab,
             scanner.get().inner.clone(),
             stop_event.as_ref().map(|e| e.clone_ref(py)),
+            ask_callback,
         )
         .map_err(|e| PyIOError::new_err(e.to_string()))?;
 
@@ -1142,6 +1148,11 @@ impl AgentService {
                 }
                 is_resumed = true;
                 is_first_iteration = false; // continuation, not a fresh dialogue
+                // Extension mode: a follow-up request starts on the tab in front,
+                // not on a blank one (browser.rs start, front_tab).
+                if let Ok(mut inner) = self.scanner.get().inner.lock() {
+                    inner.set_follow_up(true);
+                }
                 let prior_task = prior.call_method1("get", ("task",))?;
                 if prior_task.is_truthy()? {
                     original_task = prior_task.str()?.extract()?;

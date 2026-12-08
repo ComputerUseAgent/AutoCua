@@ -314,6 +314,8 @@
             if (stopBtnFrame) stopBtnFrame.classList.remove('active');
 
             if (agentStrip) agentStrip.classList.remove('active');
+            // A question the run was waiting on goes with it (user_choice/user_choice.tsx).
+            if (window.hideUserChoice) window.hideUserChoice();
 
             const welcomeEl = document.getElementById('welcomeOverlay');
             if (welcomeEl) welcomeEl.classList.remove('eyes-hidden');
@@ -343,6 +345,8 @@
             if (window.hideRunReply) window.hideRunReply();
             // ...and the sub-agents' boxes under it, at once (sub_agents.js).
             if (window.subAgents) window.subAgents.clear();
+            // ...and the agent's questions above it (container/ask/ask.tsx).
+            if (window.clearAsks) window.clearAsks();
             // The live turn shows no run or saved recording any more, and has
             // its screen box again.
             if (window.chatScroll) {

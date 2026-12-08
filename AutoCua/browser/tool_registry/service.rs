@@ -352,6 +352,32 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
   2. Example: index_read {"id": 2}
   3. <scraped_index> lists this run's indexes, one line each ("[n]: title. pending: ..."). The line is usually enough: read an index only when its details are needed - the summary step, a comparison, a url you must open."#, track),
 
+        tool("user_choice", &[("value", json!({"type": "string"})), ("option_1", json!({"type": "string"})), ("option_2", json!({"type": "string"})), ("option_3", json!({"type": "string"}))],
+             r#"Let the user choose: a question with 1 to 3 options, ranked by you. The run holds here, with no time limit, until the user answers.
+  1. Format: user_choice {"value": "<the question for the user, in Markdown>", "option_1": "<the option you recommend most>", "option_2": "<the next one, or empty>", "option_3": "<the next one, or empty>"}
+  2. Examples:
+    1. Three options: user_choice {"value": "amazon.com has **three** iPhone 16 128GB offers. Which one should I add to the cart?", "option_1": "**Black**, sold by Amazon: **$799**, arrives Friday", "option_2": "**Black**, sold by PhoneHub: **$779**, arrives in 2 weeks", "option_3": "**Pink**, sold by Amazon: **$799**, arrives Friday"}
+    2. Only the recommended one (the user can still write another): user_choice {"value": "The **Essentials crew-neck T-shirt** comes in six sizes. Which one should I add to the cart?", "option_1": "**M**: the size of your last three clothing orders", "option_2": "", "option_3": ""}
+  3. Ranked: `option_1` is ALWAYS the one you recommend most, then `option_2`, then `option_3`. At least one option, at most three: leave `option_2` and `option_3` "" when you have fewer.
+  4. Write it for the user, always in Markdown (the chat renders it): `value` says what they are choosing and why it is theirs to choose; each option is one line of inline Markdown (`**bold**`, links, never a line break), what it is and what it means for them (price, date, what happens next), in the page's own names and numbers.
+  5. The user always gets one more option besides yours: to write their own answer. It is added for you, never write it as an option.
+  6. The answer comes back as this tool's result. An option the user picked is ground truth: carry it out exactly as written, never question it or ask again. An answer the user wrote is followed the same way.
+  7. Use it when the task reaches a choice only the user can make, which the request and the page do not settle, and you can name the answers. An open question, a confirmation or information the user must see goes to `ask_user`; the final result goes to `done`.
+  8. A step of its own: never combined with a page action."#, track),
+
+        tool("ask_user", &[("value", json!({"type": "string"}))],
+             r#"Ask the user a question, or tell them something they must know, and wait for their reply. The run holds here, with no time limit, until the user answers.
+  1. Format: ask_user {"value": "<your question or information for the user, in Markdown>"}
+  2. Examples:
+    1. Not clear: ask_user {"value": "You asked me to reorder **the usual** on amazon.com, and your orders page lists many items. Which product do you mean?"}
+    2. Confirmation: ask_user {"value": "The order is ready:\n- **iPhone 16 128GB**, black, **$799**\n- to your saved address\n- paid with the Visa ending **4242**\n\nShall I place it?"}
+    3. Information: ask_user {"value": "amazon.com sent a **6-digit code** to your phone to finish signing in. Type it here and I will enter it."}
+  3. Use it only when the request is not clear and the page cannot settle it, when you need the user's confirmation before a step, or when the user must know something before you go on. Never for progress reports, and never for the final result: that is `done`.
+  4. When you can name the answers yourself, use `user_choice` instead.
+  5. Write `value` for the user, always in Markdown (the chat renders it): plain words, `**bold**` for the names and numbers that matter, a list for several items, and everything they need to answer in one message, in the page's own names and numbers. One question per call.
+  6. The reply comes back as this tool's result. It is ground truth: follow it.
+  7. A step of its own: never combined with a page action."#, track),
+
         tool("done", &[("value", json!({"type": "string"}))],
              r#"Ends the loop - the completion tool. Follow <task_completion>: a dedicated final step, never combined with any other action.
   1. Format: done {"value": "<end_to_end_summary>"}
@@ -554,6 +580,12 @@ pub fn main_tools_claude_single_tab() -> &'static Vec<Value> {
     T.get_or_init(|| without_tab_tools(main_tools_claude()))
 }
 
+/// The tools that ask the user and hold the run until they answer. Offered
+/// only when someone can answer: a Browser run started from the app, the one
+/// that passes AgentService an ask_callback. A terminal run, a sub-agent or a
+/// parallel child never gets them: it would wait forever.
+const USER_TOOLS: [&str; 2] = ["user_choice", "ask_user"];
+
 /// Per-action defaults — guarantees route_action always receives every field
 /// of an action, even one the model left out. The notes tools (`reasoning`
 /// in quality mode, `memory` in fast) are listed so the parser accepts the
@@ -589,6 +621,8 @@ pub fn main_action_defaults() -> &'static Value {
             "update_todo": {"value": ""},
             "rewrite_todo": {"line": "", "value": "", "reason": ""},
             "skills": {"type": "load", "id": 0},
+            "user_choice": {"value": "", "option_1": "", "option_2": "", "option_3": ""},
+            "ask_user": {"value": ""},
             "done": {"value": ""},
         })
     })
@@ -1091,6 +1125,7 @@ impl LLMManager {
         mode: &str,
         speed: &str,
         single_tab: bool,
+        user_tools: bool,
     ) -> PyResult<Self> {
         let llm = shared_llm(py)?;
         let provider = provider.to_lowercase();
@@ -1125,6 +1160,14 @@ impl LLMManager {
             (false, true) => main_tools_quality_single_tab(),
             (false, false) => main_tools_quality(),
         };
+        // user_choice and ask_user only where someone can answer (USER_TOOLS).
+        let registry: Vec<Value> = registry
+            .iter()
+            .filter(|t| {
+                user_tools || !t.get("name").and_then(Value::as_str).is_some_and(|n| USER_TOOLS.contains(&n))
+            })
+            .cloned()
+            .collect();
         let native = native_tools;
         // One provider per tool list: the mode's own, and the same list with `dialog`
         // added, which a step whose page is held by a popup uses (`set_dialog_step`).
@@ -1149,7 +1192,7 @@ impl LLMManager {
             );
             Ok(llm.call_method("build_provider", args, Some(&kwargs))?.unbind())
         };
-        let provider_impl = make(registry, max_tokens, &model_info)?;
+        let provider_impl = make(&registry, max_tokens, &model_info)?;
         let with_dialog: Vec<Value> =
             registry.iter().chain(std::iter::once(dialog_tool())).cloned().collect();
         let dialog_impl = make(&with_dialog, max_tokens, &model_info)?;
@@ -1429,6 +1472,7 @@ impl LLMManager {
             cli_agent,
             mode.as_deref().unwrap_or("main"),
             speed.as_deref().unwrap_or("quality"),
+            false,
             false,
         )
     }
