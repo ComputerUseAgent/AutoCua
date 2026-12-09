@@ -6,37 +6,105 @@
 <style>
   /* The desktop app's look (AutoCua/ui/chat_input), in white: its borderless box
      with a soft shadow, its type and its greys. */
-  :root { color-scheme: light; --page: #fff; --box: #fff; --shadow: 0 2px 12px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.04); --glow: inset 0 14px 28px -16px rgba(176, 240, 92, 0.34), inset 14px 0 28px -16px rgba(176, 240, 92, 0.20), inset 0 -14px 28px -16px rgba(106, 204, 74, 0.30), inset -14px 0 28px -16px rgba(106, 204, 74, 0.20); --ink: rgba(60, 60, 60, 0.95); --soft: rgba(90, 90, 90, 0.6); --hover: rgba(0, 0, 0, 0.05); --bubble: #7c3aed; }
-  html, body { height: 100%; margin: 0; }
+  :root { color-scheme: light; --page: #fff; --box: #fff; --shadow: 0 2px 12px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.04); --glow: inset 0 14px 28px -16px rgba(176, 240, 92, 0.34), inset 14px 0 28px -16px rgba(176, 240, 92, 0.20), inset 0 -14px 28px -16px rgba(106, 204, 74, 0.30), inset -14px 0 28px -16px rgba(106, 204, 74, 0.20); --ink: rgba(60, 60, 60, 0.95); --soft: rgba(90, 90, 90, 0.6); --hover: rgba(0, 0, 0, 0.05); --bubble: #e2d9ff; --bubble-ink: #2e1a66; }
+  /* The page itself never scrolls (the stop orb's frame, big for its glow, goes a little
+     past the panel's bottom); the chat scrolls inside its container. */
+  html, body { height: 100%; margin: 0; overflow: hidden; }
   body { display: flex; flex-direction: column; font: 500 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--page); }
-  /* Top right: History and New chat, round, each with its name below it on hover. */
-  .top { position: relative; z-index: 2; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 10px 0; }
+  /* Top right, in one line: the AI provider, History and New chat, all 32 px tall on one
+     centre line. History and New chat are round, each with its name below it on hover. */
+  .top { position: relative; z-index: 2; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 10px 0; }
   .round { position: relative; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%; background: var(--box); box-shadow: var(--shadow); color: var(--soft); display: grid; place-items: center; cursor: pointer; transition: color 0.2s ease; }
   .round:hover { color: var(--ink); }
   .round:hover::after { content: attr(data-tip); position: absolute; top: calc(100% + 6px); right: 0; padding: 4px 8px; border-radius: 6px; background: var(--ink); color: #fff; font-size: 11px; white-space: nowrap; pointer-events: none; }
-  #messages { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+  /* The chat: a white container with the app containers' thin grey line, between the top
+     row and the strip, on the same side lines. It takes the height left over, and its
+     messages scroll inside it. When the strip comes up, its bottom goes up with it, by
+     the strip's row (--row, 28 px) at the strip's pace, so the strip never covers its
+     line; the messages in it stay where they are. */
+  #messages { flex: 1; min-height: 0; margin: 10px; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 8px; background: #fff; border: 1px solid rgba(0, 0, 0, 0.08); border-radius: 18px; transition: margin-bottom 0.25s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  body:has(.strip.open) #messages { margin-bottom: calc(10px + 28px); }
   #hint { margin: auto; text-align: center; font-size: 22px; font-weight: 700; letter-spacing: -0.2px; color: rgba(90, 90, 90, 0.45); }
-  .msg { max-width: 85%; padding: 8px 12px; border-radius: 14px; white-space: pre-wrap; word-break: break-word; }
-  .me { align-self: flex-end; background: var(--bubble); color: #fff; border-bottom-right-radius: 4px; }
+  .msg { max-width: 85%; padding: 6px 11px; border-radius: 13px; white-space: pre-wrap; word-break: break-word; }
+  .me { align-self: flex-end; background: var(--bubble); color: var(--bubble-ink); font-size: 12.5px; border-bottom-right-radius: 4px; }
+  /* The agent's reply, on the left, in the app's reply ink (ui/container/agent/
+     run_reply.css) on a light grey: its Markdown as the app renders it (the app sends
+     the HTML, ui/markdown.py) in the app's Markdown styles (.md below). Stopped, an
+     error or a task that ended short is muted, as the app's reply is then. */
+  .ai { align-self: flex-start; max-width: 90%; padding: 8px 12px; border-radius: 14px; border-bottom-left-radius: 4px; background: #f2f2f4; color: rgba(40, 40, 40, 0.92); line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
+  .ai.ended { color: rgba(110, 110, 110, 0.9); }
+  /* The agent's round head from the app's terminal mode (tool_icons.js createMascot, at the
+     terminal's 26 px): on the left, the chat's last line from your first message on. */
+  .sphere { align-self: flex-start; }
+  .sphere canvas { display: block; }
   .note { align-self: flex-start; color: var(--soft); font-size: 12px; padding: 0 2px; }
+  /* The app's shared Markdown styles (ui/notes_stage/notes_stage.css .md), as they are. */
+  .md > *:first-child { margin-top: 0; }
+  .md > *:last-child { margin-bottom: 0; }
+  .md p { margin: 0 0 0.5em; }
+  .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 0.7em 0 0.35em; font-weight: 700; line-height: 1.3; color: inherit; }
+  .md h1 { font-size: 1.25em; }
+  .md h2 { font-size: 1.15em; }
+  .md h3 { font-size: 1.06em; }
+  .md h4, .md h5, .md h6 { font-size: 1em; }
+  .md strong { font-weight: 700; color: inherit; }
+  .md em { font-style: italic; }
+  .md del { opacity: 0.6; }
+  .md a { color: #7e99e0; text-decoration: underline; text-underline-offset: 2px; word-break: break-word; }
+  .md a:hover { color: #a789e0; }
+  .md code { font-family: inherit; font-size: 0.94em; padding: 0.1em 0.34em; border-radius: 4px; background: rgba(146, 146, 216, 0.13); color: inherit; word-break: break-word; }
+  .md pre { margin: 0.5em 0; padding: 8px 10px; border-radius: 6px; background: rgba(0, 0, 0, 0.045); overflow-x: auto; scrollbar-width: none; }
+  .md pre::-webkit-scrollbar { display: none; }
+  .md pre code { padding: 0; background: none; white-space: pre; word-break: normal; }
+  .md ul, .md ol { margin: 0.3em 0 0.5em; padding-left: 1.5em; }
+  .md li { margin: 0.12em 0; }
+  .md ul ul, .md ul ol, .md ol ul, .md ol ol { margin: 0.12em 0 0.12em; }
+  .md blockquote { margin: 0.45em 0; padding: 0.1em 0 0.1em 0.7em; border-left: 2px solid rgba(146, 146, 216, 0.5); color: inherit; opacity: 0.78; }
+  .md hr { margin: 0.7em 0; border: 0; border-top: 1px solid rgba(0, 0, 0, 0.1); }
+  .md table { margin: 0.5em 0; border-collapse: collapse; font-size: 0.95em; display: block; overflow-x: auto; scrollbar-width: none; }
+  .md table::-webkit-scrollbar { display: none; }
+  .md th, .md td { padding: 3px 8px; border: 1px solid rgba(0, 0, 0, 0.1); text-align: left; vertical-align: top; }
+  .md th { font-weight: 700; background: rgba(146, 146, 216, 0.09); }
   /* The box, as the desktop app's: the text on top, and a row reserved under it for the
      tools (Model on the left, the send orb on the right). Its inner edge glows as the
      app's chat box does in Browser mode (ui/agent_mode/agent_mode.css), the mode the
      panel's tasks run in. */
-  form { position: relative; z-index: 1; margin: 0 10px 10px; padding: 7px 12px calc(7px + 34px + 4px); border-radius: 18px; background: var(--box); box-shadow: var(--shadow), var(--glow); }
-  textarea { display: block; width: 100%; box-sizing: border-box; height: 30px; min-height: 30px; max-height: 150px; margin: 0; padding: 4px; border: 0; outline: 0; resize: none; font: inherit; color: var(--ink); background: transparent; scrollbar-width: none; }
+  form { position: relative; z-index: 1; margin: 0 10px 10px; padding: 7px 12px calc(7px + 34px + 4px); border-radius: 18px; background: var(--box); box-shadow: var(--shadow), var(--glow); transition: padding-bottom 0.34s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  textarea { display: block; width: 100%; box-sizing: border-box; height: 30px; min-height: 30px; max-height: 150px; margin: 0; padding: 4px; border: 0; outline: 0; resize: none; font: inherit; color: var(--ink); background: transparent; scrollbar-width: none; transition: min-height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1), max-height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1); }
   textarea::placeholder { color: var(--soft); }
   .tools { position: absolute; left: 12px; right: 12px; bottom: 7px; height: 34px; display: flex; align-items: center; justify-content: space-between; }
-  .model { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 6px 0 4px; border: 0; border-radius: 10px; background: transparent; color: var(--ink); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: background-color 0.2s ease; }
+  .model { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 6px 0 4px; border: 0; border-radius: 10px; background: transparent; color: var(--ink); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: background-color 0.2s ease, opacity 0.25s ease; }
   .model:hover { background: var(--hover); }
   .model svg { width: 14px; height: 14px; color: rgba(90, 90, 90, 0.65); }
-  /* The send orb: the desktop app's own (send_button.html), 42 px, centred on its slot. */
+  /* A task running, as the app's chat box then (ui/chat_input/chat_input.css): the box is
+     locked and folds to one slim row, the row kept for the tools closing on the app's
+     0.34 s curve, so Model and the orb sit in the text's line (a draft of many lines
+     folds the same way); the Model button holds still, dimmed. */
+  form.agent-active { padding-bottom: 7px; }
+  form.agent-active textarea { min-height: 34px; max-height: 34px; transition: height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1), min-height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1), max-height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  form.agent-active textarea::placeholder { color: transparent; }
+  /* Opening again, the text shows once the box is past the tools' row (sidepanel.js
+     restoreIdle): folded, the Model button sits under the text's line. */
+  form.opening textarea, form.opening textarea::placeholder { color: transparent; }
+  form.agent-active .model { opacity: 0.45; pointer-events: none; }
+  /* The orbs, the desktop app's own: the grey send orb (send_button.html) and, while a
+     task runs, the glowing stop orb (pc_button.html), overlaid on one slot and
+     crossfaded, so the one round shape reads as one orb changing. Their frames are big
+     enough for the glow and the click pop, and take no clicks (they would sit over the
+     text and the Model button): .orb-hit, the orb's own 42 px circle, presses the one
+     that shows. */
   .orb { position: relative; flex: none; width: 34px; height: 34px; }
-  .orb iframe { position: absolute; top: 50%; left: 50%; width: 42px; height: 42px; transform: translate(-50%, -50%); border: 0; background: transparent; }
-  /* Top left: the AI provider, a small rounded box; its list drops below it. The
-     Model button's list of that provider's models opens above it. */
+  .orb iframe { position: absolute; top: 50%; left: 50%; width: 72px; height: 72px; transform: translate(-50%, -50%); border: 0; background: transparent; pointer-events: none; transition: opacity 0.3s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  #stop-orb { opacity: 0; }
+  form.agent-active #orb { opacity: 0; }
+  form.agent-active #stop-orb { opacity: 1; }
+  .orb-hit { position: absolute; top: 50%; left: 50%; z-index: 1; width: 42px; height: 42px; transform: translate(-50%, -50%); margin: 0; padding: 0; border: 0; border-radius: 50%; background: transparent; outline: none; cursor: pointer; }
+  /* The AI provider, a small rounded box, first in the top row. Its list drops below the
+     row on the row's right edge, so it stays in the panel. The Model button's list of
+     that provider's models opens above it. */
   .pick { position: relative; }
-  .top .pick { margin-right: auto; }
+  .top .pick { position: static; display: flex; }
+  .top .menu { left: auto; right: 10px; }
   .provider { display: inline-flex; align-items: center; gap: 6px; height: 32px; max-width: 190px; padding: 0 9px 0 12px; border: 0; border-radius: 10px; background: var(--box); box-shadow: var(--shadow); color: var(--ink); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
   .provider span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .provider svg { flex: none; width: 14px; height: 14px; color: rgba(90, 90, 90, 0.65); }
@@ -75,8 +143,8 @@
      elsewhere or Esc brings it down. Here it holds the run's speed, Quality or Fast, in
      the colours of the app's Fast / Quality toggle. Its left padding stands the rows'
      marks over the Model name under them (the row's 8 px in, the Model button's 4 px),
-     as the app's stand over the mode button. Up, its new row stands over the chat (as the
-     app's does over the main box), so nothing in the chat moves. */
+     as the app's stand over the mode button. Up, its new row takes the chat container's
+     bottom 28 px (#messages), so the chat box under it and the messages do not move. */
   .strip { --tuck: 20px; --row: 28px; position: relative; margin: 0 10px calc(-1 * var(--tuck)); padding: 0 11px var(--tuck) 7px; background: var(--box); border: 1px solid rgba(0, 0, 0, 0.08); border-bottom: none; border-radius: 18px 18px 0 0; transition: margin-top 0.25s cubic-bezier(0.25, 0.8, 0.25, 1); }
   .strip.open { margin-top: calc(-1 * var(--row)); }
   .pick-row { display: flex; align-items: flex-end; }
@@ -98,8 +166,10 @@
   .strip.open .pick-option.selected .pick-tick { opacity: 1; transform: scale(1); }
   .pick-option.picked > svg { animation: pickPop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1); }
   @keyframes pickPop { 0% { transform: scale(0.7); } 100% { transform: scale(1); } }
+  /* While a task runs the picker holds still, as the app's does. */
+  .strip.active .pick-option { pointer-events: none; }
   @media (prefers-reduced-motion: reduce) {
-    .strip, .pick-option, .pick-chev, .pick-tick { transition: none; }
+    #messages, form, textarea, .orb iframe, .strip, .pick-option, .pick-chev, .pick-tick { transition: none !important; }
     .pick-option.picked > svg { animation: none; }
   }
 </style>
@@ -133,9 +203,14 @@
       <button class="model" id="model" type="button" aria-haspopup="listbox" aria-label="Model"><span id="model-name">Model</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg></button>
       <div class="menu up" id="model-menu" role="listbox" hidden></div>
     </div>
-    <div class="orb"><iframe id="orb" src="send_button.html" title="Send" scrolling="no"></iframe></div>
+    <div class="orb">
+      <iframe id="orb" src="send_button.html" title="Send" scrolling="no" tabindex="-1"></iframe>
+      <iframe id="stop-orb" src="pc_button.html" title="Stop" scrolling="no" tabindex="-1"></iframe>
+      <button class="orb-hit" id="orb-hit" type="button" tabindex="-1" aria-label="Send / stop agent"></button>
+    </div>
   </div>
 </form>
+<script src="tool_icons.js"></script>
 <script src="sidepanel.js"></script>
 </body>
 </html>

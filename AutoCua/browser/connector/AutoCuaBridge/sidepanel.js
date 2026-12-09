@@ -1,8 +1,11 @@
 // The chat panel: Chrome's side panel, opened from the popup's Chat button (test.js).
 // Chrome draws the panel's header (the name and the close button) itself.
 // What is typed goes to the AutoCua app (background.js, over the app's line), which
-// runs it as a Browser task; the panel says whether it started.
+// runs it as a Browser task. Meanwhile the box is locked as the app's is while its run
+// goes, with the app's stop orb, and the round head of the app's terminal mode is under
+// the message; at the end the agent's reply comes in on the left, over the head.
 const $ = (id) => document.getElementById(id);
+const form = $("composer");
 const text = $("text");
 const messages = $("messages");
 const hint = $("hint");
@@ -19,13 +22,39 @@ window.addEventListener("resize", fit);
 text.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
-    $("composer").requestSubmit();
+    form.requestSubmit();
   }
 });
 
-// The send orb (send_button.html, the desktop app's own) says when it is clicked.
+// The orbs, the desktop app's own (ui/chat_input): the grey send orb (send_button.html)
+// and, while a task runs, the glowing stop orb (pc_button.html). Each says when it is
+// clicked. Their frames take no clicks: .orb-hit, over them, presses the one that
+// shows, as the app's does (chat_input.js), unless its page made it unclickable (on
+// its way out). A frame is told what to show once its page is in: it listens from then.
+const sendFrame = $("orb");
+const stopFrame = $("stop-orb");
+const loaded = (f) => new Promise((resolve) => {
+  const d = f.contentDocument;
+  if (d && d.readyState === "complete" && d.URL !== "about:blank") resolve();
+  else f.addEventListener("load", () => resolve(), { once: true });
+});
+const frameIn = new Map([[sendFrame, loaded(sendFrame)], [stopFrame, loaded(stopFrame)]]);
+const tell = (f, m) => frameIn.get(f).then(() => f.contentWindow.postMessage(m, "*"));
 window.addEventListener("message", (e) => {
-  if (e.source === $("orb").contentWindow && e.data === "sendbtn:clicked") $("composer").requestSubmit();
+  if (e.source === sendFrame.contentWindow && e.data === "sendbtn:clicked") form.requestSubmit();
+  else if (e.source === stopFrame.contentWindow && e.data === "pcbtn:clicked") stopRun();
+});
+// It takes no focus (kept, the box would get no keys at the task's end, and Space or
+// Enter would press the orb again), and a double-click's second click is no second
+// press (it would stop the task the first one sent).
+$("orb-hit").addEventListener("mousedown", (e) => e.preventDefault());
+$("orb-hit").addEventListener("click", (e) => {
+  if (e.detail > 1) return;
+  const frame = form.classList.contains("agent-active") ? stopFrame : sendFrame;
+  const doc = frame.contentDocument;
+  const orb = doc && doc.getElementById("stopAgentBtn");
+  if (!orb || doc.defaultView.getComputedStyle(orb).pointerEvents === "none") return;
+  orb.click();
 });
 
 // The panel's own AI provider and model, apart from the app's pick, kept in this
@@ -243,22 +272,199 @@ document.addEventListener("keydown", (e) => {
   openStrip(false);
 });
 
-// New chat: the conversation goes and the panel starts empty again.
+// This chat's session in the app: the extension's own, never one of the app's chats
+// (ui/service.py _run_extension_chat). The app names it with the answer to the first
+// message; each later one sends it back, so the agent goes on with its memory and its
+// tabs. New chat, or the panel opened again, starts a new one, unless the panel opens
+// on a task still running: it goes on in that one's (adopt). `chatNo` counts the
+// panel's chats, so what comes after a New chat stays out of the new one.
+let session = null;
+let chatNo = 0;
+
+// The agent's round head, the app's terminal mode's own (tool_icons.js createMascot, 26 px
+// as there; its eyes look around): from the first message on, the chat's last line, on
+// the left, as the terminal's line is. Calm: always grey, its eyes always slow (owner: no
+// colour), the same whether a task runs or not. New chat takes it away with the chat.
+let sphere = null; // {row, head}
+const sphereLast = () => {
+  if (!sphere) {
+    const row = Object.assign(document.createElement("div"), { className: "sphere" });
+    const canvas = document.createElement("canvas");
+    row.append(canvas);
+    sphere = { row, head: window.CliToolIcons.createMascot(canvas, 26, { calm: true }) };
+  }
+  messages.append(sphere.row);
+};
+const dropSphere = () => {
+  if (!sphere) return;
+  sphere.head.dispose();
+  sphere.row.remove();
+  sphere = null;
+};
+
+// The chat: the messages sent on the right in the purple bubble, the agent's replies on
+// the left, and the panel's own notes, each over the head. A new one scrolls into view
+// from its top, so a long reply shows from its start.
+const show = (el) => {
+  messages.insertBefore(el, sphere ? sphere.row : null);
+  messages.scrollTop = el.getBoundingClientRect().top - messages.getBoundingClientRect().top + messages.scrollTop - 14;
+};
+// While the box folds or opens (a task starting or ending), the chat keeps its end in
+// view if it was there, so its last lines never go under the box.
+let holdUntil = 0;
+const holdEnd = () => {
+  if (messages.scrollHeight - messages.clientHeight - messages.scrollTop < 4) holdUntil = performance.now() + 500;
+};
+new ResizeObserver(() => {
+  if (performance.now() < holdUntil) messages.scrollTop = messages.scrollHeight;
+}).observe(messages);
+const bubble = (cls) => {
+  hint.remove();
+  const b = Object.assign(document.createElement("div"), { className: `msg ${cls}` });
+  return b;
+};
+// A message sent: the head under it, and the chat down to it, as the terminal's.
+const said = (t) => {
+  const b = bubble("me");
+  b.textContent = t;
+  show(b);
+  sphereLast();
+  messages.scrollTop = messages.scrollHeight;
+};
+// The agent's reply: its Markdown in HTML, rendered by the app as the app renders its
+// own reply (ui/markdown.py, which escapes all else and lets only safe links through).
+// Muted when the task ended short (an error, a stop, a step it could not finish), as
+// the app's reply is then; a question it left waiting is not.
+const replied = (outcome) => {
+  const b = bubble("ai md" + (["success", "waiting"].includes(outcome.status) ? "" : " ended"));
+  b.innerHTML = String(outcome.html || "");
+  show(b);
+};
+const note = (t) => {
+  messages.insertBefore(Object.assign(document.createElement("div"), { className: "note", textContent: t }), sphere ? sphere.row : null);
+  messages.scrollTop = messages.scrollHeight;
+};
+
+// The panel's task while one runs: its session and number in the app (`sid`, `seq`,
+// from the app's answer), the chat it was sent in (`no`; none for a task taken over
+// already stopping, whose reply shows nowhere), whether Stop was pressed (`stopping`)
+// and the app has it (`stopOk`), the looks at it that failed in a row (`fails`), and
+// what the box had in it when the panel took over a task already running (`draft`).
+let run = null;
+
+// The box locked, as the app's when its run starts (chat_input.js beginRun): it folds
+// to one row, the Model button dims, the picker holds still, and the send orb goes and
+// the stop orb comes (not for a task already stopping).
+const lockBox = (stopOrb = true) => {
+  closeMenus();
+  openStrip(false);
+  holdEnd();
+  text.disabled = true;
+  form.classList.add("agent-active");
+  strip.classList.add("active");
+  tell(sendFrame, "sendbtn:hide");
+  if (stopOrb) tell(stopFrame, "pcbtn:show");
+  fit();
+};
+
+// And open again, as the app's when its run ends (restoreIdle, agentComplete): the stop
+// orb of a task that ran pops away (gone already after a Stop; one that never started
+// fades with its frame, as the app's) and the send orb comes back. The text shows once
+// the box has opened past the tools' row (folded, the Model button sits under the
+// text's line). The box takes the keys again, unless a menu's key box has them.
+let opening = null;
+const restoreIdle = (started = true) => {
+  holdEnd();
+  text.disabled = false;
+  form.classList.remove("agent-active");
+  form.classList.add("opening");
+  clearTimeout(opening);
+  opening = setTimeout(() => form.classList.remove("opening"), 120);
+  strip.classList.remove("active");
+  if (started) tell(stopFrame, "pcbtn:vanish");
+  tell(sendFrame, "sendbtn:show");
+  fit();
+  if (!document.activeElement?.closest(".menu")) text.focus();
+};
+
+// The task's end (`s`, the app's status, null when the app is gone): the box opens,
+// with its reply on the left (after a Stop too, as the app's reply comes then), unless
+// the chat is a new one now.
+const finish = (mine, s) => {
+  clearTimeout(mine.timer);
+  run = null;
+  const outcome = s && s.seq === mine.seq ? s.outcome : null;
+  if (outcome && mine.no === chatNo) replied(outcome);
+  restoreIdle();
+  if (mine.draft && !text.value) {
+    text.value = mine.draft;
+    fit();
+  }
+};
+
+// Stop, sent to the app till it has it (a Stop can go out before the app has said the
+// task's session, and the line can fail).
+const sendStop = (mine) => {
+  if (mine.stopOk || mine.stopAsking || !mine.sid) return;
+  mine.stopAsking = true;
+  ask({ type: "stop", session_id: mine.sid }).then((r) => {
+    mine.stopAsking = false;
+    mine.stopOk = r.ok;
+  });
+};
+
+// A look at the task about once a second (the app's `status`), till it has ended. The
+// box opens only then, also after a Stop: the app takes no next task before. Three
+// looks with no answer in a row: the app is gone, and the box opens.
+const LOOK_MS = 1000;
+const look = async (mine) => {
+  const r = await ask({ type: "status", session_id: mine.sid });
+  if (run !== mine) return;
+  const s = r.ok ? r.result || {} : null;
+  if (!s) {
+    if (++mine.fails < 3) mine.timer = setTimeout(() => look(mine), LOOK_MS);
+    else finish(mine, null);
+    return;
+  }
+  mine.fails = 0;
+  if (s.running && s.seq === mine.seq) {
+    if (mine.stopping) sendStop(mine);
+    mine.timer = setTimeout(() => look(mine), LOOK_MS);
+    return;
+  }
+  finish(mine, s);
+};
+
+// Stop (the stop orb, as the app's): the task stops at its next step (a model call under
+// way ends first); its reply comes in once it has ended.
+const stopRun = () => {
+  const mine = run;
+  if (!mine || mine.stopping) return;
+  mine.stopping = true;
+  sendStop(mine);
+};
+
+// New chat: the conversation goes and the panel starts empty again; a task running
+// stops, as the app's New chat stops its run (the box opens once it has ended).
 // History is a placeholder for now.
 $("new-chat").addEventListener("click", () => {
+  stopRun();
+  session = null;
+  chatNo++;
+  dropSphere();
   messages.replaceChildren(hint);
+  if (run) {
+    run.draft = "";
+    return;
+  }
   text.value = "";
   fit();
   text.focus();
 });
 
-const note = (t) => {
-  messages.append(Object.assign(document.createElement("div"), { className: "note", textContent: t }));
-  messages.scrollTop = messages.scrollHeight;
-};
-
-$("composer").addEventListener("submit", (e) => {
+form.addEventListener("submit", (e) => {
   e.preventDefault();
+  if (run) return; // the box is locked while a task runs
   const value = text.value.trim();
   if (!value) return;
   const chosen = providers.find((x) => x.id === pick?.provider);
@@ -270,18 +476,60 @@ $("composer").addEventListener("submit", (e) => {
     note("Pick a model first.");
     return;
   }
-  hint.remove();
-  messages.append(Object.assign(document.createElement("div"), { className: "msg me", textContent: value }));
-  messages.scrollTop = messages.scrollHeight;
+  said(value);
   text.value = "";
-  fit();
-  text.focus();
-  ask({ type: "chat", text: value, provider: pick?.provider || null, model: pick?.model || null, speed }).then((r) => {
-    note(r.ok ? "Sent: the AutoCua app is running it." : `Not sent: ${r.error}`);
+  const mine = (run = { sid: null, seq: 0, no: chatNo, stopping: false, fails: 0, timer: null });
+  lockBox();
+  ask({ type: "chat", text: value, provider: pick?.provider || null, model: pick?.model || null, speed, session_id: session }).then((r) => {
+    if (run !== mine) return;
+    if (!r.ok || typeof r.result?.session_id !== "string") {
+      // Not started: the box opens with the message back in it, as the app's does.
+      run = null;
+      restoreIdle(false);
+      if (mine.no === chatNo) {
+        text.value = value;
+        fit();
+        note(`Not sent: ${r.ok ? "no answer from the app" : r.error}`);
+      }
+      return;
+    }
+    mine.sid = r.result.session_id;
+    mine.seq = r.result.seq;
+    if (mine.no === chatNo) session = mine.sid;
+    if (mine.stopping) sendStop(mine);
+    mine.timer = setTimeout(() => look(mine), LOOK_MS);
   });
 });
+
+// The panel opened while the extension's task runs (sent from this panel before it was
+// closed, or from another window's): it shows that task locked, as the app's window
+// shows a run it did not start (chat_input.js remoteRunStarted), can stop it, and goes
+// on in its session.
+const adopt = async () => {
+  const no = chatNo;
+  const r = await ask({ type: "status" });
+  const s = r.ok && r.result;
+  if (!s || !s.running || typeof s.session_id !== "string" || run || session || no !== chatNo) return;
+  // Already stopping (its Stop, or a New chat, came before the panel was opened again):
+  // nothing of it shows and its session is not taken up; the box stays locked till it
+  // has ended, as after a Stop here.
+  if (s.stopping) {
+    const mine = (run = { sid: s.session_id, seq: s.seq, no: null, stopping: true, stopOk: true, fails: 0, timer: null, draft: text.value });
+    text.value = "";
+    lockBox(false);
+    mine.timer = setTimeout(() => look(mine), LOOK_MS);
+    return;
+  }
+  if (s.task) said(String(s.task));
+  session = s.session_id;
+  const mine = (run = { sid: s.session_id, seq: s.seq, no, stopping: false, fails: 0, timer: null, draft: text.value });
+  text.value = "";
+  lockBox();
+  mine.timer = setTimeout(() => look(mine), LOOK_MS);
+};
 
 fit();
 text.focus();
 label();
 loadModels(); // as the panel opens: the line to the app comes up, and fresh lists
+adopt();

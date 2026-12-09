@@ -250,8 +250,16 @@
                 } else if (data.error) {
                     const agentText = document.getElementById('agentText');
                     agentText.textContent = `Error: ${data.error}`;
-                    // Coder: the strip hides at once, the terminal says why
-                    if (agentMode === 'coder' && window.cliCoderNote) window.cliCoderNote(`Error: ${data.error}`);
+                    // The strip hides at once (restoreIdle), so the turn says why:
+                    // Coder in its terminal, any other mode in its reply line, like
+                    // Stop's "Stopped." (run_reply.js takes html: this goes in as text).
+                    if (agentMode === 'coder') {
+                        if (window.cliCoderNote) window.cliCoderNote(`Error: ${data.error}`);
+                    } else if (window.showRunReply) {
+                        const line = document.createElement('span');
+                        line.textContent = `Error: ${data.error}`;
+                        window.showRunReply(line.outerHTML, 'error');
+                    }
                     restoreIdle();          // roll the orb morph + box back
                 }
             })

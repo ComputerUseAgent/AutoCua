@@ -86,7 +86,9 @@ _IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
 # instead of leaving a stray ')' behind.
 _LINK_RE = re.compile(
     r"\[([^\]]*)\]\(\s*((?:[^()\s]|\([^()]*\))+)\s*(?:\"[^\"]*\")?\s*\)")
-_AUTOLINK_RE = re.compile(r"(?<![\w@/.])((?:https?://|www\.)[^\s<>\"'\[\]]+)")
+# A bare URL ends where a code span starts (\x00, its placeholder): the span is not
+# part of the address.
+_AUTOLINK_RE = re.compile(r"(?<![\w@/.])((?:https?://|www\.)[^\s<>\"'\[\]\x00]+)")
 
 _STRIKE_RE = re.compile(r"~~(?=\S)(.+?)(?<=\S)~~", re.DOTALL)
 _BOLD_RE = re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", re.DOTALL)
@@ -144,14 +146,21 @@ def render_inline(text):
     s = _IMAGE_RE.sub(lambda m: m.group(1), s)
 
     # 4. Explicit links, then bare URLs. Both get parked so step 5 can't chew
-    #    through the markup we just built.
+    #    through the markup we just built. A code span in a link's text
+    #    ([`report.csv`](...)) goes back into it here: the link is parked whole,
+    #    and the restore below would not reach inside it. Never into the
+    #    address: a code span there makes it no link (its markup would land in
+    #    the href attribute).
+    def _unpark(text):
+        return re.sub("\x00S(\\d+)\x00", lambda k: stash[int(k.group(1))], text)
+
     def _link(m):
         label = m.group(1)
-        href = _safe_href(m.group(2))
+        href = None if "\x00" in m.group(2) else _safe_href(m.group(2))
         if not href:
             return label or m.group(2)
         return _park('<a href="%s" target="_blank" rel="noopener noreferrer">%s</a>'
-                     % (href, label or href))
+                     % (href, _unpark(label) or href))
 
     s = _LINK_RE.sub(_link, s)
 
