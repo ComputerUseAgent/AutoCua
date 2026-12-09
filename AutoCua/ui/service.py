@@ -2731,8 +2731,9 @@ def _start_agent_run(data, via=None, hooks=None):
                     **daisy,
                     # Browser only: the strip's Headless (Chrome with no window).
                     **({"headless": True} if headless else {}),
-                    # Browser only: user_choice and ask_user, which wait for the
-                    # user. No other run gets them (it has nobody to answer).
+                    # Browser only (the chat box's, or the extension's chat:
+                    # _serve_extension_chats): user_choice and ask_user, which
+                    # wait for the user. No other run gets them (nobody to answer).
                     **({"ask_callback": ask_in_page} if run_pkg == 'browser' else {}),
                 )
                 # The page shows the phone in the iOS agent's box: no phone window
@@ -3048,12 +3049,116 @@ def _start_idle_bridge() -> None:
     whichever bridge is on the line; between runs that is this one, so the
     button works whenever the app is open, not only with test.command. The
     bridge steps aside by itself while a run is on. On a thread of its own:
-    a checkout's first import builds the Rust crate."""
+    a checkout's first import builds the Rust crate. The thread then serves
+    the extension's chat for the app's life (_serve_extension_chats)."""
     try:
         from AutoCua.browser.agent import idle_bridge_start
         idle_bridge_start()
     except Exception:
         debug_exception("idle bridge start")
+        return
+    _serve_extension_chats()
+
+
+def _serve_extension_chats() -> None:
+    """The extension's chat panel (AutoCuaBridge/sidepanel.js): each request
+    the idle line took (browser/connector/bridge.rs idle_bridge_requests) is
+    answered here (idle_bridge_answer). `models`: the panel's provider and
+    model menus (_extension_models). `chat`: a task, started as a Browser task
+    from the chat box would, on the provider and model picked in the panel
+    (the app's own pick when the panel has none) and the speed picked in its
+    strip (Quality or Fast), as a new chat with "sent via: Extension" over
+    it. Browser mode is what gives the run user_choice and ask_user
+    (_start_agent_run). `key`: an API key typed in at the panel's Insert
+    key, or deleted with its bin (_extension_key). A look every quarter
+    second."""
+    from AutoCua.browser.agent import idle_bridge_requests, idle_bridge_answer
+    while True:
+        try:
+            for req in idle_bridge_requests():
+                kind = req.get("type")
+                if kind == "models":
+                    idle_bridge_answer(req.get("id"), result=_extension_models())
+                elif kind == "key":
+                    try:
+                        idle_bridge_answer(req.get("id"), result=_extension_key(req))
+                    except ValueError as e:
+                        idle_bridge_answer(req.get("id"), error=str(e))
+                    except Exception:
+                        debug_exception("extension key")
+                        idle_bridge_answer(req.get("id"), error="the app could not save the key")
+                else:
+                    _run_extension_chat(req, idle_bridge_answer)
+        except Exception:
+            debug_exception("extension chat")
+        time.sleep(0.25)
+
+
+def _extension_models():
+    """The panel's menus: every provider as the app's own picker lists it
+    (get_llm_providers), `ready` when it can run (its key saved; Ollama needs
+    none), `has_key` when a key is saved (the panel's bin), Ollama's
+    `online` (the panel's green dot) or not (orange), and the app's current
+    pick, which the panel starts on."""
+    keys = read_api_keys()
+    try:
+        from AutoCua.llm_provider.ollama import service as ollama
+        online = bool(ollama.reachable())
+    except Exception:
+        online = False
+    providers = []
+    for p in get_llm_providers():
+        pid = p.get('id')
+        has_key = bool(keys.get(PROVIDER_KEY_MAP.get(pid, ''), ''))
+        entry = dict(p, ready=pid in KEYLESS_PROVIDERS or has_key, has_key=has_key)
+        if pid == 'ollama':
+            entry['online'] = online
+        providers.append(entry)
+    sel = read_settings()
+    return {"providers": providers, "current": {"provider": sel.get('provider'), "model": sel.get('model')}}
+
+
+def _extension_key(req):
+    """The panel's Insert key: that provider's API key into the .env, one
+    line, as the Settings panel's Save does (save_api_key); with `delete`,
+    the panel's bin: the key out of it, as the Settings bin does
+    (delete_api_key). ValueError says what is wrong with the request."""
+    env_name = PROVIDER_KEY_MAP.get(req.get("provider"))
+    if not env_name:
+        raise ValueError("unknown provider")
+    if req.get("delete") is True:
+        set_env({env_name: ''})
+        return {"status": "deleted"}
+    key = str(req.get("key") or "").strip()
+    if not key:
+        raise ValueError("the key is empty")
+    set_env({env_name: key})
+    return {"status": "saved"}
+
+
+def _run_extension_chat(req, answer) -> None:
+    """One chat request from the extension: start it, and answer the extension."""
+    rid = req.get("id")
+    task = str(req.get("text") or "").strip()
+    pick = req if req.get("provider") and req.get("model") else read_settings()
+    if not task:
+        answer(rid, error="the message is empty")
+        return
+    if not pick.get('provider') or not pick.get('model'):
+        answer(rid, error="pick a provider and a model first")
+        return
+    with app.app_context():
+        resp = _start_agent_run(
+            {"provider": pick['provider'], "model": pick['model'], "task": task,
+             "session_id": "new", "mode": "browser",
+             "speed": "fast" if req.get("speed") == "fast" else "quality"},
+            via="extension")
+        body, code = resp if isinstance(resp, tuple) else (resp, 200)
+        data = body.get_json(silent=True) or {}
+    if code == 200 and data.get('status') == 'started':
+        answer(rid, result={"status": "started", "session_id": data.get('session_id')})
+    else:
+        answer(rid, error=data.get('error') or data.get('message') or f"the app could not start it ({code})")
 
 
 # In AutoCua_data once the person said no to adb at a start: not asked again

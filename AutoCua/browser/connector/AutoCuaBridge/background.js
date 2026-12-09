@@ -11,8 +11,10 @@
 // string id: {type: "notice", text} when the browser did something behind the agent's
 // back (a dialog answered, a page crashed), {type: "dialog", tabId, params} when a popup
 // opens or closes, {type: "reopened", from, to} when a frozen or crashed tab was opened
-// again, {type: "keepalive"}, and {id: "x<n>", type: "save", ...} from the Test button
-// (below), answered the same way.
+// again, {type: "keepalive"}, {id: "x<n>", type: "save", ...} from the Test button,
+// and from the side panel (below) {id: "x<n>", type: "chat", text, provider, model, speed},
+// {id: "x<n>", type: "models"} and {id: "x<n>", type: "key", provider, key | delete},
+// answered the same way.
 importScripts("element.js", "tools.js");
 
 elementTrackRequests();
@@ -113,13 +115,18 @@ async function targetTab(tabId) {
 
 // Requests this extension makes to the agent side, answered with {id, result} or
 // {id, error}; string ids keep them apart from the agent's own numbered requests.
-function bridgeRequest(payload, timeoutMs = 10000) {
+// With no line open yet it waits up to `waitMs` for one: a worker that has just
+// woken dials within half a second (connect).
+async function bridgeRequest(payload, timeoutMs = 10000, waitMs = 0) {
+  const open = () => [...lines.values()].find((l) => l.opened && l.ws && l.ws.readyState === WebSocket.OPEN);
+  const until = Date.now() + waitMs;
+  let line = open();
+  while (!line && Date.now() < until) {
+    await new Promise((r) => setTimeout(r, 100));
+    line = open();
+  }
+  if (!line) throw new Error("the bridge is not connected: open the AutoCua app, or run test.command");
   return new Promise((resolve, reject) => {
-    const line = [...lines.values()].find((l) => l.opened && l.ws && l.ws.readyState === WebSocket.OPEN);
-    if (!line) {
-      reject(new Error("the bridge is not connected: open the AutoCua app, or run test.command"));
-      return;
-    }
     const id = `x${++line.next}`;
     const timer = setTimeout(() => {
       line.pending.delete(id);
@@ -261,6 +268,26 @@ setInterval(() => {
 }, 20000);
 
 connect();
+
+// ============================================================ the chat (sidepanel.js)
+
+// The side panel's Send (a task), its provider and model menus, and a key typed in
+// at Insert key or deleted with the bin go to the app over its own line (bridge.rs
+// idle_bridge_requests), which answers them: whether the task started, every
+// provider with its models, or whether the key was saved or deleted. Only this extension's own pages may send them. The
+// panel asks as it opens, so up to 2 s is given for the line to come up.
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || !["chat", "models", "key"].includes(msg.type)) return false;
+  if (sender.id !== chrome.runtime.id || !String(sender.url || "").startsWith(chrome.runtime.getURL(""))) return false;
+  const payload = msg.type === "models" ? { type: "models" }
+    : msg.type === "key" ? { type: "key", provider: String(msg.provider || ""), key: String(msg.key || ""), delete: msg.delete === true }
+    : { type: "chat", text: String(msg.text || ""), provider: msg.provider || null, model: msg.model || null,
+        speed: msg.speed === "fast" ? "fast" : "quality" };
+  bridgeRequest(payload, 10000, 2000).then(
+    (result) => sendResponse({ ok: true, result }),
+    (e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
+  return true; // sendResponse is called later
+});
 
 // ============================================================ the Test button (test.html)
 

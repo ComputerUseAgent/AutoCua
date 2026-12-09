@@ -22,8 +22,11 @@
 //! While no run is on, the desktop app keeps a line of its own open
 //! (`idle_bridge_start`, ui/service.py): it asks the browser nothing and only
 //! answers what the extension sends by itself, the Test button's `save` above
-//! all, so a scan can be saved under debug/ without the hand test. It knows a
-//! run is on by the run lock (`hold_run_lock`) and steps aside for it.
+//! all, so a scan can be saved under debug/ without the hand test, and the side
+//! panel's `chat` (a task for the app to run), `models` (its provider and
+//! model menus) and `key` (an API key to save or delete), which the app answers
+//! (`idle_bridge_requests`). It knows a run
+//! is on by the run lock (`hold_run_lock`) and steps aside for it.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -448,6 +451,9 @@ pub struct Bridge {
     /// The run lock (`hold_run_lock`), held for as long as this bridge lives and
     /// never read: a run's has one, the app's idle line none.
     _run_lock: Option<File>,
+    /// The app's idle line (`idle_serve`): the one that takes the side panel's
+    /// requests, for the app to answer.
+    idle: bool,
     /// How Chrome was started from here (`launch_chrome`): its user data folder (None:
     /// the person's own), --restore-last-session, and the extra switches. What
     /// `relaunch` starts again when Chrome goes away mid-run; None when Chrome was not
@@ -495,6 +501,7 @@ impl Bridge {
             reopened: HashMap::new(),
             inbox: VecDeque::new(),
             _run_lock,
+            idle: !run,
             launched: None,
         })
     }
@@ -789,6 +796,21 @@ impl Bridge {
                     .map(|(dir, n)| json!({ "dir": dir.display().to_string(), "iteration": n }));
                 self.reply(&id, outcome);
             }
+            // The side panel (AutoCuaBridge/sidepanel.js): `chat`, a task for the app
+            // to run, `models`, its provider and model menus, and `key`, an API key
+            // for the app to save (Insert key) or delete (the bin). Only the app can answer
+            // them, so only its idle line takes them (`idle_bridge_requests`). A
+            // run's line is on because a task is running.
+            Some("chat" | "models" | "key") if m.get("id").is_some_and(Value::is_string) => {
+                if self.idle {
+                    if let Ok(mut requests) = APP_REQUESTS.lock() {
+                        requests.push_back(m);
+                    }
+                } else {
+                    let id = m["id"].clone();
+                    self.reply(&id, Err("a task is running now: try again when it ends".to_string()));
+                }
+            }
             Some(_) => {
                 if m.get("id").is_some_and(Value::is_string) {
                     self.inbox.push_back(m);
@@ -956,6 +978,20 @@ const IDLE_SLICE: Duration = Duration::from_millis(200);
 /// The idle line's thread, with the flag that ends it (`idle_bridge_stop`).
 static IDLE: Mutex<Option<(Arc<AtomicBool>, JoinHandle<()>)>> = Mutex::new(None);
 
+/// The side panel's requests the idle line took, for the app to answer
+/// (`idle_bridge_requests`), and the app's answers (`idle_bridge_answer`),
+/// which the idle line sends on its next pass.
+static APP_REQUESTS: Mutex<VecDeque<Value>> = Mutex::new(VecDeque::new());
+static APP_ANSWERS: Mutex<VecDeque<(Value, Result<Value, String>)>> = Mutex::new(VecDeque::new());
+
+/// Send the app's answers to the side panel's requests on the idle line.
+fn send_answers(b: &mut Bridge) {
+    let answers: Vec<_> = APP_ANSWERS.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
+    for (id, outcome) in answers {
+        b.reply(&id, outcome);
+    }
+}
+
 /// Sleep `wait`, in slices, unless stopped.
 fn nap(stop: &AtomicBool, wait: Duration) {
     let deadline = Instant::now() + wait;
@@ -977,6 +1013,10 @@ fn idle_serve(src: PathBuf, dest: PathBuf, stop: Arc<AtomicBool>) {
         if checked.is_none_or(|t| t.elapsed() >= IDLE_CHECK) {
             checked = Some(Instant::now());
             if run_on() {
+                // The answer to a task the app has just started goes out first.
+                if let Some(b) = bridge.as_mut() {
+                    send_answers(b);
+                }
                 bridge = None;
                 nap(&stop, IDLE_CHECK);
                 continue;
@@ -1005,6 +1045,7 @@ fn idle_serve(src: PathBuf, dest: PathBuf, stop: Arc<AtomicBool>) {
                 } else {
                     nap(&stop, IDLE_SLICE);
                 }
+                send_answers(b);
             }
             None => nap(&stop, IDLE_SLICE),
         }
@@ -1049,6 +1090,39 @@ pub fn idle_bridge_stop(py: Python<'_>) -> PyResult<()> {
         py.detach(move || {
             let _ = thread.join();
         });
+    }
+    Ok(())
+}
+
+/// The side panel's requests the idle line took since the last call, for the
+/// app to answer (ui/service.py _serve_extension_chats): {"id", "type": "chat",
+/// "text", "provider"?, "model"?, "speed"?}, {"id", "type": "models"} and {"id", "type":
+/// "key", "provider", "key", "delete"?}. Empty when there are none.
+#[pyfunction]
+pub fn idle_bridge_requests(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let requests: Vec<Value> = APP_REQUESTS.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
+    Ok(pythonize::pythonize(py, &requests)?.unbind())
+}
+
+/// The app's answer to a request (`id` as idle_bridge_requests gave it):
+/// `result`, or `error` when it could not do it. The idle line sends it.
+#[pyfunction]
+#[pyo3(signature = (id, result=None, error=None))]
+pub fn idle_bridge_answer(
+    id: Bound<'_, PyAny>,
+    result: Option<Bound<'_, PyAny>>,
+    error: Option<String>,
+) -> PyResult<()> {
+    let id: Value = pythonize::depythonize(&id)?;
+    let outcome = match error {
+        Some(e) => Err(e),
+        None => Ok(match result {
+            Some(r) => pythonize::depythonize(&r)?,
+            None => Value::Null,
+        }),
+    };
+    if let Ok(mut answers) = APP_ANSWERS.lock() {
+        answers.push_back((id, outcome));
     }
     Ok(())
 }
