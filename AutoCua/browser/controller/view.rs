@@ -622,6 +622,16 @@ impl ControllerView {
         if answer.is_none() {
             return Ok(json!({"status": "stopped", "tool": kind, "message": "stopped by user"}));
         }
+        // "paused": the user left the question waiting (New chat, another chat,
+        // the app closing; ui/service.py ask_in_page). The run ends here, saved
+        // as waiting with it, and their answer comes as the chat's next request.
+        if answer.is_instance_of::<pyo3::types::PyString>() {
+            return Ok(json!({"status": "stopped", "tool": kind, "message":
+                "the user has not answered yet: the run paused here, and their answer comes as the next request"}));
+        }
+        // While they answered, tabs may have closed: this agent's own open again in
+        // the same place, so the next input lists them as before (browser.rs keep_tabs).
+        let _ = super::service::scan_op(py, &self.scanner, |s| s.keep_tabs());
         // The row they picked (1 to 3: an option; the one after: their own words).
         let (pick, text): (i64, String) = answer.extract().map_err(ActErr::Py)?;
         let picked = usize::try_from(pick).ok().and_then(|n| n.checked_sub(1)).and_then(|i| options.get(i));

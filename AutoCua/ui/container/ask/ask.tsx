@@ -1,29 +1,36 @@
-// The ask container: the questions the agent asked in this run, numbered, each
-// with the user's answer under it ("Selected: <option>" or "Your answer:
-// <what they wrote>"). In the live turn (#liveTurn, index.tsx) above the tool
-// box (the screen and the tool chain): it pushes that box and the run's bot
-// down, and stays for the rest of the run. ask.css draws it, with the old
-// Agent Notes stage's numbered rows as the look.
+// The ask container: the questions the agent asked in this run, each with the
+// user's answer under it, indented on a rounded L line (the option they
+// picked, or what they wrote). In the live turn (#liveTurn, index.tsx) above
+// the tool box (the screen and the tool chain): it pushes that box and the
+// run's bot down, and stays for the rest of the run. ask.css draws it.
 //
 // Who fills it: the question box in the strip above the chat box
 // (chat_input/user_choice/user_choice.tsx), for the browser agent's
-// user_choice and ask_user tools (a Browser run from the app):
+// user_choice and ask_user tools (a Browser run from the app). user_choice's
+// question shows in that box and comes here with its answer (or alone, when
+// the run stops first); ask_user's comes at once and its answer later:
 //   askAdd(question): a new question, HTML that ui/markdown.py made from the
 //     agent's Markdown, escaped there.
 //   askAnswer(answer): the user's answer to the last one.
 // window.clearAsks(): empty it (chat_input.js resetChatUi: a new task, New
 // chat, another chat). A sent task's turn keeps its copy (chat_scroll.js
 // archiveLive).
+// window.askRestore(saved): a reopened chat's last turn shows its run's
+// questions again (chat.js), from its saved row (service.py asks), at once.
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 
 // `html`: an option's HTML (ui/markdown.py); `text`: what the user wrote.
-type Answer = { label: string; html?: string; text?: string };
+type Answer = { html?: string; text?: string };
 type Ask = { question: string; answer: Answer | null };
+
+// A question as the chat saved it (service.py _render_exchange_html).
+type Saved = { question_html?: string; answer_html?: string; answer_text?: string };
 
 declare global {
     interface Window {
         clearAsks: () => void;
+        askRestore: (saved: Saved[]) => void;
     }
 }
 
@@ -54,6 +61,18 @@ export function askAnswer(answer: Answer) {
 window.clearAsks = () => {
     if (asks.length) flushSync(() => set([]));
 };
+// No slide for what was already there: the reopened view is placed at once.
+let quiet = false;
+window.askRestore = (saved) => {
+    const list = (Array.isArray(saved) ? saved : []).map((a) => ({
+        question: String(a?.question_html ?? ''),
+        answer: a?.answer_html != null ? { html: String(a.answer_html) }
+            : a?.answer_text != null ? { text: String(a.answer_text) } : null,
+    }));
+    quiet = true;
+    flushSync(() => set(list));
+    quiet = false;
+};
 
 export function AskContainer() {
     const list = useSyncExternalStore(subscribe, () => asks);
@@ -72,7 +91,7 @@ export function AskContainer() {
         const to = el.getBoundingClientRect().height;
         shown.current = to;
         if (!list.length || from === to) return;
-        const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const still = quiet || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         el.animate(
             [
                 { height: from + 'px', opacity: from ? 1 : 0, overflow: 'hidden' },
@@ -88,18 +107,10 @@ export function AskContainer() {
             <div className="ask-box">
                 {list.map((a, i) => (
                     <div key={i} className="ask-item">
-                        <div className="ask-row">
-                            <span className="ask-num">{i + 1}.</span>
-                            <div className="ask-question md" dangerouslySetInnerHTML={{ __html: a.question }} />
-                        </div>
-                        {a.answer && (
-                            <div className="ask-answer">
-                                <span className="ask-label">{a.answer.label}:</span>{' '}
-                                {a.answer.html != null
-                                    ? <span className="md" dangerouslySetInnerHTML={{ __html: a.answer.html }} />
-                                    : <span>{a.answer.text}</span>}
-                            </div>
-                        )}
+                        <div className="ask-question md" dangerouslySetInnerHTML={{ __html: a.question }} />
+                        {a.answer && (a.answer.html != null
+                            ? <div className="ask-answer md" dangerouslySetInnerHTML={{ __html: a.answer.html }} />
+                            : <div className="ask-answer">{a.answer.text}</div>)}
                     </div>
                 ))}
             </div>

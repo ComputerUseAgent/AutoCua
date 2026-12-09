@@ -54,6 +54,14 @@ export function AgentContainer() {
             {/* The run's reply (window.showRunReply), shown once the run ends */}
             <div className="bl-panel reply-panel md" id="runReply" aria-live="polite"></div>
 
+            {/* While the run waits on the user's reply (ask_user): a bubble beside the
+                run's bot in place of the screen and the chain (run_reply.css .ask-wait,
+                set by chat_input.js). */}
+            <div className="bl-panel wait-panel" aria-live="polite">
+                <span className="wait-text">Waiting for reply</span>
+                <span className="wait-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+            </div>
+
             {/* A run on the second screen (Agent screen), the screen box opened big: what is
                 open on that screen, in the room right of the film, in place of the
                 chain and the tracking progress (live_view.js fills the list). */}

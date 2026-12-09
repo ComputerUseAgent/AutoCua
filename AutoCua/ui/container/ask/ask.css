@@ -1,11 +1,9 @@
 /* =====================================================================
-   The ask container (ask.tsx): the agent's questions in this run, numbered,
-   each with the user's answer under it. Row 3 of the turn (chat_scroll.css),
-   above the tool box, on that box's lines: a bot and a gap in from the left
-   (chain_bot.css), --bl-cut short of the right (agent.css). The reply box's
-   thin line and type (run_reply.css). The rows are the old Agent Notes rows
-   (notes_stage.css): the number in the drifting accent, the answer under the
-   question.
+   The ask container (ask.tsx): the agent's questions in this run, each with
+   the user's answer under it, indented on a rounded L line. Row 3 of the
+   turn (chat_scroll.css), above the tool box, on that box's lines: a bot and
+   a gap in from the left (chain_bot.css), --bl-cut short of the right
+   (agent.css). The reply box's thin line and type (run_reply.css).
    ===================================================================== */
 /* What grows and shrinks (ask.tsx). The gap under the box is inside it, so
    the gap comes and goes with it. */
@@ -26,20 +24,16 @@
     border-radius: var(--glass-radius);
     display: flex;
     flex-direction: column;
-    gap: clamp(8px, 1vw, 12px);
+    gap: clamp(12px, 1.5vw, 18px);  /* between one ask and the next */
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     font-size: clamp(13px, 1.3vw, 15px);
     line-height: 1.5;
     overflow-wrap: anywhere;
-    /* The numbers' drifting accent (notes_stage.css), on the box so they all
-       keep one clock: one on each number started with its question, so two
-       numbers showed two colours. */
-    color: #9292d8;
-    animation: an-accentColor 4s linear infinite;
 }
-/* A run that makes no room for a bot (chat_input.js): its tool box starts at
-   the left, so this box does too. */
-.chat-turn.live:not(.cb-room) > .ask-container > .ask-box {
+/* A turn with no bot at all (no run's room, no reply's bot: chat_scroll.js
+   setLiveBot): its tool box starts at the left, so this box does too. A
+   reopened turn keeps the room: its reply has the bot beside it. */
+.chat-turn.live:not(.cb-room):not([data-bot]) > .ask-container > .ask-box {
     margin-left: 0;
 }
 /* Under a full-size stage (Skills) it hides, like the other zones. */
@@ -47,32 +41,35 @@
     visibility: hidden;
 }
 
-.ask-row {
-    display: flex;
-    gap: 8px;
-    align-items: baseline;
-}
-.ask-num {
-    flex: 0 0 auto;
-    min-width: 1.4em;
-    text-align: right;
-    color: inherit;             /* the box's accent */
-    font-weight: 700;
-}
 .ask-question {
-    flex: 1 1 auto;
     min-width: 0;
     color: rgba(40, 40, 40, 0.92);
 }
-/* The answer, under the question's words: the label in the picked row's
-   green (user_choice.css), the words dimmed. */
+/* The answer, under its question: indented, on a rounded L line that drops
+   from under the question to its first line (the shell's output line,
+   globe_shell.css, at this size), a little darker than the question. */
 .ask-answer {
-    margin-left: calc(1.4em + 8px);
-    color: rgba(0, 0, 0, 0.5);
+    position: relative;
+    margin: 0 0 0 0.4em;
+    padding-left: 1.5em;
+    color: rgba(20, 20, 20, 0.96);
+    font-weight: 500;
 }
-.ask-label {
-    color: #168a66;
-    font-weight: 600;
+.ask-answer::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: -0.15em;
+    width: 1em;
+    height: 0.9em;              /* to the middle of its first line (1.5 line) */
+    box-sizing: border-box;
+    border-left: 1.5px solid rgba(0, 0, 0, 0.2);
+    border-bottom: 1.5px solid rgba(0, 0, 0, 0.2);
+    border-bottom-left-radius: 0.5em;
+}
+/* What the user wrote keeps its lines (user_choice.tsx: Alt+Enter). */
+.ask-answer:not(.md) {
+    white-space: pre-wrap;
 }
 /* Not a monospace column here, so code gets a code font (as in the question box). */
 .ask-box .md code {

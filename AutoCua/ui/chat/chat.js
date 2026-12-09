@@ -120,7 +120,15 @@
     // show it like a chat (the reopen view): its earlier turns, then its last
     // request, video and reply in the live turn.
     function openChat(id, list) {
+        // Another chat while a question waits here: its run is saved as waiting
+        // (service.py leave_question), so this chat asks it again when opened.
+        // This chat itself: it is asking already, nothing to do.
+        var asking = !!(window.questionWaiting && window.questionWaiting());
+        if (asking && id === window.currentSessionId) return;
         var seq = ++openSeq;
+        var leave = asking;
+        var left = leave ? fetch('/api/leave-question', { method: 'POST' }).catch(function () {}) : Promise.resolve();
+        if (leave && window.chatInputRestoreIdle) window.chatInputRestoreIdle();
         window.currentSessionId = id;
         var rail = railChats();
         [list, rail].forEach(function (box) {
@@ -138,7 +146,7 @@
         if (window.hideWelcomeHero) window.hideWelcomeHero();   // reopening != empty state
         // Announce the reopen.
         document.dispatchEvent(new CustomEvent('chat:opened', { detail: { id: id } }));
-        fetch('/api/chats/' + encodeURIComponent(id))
+        left.then(function () { return fetch('/api/chats/' + encodeURIComponent(id)); })
             .then(function (r) { return r.json(); })
             .then(function (data) {
                 // Stale response: the user moved on (New chat, another row, the
@@ -166,9 +174,21 @@
                         window.chatScroll.setLiveBot(data.agent_mode);
                     }
                     if (last && window.showUserMessage) window.showUserMessage(last.task || '');
+                    // Its questions and their answers, as its ask box showed them
+                    // (ask.tsx); a question it was left on is asked again below.
+                    var asks = (last && Array.isArray(last.asks)) ? last.asks : [];
+                    var lastAsk = asks[asks.length - 1];
+                    if (last && last.status === 'waiting' && lastAsk && lastAsk.answer_html == null && lastAsk.answer_text == null) {
+                        asks = asks.slice(0, -1);
+                    }
+                    if (window.askRestore) window.askRestore(asks);
                     var reply = last ? (last.done_html || '') : (data.last_done_message_html || '');
+                    if (last && last.status === 'waiting') {
+                        // Its run was left on a question (New chat, another chat,
+                        // the app closed): it asks again, the answer goes on from there.
+                        if (window.chatAskSaved) window.chatAskSaved(last.answer_html || reply, data.agent_mode === 'browser' ? 'browser' : '');
                     // still: no glide to its end, the view opens on the last turn (below).
-                    if (reply && window.showRunReply) window.showRunReply(reply, (last && last.status) || 'success', true);
+                    } else if (reply && window.showRunReply) window.showRunReply(reply, (last && last.status) || 'success', true);
                     // And its video, where it was when the run ended: a Computer
                     // use run's on its stage (run_bot.js). The backend sends
                     // video_url only while that run's video is on disk. Browser and

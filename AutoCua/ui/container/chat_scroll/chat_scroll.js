@@ -21,7 +21,7 @@
 //   • The agent asks (container/ask): the chat goes down with the question,
 //     so the live turn's tools and bot stay in view above the box the user
 //     answers in (keepAsk).
-//   window.chatScroll = { archiveLive, addPast, clear, toLive, toEnd, follow,
+//   window.chatScroll = { archiveLive, addPast, clear, toLive, toEnd, follow, keepEnd,
 //                         setLive, setLiveScreen, setLiveShape, setLiveBot, videoTurn, showVideo }
 // =====================================================================
 (function () {
@@ -294,11 +294,13 @@
         var img = screen && screen.querySelector('.stream-image');
         var vsrc = (video && video.getAttribute('src')) || '';
         var isrc = (img && img.getAttribute('src')) || '';
-        if (!replyEl && !vsrc && !isrc) return null;
+        // A turn left on a question (chat.js) has only that to keep.
+        var askEl = byId('askContainer');
+        var asks = (askEl && !askEl.classList.contains('is-empty')) ? askEl.innerHTML : '';
+        if (!replyEl && !vsrc && !isrc && !asks) return null;
         var top = live.getBoundingClientRect().top;
         var noScreen = live.classList.contains('no-screen');
         var viaEl = byId('userMessageVia');
-        var askEl = byId('askContainer');
         var turn = buildTurn({
             text: msg.textContent,
             via: (viaEl && !viaEl.hidden) ? viaEl.textContent : '',
@@ -313,7 +315,7 @@
             rec: live.dataset.rec || recOf(vsrc),
             msgH: live.style.getPropertyValue('--turn-msg-h'),
             bot: live.dataset.bot || '',
-            asks: (askEl && !askEl.classList.contains('is-empty')) ? askEl.innerHTML : ''
+            asks: asks
         });
         place(turn);
         return { turn: turn, top: top };
@@ -326,6 +328,25 @@
         return (mode === 'computer' || mode === 'browser' || mode === 'mobile') ? mode : '';
     }
 
+    // A turn's questions and their answers (its row's `asks`, service.py),
+    // in the ask box's own markup (container/ask/ask.tsx).
+    function asksHtml(list) {
+        if (!Array.isArray(list) || !list.length) return '';
+        return '<div class="ask-box">' + list.map(function (a) {
+            var answer = '';
+            if (a && a.answer_html != null) {
+                answer = '<div class="ask-answer md">' + a.answer_html + '</div>';
+            } else if (a && a.answer_text != null) {
+                var t = document.createElement('div');
+                t.className = 'ask-answer';
+                t.textContent = String(a.answer_text);
+                answer = t.outerHTML;
+            }
+            return '<div class="ask-item"><div class="ask-question md">' + ((a && a.question_html) || '') +
+                '</div>' + answer + '</div>';
+        }).join('') + '</div>';
+    }
+
     // A reopened chat's turns before its last one (its exchanges rows). A
     // Computer use chat's videos on the stage's background; Browser and iOS
     // turns keep no screen (not even an older Browser recording).
@@ -334,14 +355,19 @@
         if (!past) return;
         (rows || []).forEach(function (x) {
             if (!x) return;
+            var asks = asksHtml(x.asks);
+            // A run left on a question: that question is its last word, in
+            // its ask box (or as its reply, from before asks were saved).
+            var waiting = x.status === 'waiting';
             place(buildTurn({
                 text: x.task || '',
                 stage: mode === 'computer',
                 bot: botOf(mode),
                 video: (mode === 'browser' || mode === 'mobile') ? '' : (x.video_url || ''),
-                reply: x.done_html || '',
-                ended: (x.status || 'success') !== 'success',
-                rec: x.recording || recOf(x.video_url)
+                reply: (waiting && asks) ? null : ((waiting ? x.answer_html : x.done_html) || ''),
+                ended: (x.status || 'success') !== 'success' && !waiting,
+                rec: x.recording || recOf(x.video_url),
+                asks: asks
             }));
         });
         queueFades();
@@ -489,20 +515,29 @@
         followRaf = 0;
     }
 
-    // The agent asked (container/ask/ask.tsx): its question comes in above the
-    // live turn's tools and pushes them and the run's bot down, while the box
-    // the user answers in opens over the chat's bottom (user_choice.tsx), both
+    // The agent asked: the box the user answers in opens over the chat's
+    // bottom with the question in it (user_choice.tsx), and once answered the
+    // question and its answer come in above the live turn's tools
+    // (container/ask/ask.tsx), pushing them and the run's bot down, both
     // 0.34 s. On every frame they move (a ResizeObserver on both, wire), the
     // chat gets room under its end as tall as that box covers it, and goes
     // down as far as it takes for the tools to stay in view above the box:
-    // never so far that the question's top goes out at the top, and never up.
-    // The box closing gives the room back.
-    var askRoom = 0;
+    // never so far that the top of the questions asked before (none yet: of
+    // the tools) goes out at the top, and never up.
+    // The box closing gives the room back. ask_user is answered in the chat
+    // box instead, and the live turn waits as a bubble beside the bot
+    // (.ask-wait, chat_input.js): the chat goes down until that bubble is in
+    // view, always (owner), even when a long question's top goes out. Once the
+    // answer is sent (keepEnd), the screen and the chain come back and the
+    // answer slides in under the question: for that long the chat keeps going
+    // down with them, so they stay in view too.
+    var askRoom = 0, askEndUntil = 0;
     function keepAsk() {
         var sc = byId('chatScroll'), live = byId('liveTurn'), ask = byId('askContainer');
         var strip = byId('agentResponseStrip');
         if (!sc || !live || !ask || !strip) return;
         var asking = !!strip.querySelector('.user-choice');
+        var waiting = live.classList.contains('ask-wait') || performance.now() < askEndUntil;
         var frame = sc.getBoundingClientRect();
         var line = asking ? Math.min(frame.bottom, strip.getBoundingClientRect().top) : frame.bottom;
         var room = Math.max(0, Math.round(frame.bottom - line));
@@ -510,11 +545,18 @@
             askRoom = room;
             sc.style.paddingBottom = room ? 'calc(var(--main-pad) + ' + room + 'px)' : '';
         }
-        if (!asking || ask.classList.contains('is-empty')) return;
+        if (!(asking || waiting)) return;
+        var top = ask.classList.contains('is-empty') ? byId('agentContainer') : ask;
+        if (!top) return;
         var pad = parseFloat(getComputedStyle(sc).paddingTop) || 0;
-        var by = Math.min(live.getBoundingClientRect().bottom - (line - pad),
-                          ask.getBoundingClientRect().top - (frame.top + pad));
+        var down = live.getBoundingClientRect().bottom - (line - pad);
+        var by = waiting ? down : Math.min(down, top.getBoundingClientRect().top - (frame.top + pad));
         if (by > 0.5) sc.scrollTop += by;
+    }
+
+    function keepEnd(ms) {
+        askEndUntil = performance.now() + (ms || 0);
+        keepAsk();
     }
 
     function wire() {
@@ -545,7 +587,7 @@
         // The agent's question and the box the user answers it in (keepAsk).
         if ('ResizeObserver' in window) {
             var askRO = new ResizeObserver(keepAsk);
-            ['askContainer', 'agentResponseStrip'].forEach(function (id) { if (byId(id)) askRO.observe(byId(id)); });
+            ['askContainer', 'agentResponseStrip', 'agentContainer'].forEach(function (id) { if (byId(id)) askRO.observe(byId(id)); });
         }
         // The live turn's message box, once its component has mounted it.
         var live = byId('liveTurn');
@@ -567,6 +609,7 @@
         toLive: toLive,
         toEnd: toEnd,
         follow: follow,
+        keepEnd: keepEnd,
         setLive: setLive,
         setLiveScreen: setLiveScreen,
         setLiveShape: setLiveShape,

@@ -366,22 +366,26 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
   8. A step of its own: never combined with a page action."#, track),
 
         tool("ask_user", &[("value", json!({"type": "string"}))],
-             r#"Ask the user a question, or tell them something they must know, and wait for their reply. The run holds here, with no time limit, until the user answers.
-  1. Format: ask_user {"value": "<your question or information for the user, in Markdown>"}
+             r#"Ask the user for what you are missing to go on with <user_request>, and wait for their answer. The run holds here, with no time limit, until they answer.
+  1. Format: ask_user {"value": "<your question for the user, in Markdown>"}
   2. Examples:
     1. Not clear: ask_user {"value": "You asked me to reorder **the usual** on amazon.com, and your orders page lists many items. Which product do you mean?"}
-    2. Confirmation: ask_user {"value": "The order is ready:\n- **iPhone 16 128GB**, black, **$799**\n- to your saved address\n- paid with the Visa ending **4242**\n\nShall I place it?"}
-    3. Information: ask_user {"value": "amazon.com sent a **6-digit code** to your phone to finish signing in. Type it here and I will enter it."}
-  3. Use it only when the request is not clear and the page cannot settle it, when you need the user's confirmation before a step, or when the user must know something before you go on. Never for progress reports, and never for the final result: that is `done`.
+    2. Missing: ask_user {"value": "amazon.com sent a **6-digit code** to your phone to finish signing in. Type it here and I will enter it."}
+    3. Confirmation: ask_user {"value": "The order is ready:\n- **iPhone 16 128GB**, black, **$799**\n- to your saved address\n- paid with the Visa ending **4242**\n\nShall I place it?"}
+  3. You are not a chat bot: this tool only gets you past what blocks <user_request> and only the user can settle. Everything else you settle yourself, from the request and the page.
+    1. Something is missing: a login the site needs that <vault> does not have, a code sent to their phone, a detail only they know. Ask them to fill it in.
+    2. Something is not clear: the request can be read more than one way and the page cannot settle it. Ask, so it is clear how to go on, or how to redesign the ToDo.
+    3. A step needs their yes first: an order, a payment, a message sent in their name.
   4. When you can name the answers yourself, use `user_choice` instead.
   5. Write `value` for the user, always in Markdown (the chat renders it): plain words, `**bold**` for the names and numbers that matter, a list for several items, and everything they need to answer in one message, in the page's own names and numbers. One question per call.
-  6. The reply comes back as this tool's result. It is ground truth: follow it.
+  6. The answer comes back as this tool's result, and it is ground truth. It fills the gap and nothing more: go on with the same <user_request> from where you stopped, and write the ToDo again (`todo_list`) if the answer changes what is asked. It opens no conversation: no going back over what is answered, no offers of more help, no progress reports, never the final result (that is `done`).
   7. A step of its own: never combined with a page action."#, track),
 
         tool("done", &[("value", json!({"type": "string"}))],
              r#"Ends the loop - the completion tool. Follow <task_completion>: a dedicated final step, never combined with any other action.
   1. Format: done {"value": "<end_to_end_summary>"}
-  2. Example: done {"value": "Opened amazon.com, searched for the iPhone 16 128GB and recorded its price: $799"}"#, track),
+  2. Example: done {"value": "Opened amazon.com, searched for the iPhone 16 128GB and recorded its price: $799"}
+  3. `value` wraps the run up for the user: what you did and what you found, with the names, numbers and links that answer the request."#, track),
     ]);
     tools
 }

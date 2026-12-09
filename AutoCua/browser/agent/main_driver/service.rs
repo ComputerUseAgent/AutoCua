@@ -1051,6 +1051,18 @@ impl AgentService {
         self.state.lock().unwrap().last_messages.clone_ref(py)
     }
 
+    /// The chat's tabs as this request left them, for agent_conversation
+    /// save_run `tabs` (browser.rs session_tabs). None when there are none.
+    #[getter]
+    fn tabs(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let inner = self.scanner.get().inner.clone();
+        let tabs = py.detach(move || inner.lock().map(|s| s.session_tabs()).unwrap_or(Value::Null));
+        if tabs.as_array().is_none_or(|t| t.is_empty()) {
+            return Ok(py.None());
+        }
+        Ok(pythonize::pythonize(py, &tabs)?.unbind())
+    }
+
     #[getter]
     fn speed(&self) -> &str {
         &self.speed
@@ -1148,10 +1160,15 @@ impl AgentService {
                 }
                 is_resumed = true;
                 is_first_iteration = false; // continuation, not a fresh dialogue
-                // Extension mode: a follow-up request starts on the tab in front,
-                // not on a blank one (browser.rs start, front_tab).
-                if let Ok(mut inner) = self.scanner.get().inner.lock() {
-                    inner.set_follow_up(true);
+                // The chat's tabs as the last request left them: the first scan
+                // brings them back (browser.rs keep_tabs).
+                let tabs = prior.call_method1("get", ("tabs",))?;
+                if tabs.is_truthy()? {
+                    if let Ok(tabs) = pythonize::depythonize::<Value>(&tabs) {
+                        if let Ok(mut inner) = self.scanner.get().inner.lock() {
+                            inner.set_session_tabs(&tabs);
+                        }
+                    }
                 }
                 let prior_task = prior.call_method1("get", ("task",))?;
                 if prior_task.is_truthy()? {

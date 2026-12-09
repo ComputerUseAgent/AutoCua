@@ -113,3 +113,65 @@
 @keyframes runReplyIn {
     from { filter: opacity(0); }
 }
+
+/* =====================================================================
+   Waiting for the user's reply (ask_user: chat_input.js puts .ask-wait on
+   the live turn while the chat box is open for the answer). The screen and
+   the tool chain go, and the bottom container is a bubble beside the run's
+   bot, in the reply's place and look: "Waiting for reply" and three dots
+   that swell one after another, breathing. The chain comes back once the
+   answer is sent. The chat goes down to it (chat_scroll.js keepAsk).
+   ===================================================================== */
+.wait-panel {
+    display: none;
+}
+.chat-turn.live.ask-wait > .screen-container {
+    display: none;
+}
+.chat-turn.live.ask-wait > .agent-container:not(.show-reply) {
+    border-color: rgba(0, 0, 0, 0.08);
+    display: block;
+    justify-self: start;
+    align-self: start;
+    width: fit-content;
+    min-height: 0;
+    padding: var(--bl-pad-y) var(--bl-pad-x);
+    animation: runReplyIn 0.35s ease;
+}
+.chat-turn.live.ask-wait > .agent-container:not(.show-reply) > .bl-panel {
+    display: none;
+}
+.chat-turn.live.ask-wait > .agent-container:not(.show-reply) > .wait-panel {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: clamp(13px, 1.3vw, 15px);
+    line-height: 1.5;
+    color: rgba(40, 40, 40, 0.92);
+    white-space: nowrap;
+}
+.wait-dots {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3em;
+    margin-left: 0.55em;
+}
+.wait-dots > span {
+    width: 0.38em;
+    height: 0.38em;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.3;
+    transform: scale(0.6);
+    animation: waitDot 1.4s ease-in-out infinite;
+}
+.wait-dots > span:nth-child(2) { animation-delay: 0.2s; }
+.wait-dots > span:nth-child(3) { animation-delay: 0.4s; }
+@keyframes waitDot {
+    0%, 70%, 100% { opacity: 0.3; transform: scale(0.6); }
+    35% { opacity: 1; transform: scale(1.15); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .wait-dots > span { animation: none; opacity: 0.6; transform: none; }
+}

@@ -2127,6 +2127,7 @@ def send_todo_to_frontend(payload):
 # (agent_conversation/service.py _terminal_message). A Coder terminal shows
 # the answer itself, as it showed it live, without them.
 _DONE_PREFIX = re.compile(r'^(Task completed|Agent stopped before completing|'
+                          r"Waiting for the user's answer|"
                           r'Agent terminated \(error / provider\)):\s*')
 
 
@@ -2141,6 +2142,20 @@ def _render_exchange_html(exchanges):
             x['task_html'] = md_render(x.get('task', ''))
             x['done_html'] = md_render(done)
             x['answer_html'] = md_render(_DONE_PREFIX.sub('', done))
+            # Its questions, as the ask box showed them (container/ask): an
+            # option picked comes as that option's HTML, words written as text.
+            for a in (x.get('asks') or []):
+                if not isinstance(a, dict):
+                    continue
+                options = [str(o) for o in (a.get('options') or [])]
+                a['question_html'] = md_render(str(a.get('question') or ''))
+                answer = a.get('answer') if isinstance(a.get('answer'), dict) else None
+                if answer:
+                    pick = answer.get('pick')
+                    if isinstance(pick, int) and 1 <= pick <= len(options):
+                        a['answer_html'] = md_render_inline(options[pick - 1])
+                    else:
+                        a['answer_text'] = str(answer.get('text') or '')
     return exchanges or []
 
 
@@ -2385,6 +2400,11 @@ def _start_agent_run(data, via=None, hooks=None):
         hooks = hooks or {}
         if via and _run_thread is not None and _run_thread.is_alive():
             return jsonify({'error': 'AutoCua is busy with another task'}), 409
+        # A question still waiting that the page shows no more (it was
+        # reloaded): that run is saved as waiting first, so this task's chat
+        # reads it and goes on from there.
+        if not via:
+            _pause_question(wait=5.0)
         provider = data.get('provider')
         model = data.get('model')
         task = data.get('task')
@@ -2645,14 +2665,26 @@ def _start_agent_run(data, via=None, hooks=None):
                     if hooks.get("cli"):
                         hooks["cli"](event_type, *args)
 
+                # The question the user left waiting (_pause_question): the run
+                # is saved as waiting with it, not as stopped (run_outcome below).
+                left_question = []
+                # This run's questions and the answers, saved with it (save_run
+                # asks=) so a reopened chat shows them as they were (chat.js).
+                run_asks = []
+
                 def ask_in_page(tool, question, options):
                     """The browser agent's user_choice / ask_user (controller/view.rs
                     ask_user): the question in the strip above the chat box
                     (chat_input/user_choice), and the run held, with no time limit,
                     until the user answers there (/api/user-answer). Returns (row
-                    picked, text), or None once the run is stopped."""
+                    picked, text); None once the run is stopped; "paused" once
+                    the user left the question waiting (New chat, another chat,
+                    the app closing): the chat then asks it again when opened
+                    (chat.js), and the answer is its next request."""
                     global _question
-                    waiting = {"event": threading.Event(), "answer": None}
+                    waiting = {"event": threading.Event(), "answer": None, "paused": False, "stop": stop_event}
+                    asked = {"question": question, "options": list(options), "answer": None}
+                    run_asks.append(asked)
                     with _question_lock:
                         _question = waiting
                     box = {"question": md_render(question), "options": [md_render_inline(o) for o in options]}
@@ -2661,7 +2693,13 @@ def _start_agent_run(data, via=None, hooks=None):
                     try:
                         while not stop_event.is_set():
                             if waiting["event"].wait(0.25):
+                                pick, text = waiting["answer"]
+                                asked["answer"] = {"pick": pick, "text": text}
                                 return waiting["answer"]
+                        if waiting["paused"]:
+                            listed = "".join(f"\n{n}. {o}" for n, o in enumerate(options, 1))
+                            left_question.append(question + ("\n" + listed if listed else ""))
+                            return "paused"
                         return None
                     finally:
                         with _question_lock:
@@ -2722,6 +2760,8 @@ def _start_agent_run(data, via=None, hooks=None):
                 run_outcome = agent.process_request(task)
                 if not isinstance(run_outcome, dict):
                     run_outcome = {"status": "success", "message": ""}
+                if left_question:
+                    run_outcome = {"status": "waiting", "message": left_question[-1]}
 
             except Exception as agent_exc:
                 debug_exception("run_agent")
@@ -2758,6 +2798,8 @@ def _start_agent_run(data, via=None, hooks=None):
                         agent_mode=agent_mode_for(run_pkg),     # per-chat lock
                         sub_agent_last_id=getattr(agent, "sub_agent_last_id", None),  # ids keep counting
                         recording=recorder.path.name if recorder else None,  # its video, for reopen
+                        tabs=getattr(agent, "tabs", None),  # browser: its tabs, for the next request
+                        asks=run_asks or None,              # its questions + answers, for reopen
                     )
                 except Exception:
                     debug_exception("persist chat session on finish")
@@ -3888,15 +3930,54 @@ def user_answer():
     return jsonify({'status': 'ok'})
 
 
+def _pause_question(wait=0.0):
+    """The run waiting on a question (ask_in_page) ends saved as waiting with
+    it, not as stopped by the user: the user left it (New chat, another chat,
+    a new task, the app closing). Retired first, so nothing it still sends
+    reaches the page. With wait, until its save is done (at most that many
+    seconds). Returns whether a question was waiting."""
+    global active_agent_session_id
+    with _question_lock:
+        waiting = _question
+    if waiting is None:
+        return False
+    waiting["paused"] = True
+    active_agent_session_id = None
+    waiting["stop"].set()
+    run = _run_thread
+    if wait and run is not None and run is not threading.current_thread():
+        run.join(wait)
+    return True
+
+
+def _pause_question_on_quit():
+    """The window's closing hook: a question still waiting ends saved as
+    waiting (_pause_question), as quitting skips the run's own save. Returns
+    None, so the close is never cancelled."""
+    try:
+        _pause_question(wait=5.0)
+    except Exception:
+        debug_exception("pause question on quit")
+
+
+@app.route('/api/leave-question', methods=['POST'])
+def leave_question():
+    """Another chat opened while this one's question waits (chat.js openChat):
+    the run ends saved as waiting, and this chat asks it again when opened."""
+    return jsonify({'status': 'paused' if _pause_question(wait=5.0) else 'no_question'})
+
+
 @app.route('/api/new-chat', methods=['POST'])
 def new_chat():
     """The user abandoned the live view (New chat). Stop any running agent and
     invalidate its run id so late pushes — the todo/milestone watchers' final
     reads and the run-end agentComplete/Agent-Notes — can't repaint the freshly
     reset UI. The run's memory is still persisted: save_run executes before the
-    session-id push guard in run_agent's finally."""
+    session-id push guard in run_agent's finally. A run waiting on a question
+    is saved as waiting with it (_pause_question)."""
     global active_agent_stop_event, active_agent_session_id
     _stop_run_recording(active_agent_session_id)
+    _pause_question()
     active_agent_session_id = None
     if active_agent_stop_event:
         active_agent_stop_event.set()
@@ -5069,6 +5150,13 @@ def main():
             win.events.closing += run_recorder.finalize_all
         except Exception:
             debug_exception("recording_close_hook")
+
+    # A question still waiting when the app closes: saved as waiting, so the
+    # chat asks it again on the next start. First, while its browser is there.
+    try:
+        win.events.closing += _pause_question_on_quit
+    except Exception:
+        debug_exception("question_close_hook")
 
     # A browser agent still at work when the app closes: it acts on websites
     # and calls the model, so it must not go on with nobody left to report to.
