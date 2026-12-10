@@ -39,13 +39,14 @@ _PACKAGE = Path(__file__).resolve().parent.parent
 # their controller's scratchpad and todo list and their tool registry, vault
 # the saved credentials the phone agents type), then universal_tool, the
 # tools every OS shares (the web tool), and memory_compression, which every
-# agent shares (Python's included), and agent_conversation, the desktop app's
-# saved chats.
+# agent shares (Python's included), agent_conversation, the desktop app's
+# saved chats, and ai_browser, the AI Browser app the left bar's button makes.
 _AGENT_DIRS = (_PACKAGE / "browser", _PACKAGE / "android", _PACKAGE / "coder",
                _PACKAGE / "computer", _PACKAGE / "ios", _PACKAGE / "mac", _PACKAGE / "windows",
                _PACKAGE / "linux", _PACKAGE / "vault", _PACKAGE / "llm_provider",
                _PACKAGE / "universal_tool",
-               _PACKAGE / "memory_compression", _PACKAGE / "agent_conversation")
+               _PACKAGE / "memory_compression", _PACKAGE / "agent_conversation",
+               _PACKAGE / "ai_browser")
 # Agent screen's second desktop (agent_screen/windows/Win_CUA.rs, which lib.rs
 # names by its path) is compiled on Windows only, so it counts on Windows
 # only: on macOS or Linux a newer Win_CUA.rs would call the module stale on

@@ -3,8 +3,8 @@
 //! (android/), the coder (coder/), the computer-use agent (computer/) and the
 //! iPhone agent (ios/agent/). The web tool (universal_tool/web/) and memory
 //! compression (memory_compression/), which every agent shares, Python's
-//! included, and the desktop app's chat memory (agent_conversation/) are
-//! parts of it too.
+//! included, the desktop app's chat memory (agent_conversation/) and the
+//! AI Browser app (ai_browser/) are parts of it too.
 //!
 //! ONE crate for all of them: this file, Cargo.toml, Cargo.lock and build.rs
 //! sit here in AutoCua/, and each agent's sources sit in its own folder,
@@ -2397,6 +2397,26 @@ pub mod agent_conversation {
     }
 }
 
+/// The AI Browser app (AutoCua/ai_browser): what the left bar's AI Browser
+/// button makes, an app of the system's own that runs AutoCua with no window
+/// behind Chrome with the AutoCua extension (service.rs). Each system's own
+/// file, mac.rs, windows.rs and linux.rs, compiles everywhere, so a build on
+/// any one system checks them all, and runs on its own system only.
+/// AutoCua.agent_native.ai_browser for Python (ai_browser/__init__.py).
+pub mod ai_browser {
+    use pyo3::prelude::*;
+
+    pub mod linux;
+    pub mod mac;
+    pub mod service;
+    pub mod windows;
+
+    /// Fills AutoCua.agent_native.ai_browser.
+    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        service::register(m)
+    }
+}
+
 /// Agent screen's second desktop on Windows
 /// (AutoCua/agent_screen/windows/Win_CUA.rs): the desktop itself, its picture
 /// and a program started on it, called from
@@ -2416,7 +2436,7 @@ pub mod agent_screen;
 fn agent_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     let modules = py.import("sys")?.getattr("modules")?;
-    let parts: [(&str, fn(&Bound<'_, PyModule>) -> PyResult<()>); 14] = [
+    let parts: [(&str, fn(&Bound<'_, PyModule>) -> PyResult<()>); 15] = [
         ("browser", browser::register),
         ("android", android::register),
         ("coder", coder::register),
@@ -2431,6 +2451,7 @@ fn agent_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ("universal_tool", universal_tool::register),
         ("memory_compression", memory_compression::register),
         ("agent_conversation", agent_conversation::register),
+        ("ai_browser", ai_browser::register),
     ];
     for (name, register) in parts {
         let part = PyModule::new(py, name)?;

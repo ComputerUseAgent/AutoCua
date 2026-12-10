@@ -4558,6 +4558,28 @@ def open_github():
         return jsonify({'error': 'failed'}), 500
 
 
+@app.route('/api/ai-browser', methods=['POST'])
+def make_ai_browser():
+    """The left bar's AI Browser button (ui/ai_browser/ai_browser.tsx): makes
+    the AI Browser app (AutoCua/ai_browser) for this Python, with this app's
+    data folder, .env and working folder, and keeps it in the dock (macOS,
+    GNOME). Opening it runs this module with no window (--ai-browser,
+    _run_ai_browser) behind Chrome with the extension. Made again on each
+    press. Not in a packaged build: there is no Python to start it with."""
+    if IS_COMPILED:
+        return jsonify({'error': 'not in this build'}), 400
+    try:
+        import AutoCua
+        from AutoCua import env_file
+        from AutoCua.ai_browser import create_app
+        made = create_app(sys.executable, os.getcwd(), str(data_root()), str(env_file()),
+                          str(Path(AutoCua.__file__).resolve().parent.parent))
+        return jsonify({'status': 'ok', **made})
+    except Exception as e:
+        debug_exception("ai_browser")
+        return jsonify({'error': str(e)}), 500
+
+
 # =============================================================================
 # Flask routes — skills (the Skills stage's Computer-use tab: list / preview /
 # delete the active platform's AutoCua_data/skills/<platform>/*.md — the user's
@@ -5458,6 +5480,106 @@ def _opt_out_of_app_nap():
 
 
 # =============================================================================
+# The AI Browser app (AutoCua/ai_browser): this module with no window
+# =============================================================================
+def _run_ai_browser():
+    """--ai-browser: the AI Browser app the left bar's button makes
+    (/api/ai-browser), started from its icon. This process with no window,
+    the way a terminal runs it: the person's own Chrome with the AutoCua
+    extension, taken as a run takes it (Bridge.take_chrome), and the app's
+    line that answers the extension's side panel (_start_idle_bridge), for
+    as long as that Chrome is open. No Flask, no Telegram. A second start
+    while one runs brings Chrome forward and ends; so does a click on its
+    Dock icon on macOS (a reopen). What it prints goes to its log
+    (ai_browser.log beside launch.py). `--profile DIR`: Chrome on that user
+    data folder in place of the person's own (tests)."""
+    from AutoCua.ai_browser import (bring_chrome_forward, chrome_running, hold_instance,
+                                    log_file, show_error)
+    profile = None
+    if "--profile" in sys.argv[:-1]:
+        profile = sys.argv[sys.argv.index("--profile") + 1]
+    if not hold_instance():
+        if chrome_running(profile):
+            bring_chrome_forward(profile)
+        return
+    _ai_browser_log(log_file())
+    _opt_out_of_app_nap()
+    try:
+        from AutoCua.browser.agent import Bridge
+        bridge = Bridge()
+        # The line only after Bridge(): both stage the extension, and two stagings at
+        # once in one process share their temp folder (stage_bridge.rs names it by pid),
+        # so after an extension edit one of them failed. Staged now, the line's is a no-op.
+        threading.Thread(target=_start_idle_bridge, daemon=True).start()
+        bridge.take_chrome(profile)
+        # Its line and the run lock go with it: the panel's chats come in.
+        del bridge
+    except Exception as e:
+        print(f"AI Browser: Chrome could not open with the extension: {e}", flush=True)
+        show_error("AI Browser", f"Chrome could not open with the AutoCua extension.\n\n{e}")
+        _stop_idle_bridge()
+        return
+    print("AI Browser: Chrome is open with the AutoCua extension.", flush=True)
+
+    def until_chrome_closes():
+        # Gone at three looks in a row, 2 s apart: a run that quits Chrome and
+        # starts it again (take_chrome) has not closed it. Then the extension's
+        # task stops (its chat is saved) and the line goes.
+        gone = 0
+        while gone < 3:
+            time.sleep(2)
+            gone = 0 if chrome_running(profile) else gone + 1
+        print("AI Browser: Chrome closed.", flush=True)
+        _extension_stop({"session_id": _ext_current})
+        task = _ext_thread
+        if task is not None:
+            task.join(10)
+        _stop_idle_bridge()
+        os._exit(0)
+
+    if not IS_MAC:
+        until_chrome_closes()
+        return
+    threading.Thread(target=until_chrome_closes, daemon=True).start()
+    from AppKit import NSApplication, NSObject
+
+    class AIBrowserReopen(NSObject):
+        # A click on the Dock icon while this runs.
+        def applicationShouldHandleReopen_hasVisibleWindows_(self, ns_app, visible):
+            try:
+                if chrome_running(profile):
+                    bring_chrome_forward(profile)
+            except Exception as e:
+                print(f"AI Browser: Chrome could not come forward: {e}", flush=True)
+            return False
+
+    ns_app = NSApplication.sharedApplication()
+    ns_app.setActivationPolicy_(1)      # NSApplicationActivationPolicyAccessory
+    reopen = AIBrowserReopen.alloc().init()     # the app holds its delegate weakly
+    ns_app.setDelegate_(reopen)
+    ns_app.run()
+
+
+def _ai_browser_log(path):
+    """What the AI Browser prints, into its log, a terminal's place: its
+    streams' files are pointed at the log (its Rust's prints with them on
+    macOS and Linux), never wrapped again (the stream setup at the top), and
+    written line by line, as the process ends with os._exit."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    except OSError:
+        return
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+            os.dup2(fd, stream.fileno())
+            stream.reconfigure(line_buffering=True)
+        except (AttributeError, OSError, ValueError):
+            pass
+    os.close(fd)
+
+
+# =============================================================================
 # main()
 # =============================================================================
 def main():
@@ -5472,6 +5594,11 @@ def main():
             _run_subprocess_banner()
         except Exception:
             debug_exception("Banner mode")
+        return
+
+    # The AI Browser app, started from its icon: no window, nothing below.
+    if "--ai-browser" in sys.argv:
+        _run_ai_browser()
         return
 
 

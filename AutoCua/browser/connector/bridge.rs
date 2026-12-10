@@ -241,7 +241,7 @@ pub fn launch_chrome(
 
 /// The .app bundle the browser binary `binary` lives in (its `Contents/MacOS/...`
 /// executable), or None for a bare binary.
-fn app_bundle(binary: &Path) -> Option<PathBuf> {
+pub(crate) fn app_bundle(binary: &Path) -> Option<PathBuf> {
     binary
         .ancestors()
         .find(|p| p.extension().is_some_and(|e| e == "app"))
@@ -1045,16 +1045,72 @@ fn nap(stop: &AtomicBool, wait: Duration) {
     }
 }
 
+/// Who has the app's line (`take_app_line`).
+enum AppLine {
+    /// This process: the lock is held for as long as this lives (held, never read).
+    Ours(#[allow(dead_code)] File),
+    /// Another process.
+    Other,
+    /// No lock could be had at all (the folder cannot be written): the line opens
+    /// as it did before there was one.
+    NoLock,
+}
+
+/// Take the app's line, one process's at a time (~/.AutoCua/AutoCuaBridge.app.lock):
+/// the desktop app's or the AI Browser's (AutoCua/ai_browser), which run apart. The
+/// side panel talks to the first app's line open, and each process knows only its
+/// own tasks, so two lines would answer one panel by turns.
+fn take_app_line() -> AppLine {
+    let dest = stage_bridge::default_dest();
+    let dir = dest.parent().map(Path::to_path_buf).unwrap_or_else(|| dest.clone());
+    let file = fs::create_dir_all(&dir).and_then(|_| {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("AutoCuaBridge.app.lock"))
+    });
+    let Ok(file) = file else { return AppLine::NoLock };
+    match file.try_lock() {
+        Ok(()) => AppLine::Ours(file),
+        Err(std::fs::TryLockError::WouldBlock) => AppLine::Other,
+        Err(std::fs::TryLockError::Error(_)) => AppLine::NoLock,
+    }
+}
+
 /// The app's own line to the extension, for as long as the app is open, runs or no
 /// runs: a bridge that asks the browser nothing and answers what the extension sends
 /// by itself (`stash`: the side panel's requests, its Scan button's save). Opened again
-/// when it could not open, and listed again when config.json lost it. Never touches
-/// Python: the app may be on its way out.
+/// when it could not open, and listed again when config.json lost it. Opened only
+/// once this process has the app's line (`take_app_line`): while another has it, this
+/// one waits, and takes it over when that one closes. Never touches Python: the app
+/// may be on its way out.
 fn idle_serve(src: PathBuf, dest: PathBuf, stop: Arc<AtomicBool>) {
+    // Before the bridge, so it goes after it: the line is off config.json before
+    // another process can take it.
+    let mut owner: Option<AppLine> = None;
     let mut bridge: Option<Bridge> = None;
     let mut checked = Instant::now();
     let mut failed = false;
+    let mut waited = false;
     while !stop.load(Ordering::Relaxed) {
+        if owner.is_none() {
+            match take_app_line() {
+                AppLine::Other => {
+                    if !waited {
+                        println!(
+                            "Another AutoCua has the extension's chat line (the app or AI Browser): \
+                             this one takes it when that one closes."
+                        );
+                        waited = true;
+                    }
+                    nap(&stop, Duration::from_secs(2));
+                    continue;
+                }
+                line => owner = Some(line),
+            }
+        }
         let b = match bridge.as_mut() {
             Some(b) => b,
             None => match Bridge::open_with(&src, &dest, false) {
