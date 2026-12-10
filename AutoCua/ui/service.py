@@ -3288,8 +3288,11 @@ def _extension_status(req):
 
     And the panel's History: with `history`, the extension's saved chats
     (_ext_chats); with `open`, the one its session_id names, to show again
-    (_ext_open). A store that cannot be read is a ValueError, said to the
+    (_ext_open); with `download`, that one written to the Downloads folder
+    (_ext_download). A store that cannot be read is a ValueError, said to the
     panel."""
+    if req.get("download"):
+        return _ext_download(req.get("session_id"))
     if req.get("history") or req.get("open"):
         try:
             if req.get("history"):
@@ -3329,6 +3332,26 @@ def _ext_chats():
     epoch. The app's own chats are not in it."""
     return [{"id": c.get("id"), "title": c.get("name") or "New chat", "at": c.get("updated_at") or 0}
             for c in conversation.list_sessions() if c.get("agent_mode") == _EXT_MODE]
+
+
+def _ext_download(sid):
+    """The panel's Download conversation (a chat's ⋯ in its History): the
+    agent's memory of one of the extension's saved chats written to the
+    Downloads folder, as the app's own Download conversation writes one of
+    its chats (download_chat): memory_log.txt, what the model was sent. The
+    path, or a ValueError said to the panel: no such chat (or one of the
+    app's), nothing saved for it yet, or a store or file that failed."""
+    try:
+        data = _ext_chat(sid)
+        path = conversation.export_to_downloads(sid) if data else None
+    except Exception:
+        debug_exception("extension download")
+        raise ValueError("the app could not save the conversation")
+    if not data:
+        raise ValueError("the chat is gone")
+    if not path:
+        raise ValueError("nothing is saved for this chat yet")
+    return {"path": path}
 
 
 def _ext_said(done):

@@ -1818,10 +1818,11 @@ function toolsCursorCall(op, x, y, text) {
 /// browser.rs cursor_to / cursor_press / cursor_sync / cursor_say / cursor_hide, and the
 /// scraping-mode look (scrape_glow_on / _sync / _off) with the data its card streams
 /// (scrape_feed, in `text`). `to` addresses the driven tab and answers whether the arrow
-/// moved; the others reach every tab and wait for none of them, since a click can navigate
-/// and a run can span tabs. The scraping look comes addressed (`only`) to the one tab being
-/// read.
-async function toolsCursor(msg) {
+/// moved; the others reach every tab of this agent's (`line`) and wait for none of them,
+/// since a click can navigate and a run can span tabs. Never the person's other tabs and
+/// windows: the arrow is drawn only where the agent works (owner, 2026-12-10). The
+/// scraping look comes addressed (`only`) to the one tab being read.
+async function toolsCursor(msg, line) {
   const op = String(msg.op || "");
   const x = typeof msg.x === "number" ? Math.round(msg.x * 10) / 10 : null;
   const y = typeof msg.y === "number" ? Math.round(msg.y * 10) / 10 : null;
@@ -1834,7 +1835,7 @@ async function toolsCursor(msg) {
   // single-tab mode: this agent's tab only (browser.rs reaches its own sessions only)
   const tabs = msg.only && typeof msg.tabId === "number"
     ? [await chrome.tabs.get(msg.tabId)]
-    : await chrome.tabs.query({});
+    : (await chrome.tabs.query({})).filter((t) => toolsOurs.get(t.id) === line);
   for (const t of tabs.filter(toolsScriptable)) {
     toolsRunInPage(t.id, toolsCursorCall, [op, x, y, text]).catch(() => {});
   }
@@ -1959,7 +1960,7 @@ async function toolsHandle(msg, line) {
       return { settled: await toolsSettle(tab.id) };
     }
     case "cursor":
-      return toolsCursor(msg);
+      return toolsCursor(msg, line);
     case "frame": {
       // browser.rs scrape_frame: the page as it is, for the app's picture on a step of
       // scraping mode, when no scan runs. Photographed the way a scan photographs it

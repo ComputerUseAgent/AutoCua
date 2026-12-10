@@ -2,11 +2,12 @@
 // ToolAnimation.tsx, written out in plain JavaScript because the extension runs no React.
 // For each Browser tool: a grey icon, a stack of SVG layers that CSS moves by transform
 // and opacity only (the GPU does the work, no frame loop), and its 20 lines. A line slides
-// in and shines twice. The thinking state (`thinking`, not a tool): the breathing orb (one
-// small canvas at 30 fps) and its 20 lines. The file's icons, CSS, timings and lines are
+// in and shines twice. The two states that are not tools, each with its 20 lines: loading
+// (`waiting`, the file's key), the Waiting loader, all CSS; and thinking (`thinking`), the
+// breathing orb, one small canvas at 30 fps. The file's icons, CSS, timings and lines are
 // here as they are; only what React did is plain DOM below, and each part's CSS goes into
-// the page once instead of in a <style> with every icon. Left out: Waiting, the rotating
-// StatusText (the panel changes the lines itself, LINE_MS apart) and the gallery.
+// the page once instead of in a <style> with every icon. Left out: the rotating StatusText
+// (the panel changes the lines itself, LINE_MS apart) and the gallery.
 window.ToolLogo = (() => {
 "use strict";
 
@@ -14,15 +15,48 @@ const GREY = "#7A7A7A";
 const WHITE = "#FFFFFF";
 
 /* ------------------------------------------------------------------ */
+/* Waiting                                                             */
+/* ------------------------------------------------------------------ */
+
+// Based on a loader from Uiverse.io by SchawnnahJ, in one grey.
+//
+// The original animates width and box-shadow, which repaints every frame.
+// Here each of its four pills is built from two round caps and a middle bar
+// that only move and stretch with transform, so the GPU does all the work.
+// The four pills are one pill rotated 0, 90, 180 and 270 degrees.
+
+const WAITING_CSS = `
+.waiting{position:relative;display:inline-block;flex-shrink:0;width:2.5em;height:2.5em;transform:rotate(165deg)}
+.waiting-arm{position:absolute;inset:0;opacity:.75}
+.waiting-arm:nth-of-type(2){transform:rotate(90deg)}
+.waiting-arm:nth-of-type(3){transform:rotate(180deg)}
+.waiting-arm:nth-of-type(4){transform:rotate(270deg)}
+.waiting-arm>i{--t:var(--waiting-thick,.3em);position:absolute;left:50%;top:50%;width:var(--t);height:var(--t);margin:calc(var(--t) / -2) 0 0 calc(var(--t) / -2);background:currentColor;will-change:transform;animation:2s infinite;animation-duration:var(--waiting-speed,2s)}
+.waiting-arm>i:nth-child(1){border-radius:50%;animation-name:waiting-cap-a}
+.waiting-arm>i:nth-child(2){border-radius:50%;animation-name:waiting-cap-b}
+.waiting-arm>i:nth-child(3){width:1em;margin-left:-.5em;animation-name:waiting-bar}
+.waiting[data-paused] i{animation-play-state:paused}
+@keyframes waiting-cap-a{0%{transform:translate(1em,-.5em)}35%{transform:translate(-1em,-.5em)}70%{transform:translate(-1em,-.5em)}100%{transform:translate(1em,-.5em)}}
+@keyframes waiting-cap-b{0%{transform:translate(1em,-.5em)}35%{transform:translate(1em,-.5em)}70%{transform:translate(-1em,-.5em)}100%{transform:translate(1em,-.5em)}}
+@keyframes waiting-bar{0%{transform:translate(1em,-.5em) scaleX(0)}35%{transform:translate(0,-.5em) scaleX(2)}70%{transform:translate(-1em,-.5em) scaleX(0)}100%{transform:translate(1em,-.5em) scaleX(0)}}
+@media (prefers-reduced-motion:reduce){.waiting i{animation-play-state:paused;animation-delay:calc(var(--waiting-speed,2s) * -0.35)}}
+`;
+
+/* ------------------------------------------------------------------ */
 /* Breathing orb                                                       */
 /* ------------------------------------------------------------------ */
 
-// The original's tuned presets for the breathing state.
+// The original's tuned presets for the breathing state, plus `spread`: how far
+// the lanes fan out from the ring, which sets how long each spoke is. The
+// original used 0.375 at 64 and less below; longer spokes read better small.
 const ORB_PRESETS = {
-  64: { speed: 3.24, count: 0.25, scale: 0.956, bandMul: 3.627, wobMul: 0.368 },
-  32: { speed: 3.5517, count: 0.0678, scale: 1.31, bandMul: 3.8265, wobMul: 0.4751 },
-  20: { speed: 3.78, count: 0.028, scale: 1.622, bandMul: 3.968, wobMul: 0.565 },
+  64: { speed: 3.24, count: 0.25, scale: 0.956, bandMul: 3.627, wobMul: 0.368, spread: 0.6 },
+  32: { speed: 3.5517, count: 0.0678, scale: 1.31, bandMul: 3.8265, wobMul: 0.4751, spread: 0.72 },
+  20: { speed: 3.78, count: 0.028, scale: 1.622, bandMul: 3.968, wobMul: 0.565, spread: 0.78 },
 };
+
+// Ring radius as a share of half the box. The original used 0.78.
+const ORB_RADIUS = 0.88;
 
 const TAU = Math.PI * 2;
 const REDUCED_MOTION_T = 0.6;
@@ -43,7 +77,7 @@ function orbGeometry(D) {
   const segs = Math.max(2, Math.round(88 * rt));
   const n = lanes * segs;
   const C = D / 2;
-  const R = C * 0.78;
+  const R = C * ORB_RADIUS;
   const wobMul = p.wobMul;
 
   const tilt = 0.3;
@@ -75,7 +109,7 @@ function orbGeometry(D) {
 
   let i = 0;
   for (let w = 0; w < lanes; w++) {
-    const laneOff = (w - mid) * 0.075;
+    const laneOff = ((w - mid) / Math.max(1, mid)) * p.spread;
     const edge = Math.abs(w - mid) / Math.max(1, mid);
     for (let s = 0; s < segs; s++) {
       const a = (s / segs) * TAU;
@@ -593,20 +627,19 @@ const TOOL_ICON_DEFS = {
     ],
   },
 
-  // A speech bubble hops and its question mark wiggles.
+  // Three dots bounce in turn inside a speech bubble, waiting for the user's reply.
   ask_user: {
-    dur: 2.6,
-    still: 0.6,
+    dur: 1.8,
+    still: 0.15,
     layers: [
       {
         draw: `<path d="M6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H11l-4 4v-4h-.5A2.5 2.5 0 0 1 4 13.5v-8A2.5 2.5 0 0 1 6.5 3z"/>`,
-        frames: `0%{transform:none}8%{transform:${T(0, -0.8)}}16%,100%{transform:none}`,
       },
-      {
-        draw: `<path d="M9.8 7.4a2.3 2.3 0 0 1 4.4 1c0 1.5-2.2 1.9-2.2 3.2"/><path d="M12 14.2h.01"/>`,
-        origin: O(12, 14),
-        frames: `0%,40%,100%{transform:none}8%{transform:${T(0, -0.8)} rotate(-14deg)}16%{transform:rotate(10deg)}24%{transform:rotate(-6deg)}32%{transform:rotate(3deg)}`,
-      },
+      ...[8.5, 12, 15.5].map((cx, i) => ({
+        draw: `<circle cx="${cx}" cy="9.5" r="1.35" fill="currentColor" stroke="none"/>`,
+        ease: "ease-in-out",
+        frames: `0%,${i * 14}%{transform:none;opacity:.4}${i * 14 + 14}%{transform:${T(0, -1.6)};opacity:1}${i * 14 + 28}%,100%{transform:none;opacity:.4}`,
+      })),
     ],
   },
 
@@ -681,6 +714,29 @@ const STATUS_CSS = `
 /* ------------------------------------------------------------------ */
 /* Lines                                                               */
 /* ------------------------------------------------------------------ */
+
+const LOADING_LINES = [
+  "Loading",
+  "Getting things ready",
+  "Fetching your data",
+  "Connecting",
+  "Syncing files",
+  "Preparing workspace",
+  "Loading resources",
+  "Downloading updates",
+  "Setting things up",
+  "Warming up",
+  "Opening project",
+  "Gathering files",
+  "Checking connection",
+  "Loading settings",
+  "Unpacking assets",
+  "Starting services",
+  "Building the view",
+  "Restoring session",
+  "Almost there",
+  "Finishing up",
+];
 
 const THINKING_LINES = [
   "Thinking",
@@ -943,8 +999,8 @@ const TOOL_LINES = {
 /* The page: what the file's React components render, as plain DOM    */
 /* ------------------------------------------------------------------ */
 
-// Every line, by tool name, and the thinking state's (`thinking`, not a tool).
-const LINES = { ...TOOL_LINES, todo_list: TODO_LIST_LINES, update_todo: UPDATE_TODO_LINES, rewrite_todo: REWRITE_TODO_LINES, thinking: THINKING_LINES };
+// Every line, by tool name, and the two states' that are not tools (`waiting`, `thinking`).
+const LINES = { ...TOOL_LINES, todo_list: TODO_LIST_LINES, update_todo: UPDATE_TODO_LINES, rewrite_todo: REWRITE_TODO_LINES, waiting: LOADING_LINES, thinking: THINKING_LINES };
 const TODO_KIND = { todo_list: "list", update_todo: "update", rewrite_todo: "rewrite" };
 
 // One <style> for every part's CSS, each part's the first time it is used.
@@ -984,6 +1040,17 @@ function todoIcon(kind, size) {
     (kind === "update" ? `<i class="todo-fill r${r}" style="top:${y - 1.2}em"></i><i class="todo-tick r${r}" style="top:${y - 0.8}em"></i>` : "") +
     `<i class="todo-line r${r}" style="top:${y - 0.45}em;width:${TODO_LINE_W[r]}em"></i>` +
     (kind === "rewrite" ? `<i class="todo-caret r${r}" style="top:${y - 1}em"></i>` : "")).join("");
+  return el;
+}
+
+// Waiting, the same way: four arms of two caps and a bar each, the CSS moving them.
+function waiting(size = 40, color = GREY, speed = 2) {
+  addCss("waiting", WAITING_CSS);
+  const el = document.createElement("span");
+  el.setAttribute("aria-hidden", "true");
+  el.className = "waiting";
+  el.setAttribute("style", `font-size:${size / 2.5}px;color:${color};--waiting-speed:${speed}s`);
+  el.innerHTML = '<span class="waiting-arm"><i></i><i></i><i></i></span>'.repeat(4);
   return el;
 }
 
@@ -1077,13 +1144,14 @@ function breathingOrb(size = 96, color = GREY, speed = 1, fps = 30) {
   return cv;
 }
 
-// Whether a tool (by its name) has an icon and lines; `thinking` too.
+// Whether a tool (by its name) has an icon and lines; `waiting` and `thinking` too.
 const has = (name) => Object.prototype.hasOwnProperty.call(LINES, name);
 
-// A tool's icon, `size` px square (for `thinking`, the breathing orb); null for a tool it
-// does not know.
+// A tool's icon, `size` px square (for `waiting`, the Waiting loader; for `thinking`, the
+// breathing orb); null for a tool it does not know.
 function icon(name, size = 32) {
   if (!has(name)) return null;
+  if (name === "waiting") return waiting(size);
   if (name === "thinking") return breathingOrb(size);
   return TODO_KIND[name] ? todoIcon(TODO_KIND[name], size) : toolIcon(name, size);
 }

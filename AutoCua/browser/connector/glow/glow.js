@@ -1200,6 +1200,9 @@
     }
     if (styleEl) styleEl.remove();
     if (mo) mo.disconnect();
+    // Where the arrow was goes too: kept, a reload during a later run brought the arrow
+    // back in a tab the agent no longer works in (recall, below).
+    try { window.sessionStorage.removeItem(STORE); } catch (e) {}
     window.__AutoCuaOverlay = 0;
   };
 

@@ -3,11 +3,12 @@
 // What is typed goes to the AutoCua app (background.js, over the app's line), which
 // runs it as a Browser task. Meanwhile the box is locked as the app's is while its run
 // goes, with the app's stop orb, and the round head of the app's terminal mode is under
-// the message, with what the agent does in a box on its right (thinking, or the tool it
-// called); at the end the agent's reply comes in on the left and the head goes, or the
+// the message, with what the agent does in a box on its right (loading at first, then
+// thinking, or the tool it called); at the end the agent's reply comes in on the left and the head goes, or the
 // head goes and its question grows in that box, on the left. Under the text, the app's
 // token meter. Each chat is saved in the app, and History brings one back. Scan shows
-// the page as the extension's scanner reads it.
+// the page as the extension's scanner reads it, in a view of its own over the chat; Scan
+// again goes back to the chat.
 const $ = (id) => document.getElementById(id);
 const form = $("composer");
 const text = $("text");
@@ -119,10 +120,17 @@ const row = (text, { on, add, bin, dot, title } = {}) => {
   return b;
 };
 
+// The ⋯ menu of a chat in History (openChatMenu), open or null.
+let chatMenu = null;
+const closeChatMenu = () => {
+  if (chatMenu) chatMenu.remove();
+  chatMenu = null;
+};
 const closeMenus = () => {
   $("provider-menu").hidden = true;
   $("model-menu").hidden = true;
   $("history-menu").hidden = true;
+  closeChatMenu();
 };
 // A menu opens at once on the lists the panel has (Loading only the first time,
 // before any answer), and fills again if the app's answer changes them, unless a
@@ -295,11 +303,14 @@ let chatNo = 0;
 // task and goes at its end, and when the task asks you something. Calm: always grey, its
 // eyes always slow (owner: no colour). The box (`box`) shows what the agent does now: an
 // icon (tool_logo.js, `logo`) and a line (`say`; `last`, the line shown last), sliding in
-// and shining. While it thinks (`thinking`), the breathing orb, with a new thinking line
-// every LINE_MS (`spin`); the tool it called, with one of that tool's lines at random.
+// and shining. First, while the task starts, loading: the Waiting loader, with the next
+// loading line every LINE_MS (`spin`), in the file's order from its first (`lineN`); then
+// at each step, thinking: the breathing orb, a new thinking line every LINE_MS; and the
+// tool it called, with one of that tool's lines at random. `state`: the one shown.
 // `asking`: the box holds a question. New chat takes them away with the chat.
-let sphere = null; // {row, head, box, logo, say, last, thinking, spin, asking}
+let sphere = null; // {row, head, box, logo, say, last, state, lineN, spin, asking}
 const THINKING = "thinking";
+const LOADING = "waiting"; // the file's key for its loading state
 const make = (tag, className, props) => Object.assign(document.createElement(tag), { className, ...props });
 const newHead = (s) => {
   const canvas = document.createElement("canvas");
@@ -314,7 +325,7 @@ const newBox = (s) => {
   box.firstChild.append(logo, say);
   s.row.append(box);
   clearInterval(s.spin);
-  Object.assign(s, { box, logo, say, thinking: false, spin: null, asking: false });
+  Object.assign(s, { box, logo, say, state: null, lineN: 0, spin: null, asking: false });
 };
 const sphereLast = () => {
   if (!sphere) {
@@ -371,26 +382,34 @@ const sayLine = (s, words) => {
   s.say.append(window.ToolLogo.statusLine(words));
 };
 // A tool the agent called, with one of its lines (never the same line twice in a row), or
-// its thinking: each step starts with it, and it comes back after the step's tools; its
-// lines go on changing for as long as it thinks. A tool with no icon in tool_logo.js
-// leaves the box as it is.
+// one of the two states that last: loading, from the task's start till its first step,
+// its lines in the file's order (as its StatusText shows them); and thinking, each step
+// starting with it and coming back after the step's tools. A state's lines go on changing
+// for as long as it lasts. A tool with no icon in tool_logo.js leaves the box as it is.
+const lasts = (name) => name === LOADING || name === THINKING;
+const nextLine = (s, name) => {
+  if (name !== LOADING) return window.ToolLogo.line(name, s.last);
+  const list = window.ToolLogo.LINES[LOADING];
+  return list[s.lineN++ % list.length];
+};
 const showTool = (t) => {
   const s = sphere;
   if (!s || s.asking || !window.ToolLogo.has(t.name)) return;
-  const thinking = t.name === THINKING;
-  if (thinking && s.thinking) return;
-  s.thinking = thinking;
+  if (lasts(t.name) && s.state === t.name) return;
+  s.state = t.name;
+  s.lineN = 0;
   clearInterval(s.spin);
-  s.spin = thinking ? setInterval(() => sayLine(s, window.ToolLogo.line(THINKING, s.last)), window.ToolLogo.LINE_MS) : null;
+  s.spin = lasts(t.name) ? setInterval(() => sayLine(s, nextLine(s, t.name)), window.ToolLogo.LINE_MS) : null;
   iconTo(s, t.name);
-  sayLine(s, window.ToolLogo.line(t.name, s.last));
+  sayLine(s, nextLine(s, t.name));
   s.box.classList.add("on");
 };
 
 // What the app says the task did (its status's `tools`, numbered from the task's first:
 // each tool it called, and `thinking` at each step's start), each shown in turn, a beat
-// apart, as the app's chain plays a turn's tools; a tool stays a while longer before the
-// thinking comes back over it (`held`: till its line has slid in and shone once). When
+// apart, as the app's chain plays a turn's tools; a tool, and the loading the task starts
+// with, stays a while longer before the thinking comes over it (`held`: till its line has
+// slid in and shone once). When
 // more come than the beats keep up with, the oldest of those waiting go (four wait at
 // most: a step's three tools and the next step's thinking).
 const TOOL_GAP_MS = 500;
@@ -546,7 +565,7 @@ const askIn = ({ question, options: given }) => {
   }
   glide(() => {
     s.asking = true;
-    s.thinking = false;
+    s.state = null;
     clearInterval(s.spin);
     canvas?.classList.add("leaving");
     iconTo(s, options.length ? "user_choice" : "ask_user");
@@ -570,8 +589,9 @@ const askIn = ({ question, options: given }) => {
 // The answer (send): under the question on the app's rounded L line (an option as the
 // app's Markdown made it, what was typed as it was typed). The box stays where it is with
 // the two, on the replies' line, the tool that asked and its line going (it waits no
-// more), and the task goes on: the head comes back under them with a new box, thinking,
-// as the app's ask box stays above its tool box and the run's bot.
+// more), and the task goes on: the head comes back under them with a new box, loading
+// first as at any task's start, as the app's ask box stays above its tool box and the
+// run's bot.
 const answer = (value, html) => {
   const s = sphere;
   const box = s.box;
@@ -594,7 +614,7 @@ const answer = (value, html) => {
     messages.insertBefore(box, s.row);
     newHead(s);
     newBox(s);
-    showTool({ name: THINKING });
+    showTool({ name: LOADING });
     messages.scrollTop = endOf();
   }, [box, q]);
   reveal(box, from);
@@ -671,13 +691,15 @@ const newRun = (fields) => ({ sid: null, seq: 0, no: chatNo, stopping: false, fa
 
 // The box locked, as the app's when its run starts (chat_input.js beginRun): it folds
 // to one row, the Model button dims, the picker holds still, and the send orb goes and
-// the stop orb comes (not for a task already stopping).
+// the stop orb comes (not for a task already stopping). A scan on show goes, back to the
+// chat (Scan, which would take it away, is off now).
 const lockBox = (stopOrb = true) => {
   closeMenus();
   openStrip(false);
   holdEnd();
   text.disabled = true;
   scanBtn.disabled = true;
+  closeScan();
   form.classList.add("agent-active");
   strip.classList.add("active");
   tell(sendFrame, "sendbtn:hide");
@@ -787,7 +809,7 @@ const unsend = (mine) => {
   restoreIdle(false);
   mine.bubble?.remove();
   sphereOff();
-  if (!messages.querySelector(":scope > .msg, :scope > .note, :scope > .tool-box, :scope > .scan")) messages.prepend(hint);
+  if (!messages.querySelector(":scope > .msg, :scope > .note, :scope > .tool-box")) messages.prepend(hint);
   if (!text.value) {
     text.value = mine.back;
     fit();
@@ -858,9 +880,11 @@ const afterDying = async (mine) => {
 
 // The chat emptied, for a new one (New chat) or one from History (openChat): a task
 // running is let go of, the head and a question waiting go, and the token meter empties
-// and hides, as the app's New chat does to its ring.
+// and hides, as the app's New chat does to its ring. A scan on show goes, so the chat
+// shows.
 const clearChat = () => {
   letGo();
+  closeScan();
   session = null;
   chatNo++;
   dropSphere();
@@ -876,10 +900,31 @@ const clearChat = () => {
 $("new-chat").addEventListener("click", () => clearChat());
 
 // Scan (the round button by the AI provider): the page beside the panel, read by the
-// extension's own scanner as the agent reads it (background.js panelScan), comes into the
-// chat as a card: how long the scan took and its parts, the summary line, where the app
-// saved it (debug/iteration_N/), the picture with the marks and the element tree. Off
-// while a task runs (lockBox); a scan that ends after a New chat shows nowhere.
+// extension's own scanner as the agent reads it (background.js panelScan), shown in a view
+// of its own over the chat, not in the chat (owner): how long the scan took and its parts,
+// the summary line, where the app saved it (debug/iteration_N/), the picture with the
+// marks and the element tree. Scan again takes it away, back to the chat, as New chat or a
+// chat from History do. Off while a task runs (lockBox); a scan that ends after a New
+// chat, or once a task has started, shows nowhere.
+const scanView = $("scan-view");
+const scanFrame = scanView.firstElementChild;
+// What the view covers takes no clicks or keys meanwhile: typed into, the box would send.
+const underScan = [messages, strip, form];
+const showScan = (content) => {
+  scanView.style.top = `${document.querySelector(".top").getBoundingClientRect().bottom}px`;
+  scanFrame.replaceChildren(content);
+  scanFrame.scrollTop = 0;
+  underScan.forEach((el) => (el.inert = true));
+  scanView.classList.add("open");
+  scanBtn.setAttribute("aria-pressed", "true");
+};
+const closeScan = () => {
+  if (!scanView.classList.contains("open")) return;
+  scanView.classList.remove("open");
+  underScan.forEach((el) => (el.inert = false));
+  scanBtn.setAttribute("aria-pressed", "false");
+  if (!text.disabled && !document.activeElement?.closest(".menu")) text.focus();
+};
 const scanCard = (reply) => {
   const r = reply.result || {};
   const t = r.timings || {};
@@ -904,19 +949,15 @@ const scanCard = (reply) => {
   return card;
 };
 scanBtn.addEventListener("click", async () => {
+  if (scanView.classList.contains("open")) return closeScan();
   const no = chatNo;
   scanBtn.classList.add("scanning");
   scanBtn.disabled = true;
   const reply = await ask({ type: "scan" });
   scanBtn.classList.remove("scanning");
   scanBtn.disabled = form.classList.contains("agent-active");
-  if (no !== chatNo) return;
-  hint.remove();
-  if (!reply.ok) return note(`Scan failed: ${reply.error}`);
-  // A task that just ended may still hold the chat's end in view (holdEnd): the card
-  // shows from its top.
-  holdUntil = 0;
-  show(scanCard(reply));
+  if (no !== chatNo || run) return;
+  showScan(reply.ok ? scanCard(reply) : line(`Scan failed: ${reply.error}`));
 });
 
 // History: the extension's saved chats (the app's status with `history`, ui/service.py
@@ -933,12 +974,36 @@ const when = (at) => {
   const year = d.getFullYear() === now.getFullYear() ? {} : { year: "numeric" };
   return `${d.toLocaleDateString([], { day: "numeric", month: "short", ...year })}, ${time}`;
 };
+// A chat's ⋯: its menu, as each chat in the app's list has (ui/chat/chat.js
+// openItemMenu), with Download conversation: the app writes the agent's memory of the
+// chat to the Downloads folder as its own menu does (the status with `download`,
+// ui/service.py _ext_download), and the item says it was saved, or why not.
+const openChatMenu = (c, dots) => {
+  closeChatMenu();
+  const b = row("Download conversation");
+  b.addEventListener("click", async () => {
+    b.disabled = true;
+    const r = await ask({ type: "status", session_id: c.id, download: true });
+    b.firstChild.textContent = r.ok ? "Saved in Downloads" : `Not saved: ${r.error}`;
+  });
+  const at = dots.getBoundingClientRect();
+  chatMenu = make("div", "menu chat-menu");
+  chatMenu.style.top = `${at.bottom + 4}px`;
+  chatMenu.style.right = `${Math.max(8, innerWidth - at.right)}px`;
+  chatMenu.append(b);
+  $("history-menu").after(chatMenu);
+};
 const fillHistory = (menu) => {
   if (!chats.length) return menu.replaceChildren(line("No chats yet."));
   menu.replaceChildren(...chats.map((c) => {
     const b = make("button", "item chat" + (c.id === session ? " on" : ""), { type: "button", title: String(c.title) });
-    b.append(make("span", "title", { textContent: String(c.title) }), make("span", "when", { textContent: when(c.at) }));
-    b.addEventListener("click", () => openChat(c.id));
+    b.append(make("span", "title", { textContent: String(c.title) }), make("span", "when", { textContent: when(c.at) }),
+      make("span", "more", { title: "Chat options", textContent: "⋯" }));
+    b.addEventListener("click", (e) => {
+      const dots = e.target.closest(".more");
+      if (dots) openChatMenu(c, dots);
+      else openChat(c.id);
+    });
     return b;
   }));
 };
@@ -975,6 +1040,7 @@ const turnsOf = (turns) => (Array.isArray(turns) ? turns : []).flatMap((t) => [
 // chat open now stays as it is.
 const openChat = async (id) => {
   closeMenus();
+  closeScan();
   if (id === session) return;
   clearChat();
   session = id;
@@ -1022,11 +1088,11 @@ const send = (value, html) => {
   let bubble = null;
   if (!answering) {
     bubble = said(value);
-    showTool({ name: THINKING });
+    showTool({ name: LOADING });
   }
   text.value = "";
   window.showMemoryBar();
-  const mine = (run = newRun({ draft, bubble, back: html == null ? value : draft }));
+  const mine = (run = newRun({ draft, bubble, back: html == null ? value : draft, held: answering ? 0 : performance.now() + TOOL_HOLD_MS }));
   const msg = { type: "chat", text: value, provider: pick?.provider || null, model: pick?.model || null, speed };
   lockBox();
   afterDying(mine).then(() => {
@@ -1057,7 +1123,10 @@ const send = (value, html) => {
       }
       return;
     }
-    if (answering && mine.no === chatNo && sphere?.asking) answer(value, html);
+    if (answering && mine.no === chatNo && sphere?.asking) {
+      answer(value, html);
+      mine.held = performance.now() + TOOL_HOLD_MS;
+    }
     mine.sid = r.result.session_id;
     mine.seq = r.result.seq;
     if (mine.no === chatNo) session = mine.sid;
@@ -1098,13 +1167,17 @@ const adopt = async () => {
   session = s.session_id;
   window.showMemoryBar();
   gauge(s.memory, s.compressing);
-  // Of what it did so far, the last shows: the tool it called last, or its thinking.
+  // Of what it did so far, the last shows: the tool it called last, or its thinking; or,
+  // nothing yet, its loading (it is still starting).
   const last = Math.max(0, ...(Array.isArray(s.tools) ? s.tools : []).map((t) => Number(t?.n) || 0));
   const mine = (run = newRun({ sid: s.session_id, seq: s.seq, no, draft: text.value, toolN: Math.max(0, last - 1), sent: true }));
   text.value = "";
   lockBox();
   feed(mine, s.tools);
-  if (!sphere.box.classList.contains("on")) showTool({ name: THINKING });
+  if (!sphere.box.classList.contains("on")) {
+    showTool({ name: last ? THINKING : LOADING });
+    if (!last) mine.held = performance.now() + TOOL_HOLD_MS;
+  }
   mine.timer = setTimeout(() => look(mine), LOOK_MS);
   // The chat's turns before it (`turn` of them, saved in the app's store), above it.
   const turn = Number(s.turn) || 0;

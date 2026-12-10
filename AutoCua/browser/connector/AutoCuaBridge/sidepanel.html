@@ -107,10 +107,15 @@
   .curtain { position: absolute; left: 0; right: 0; background: #fff; pointer-events: none; }
   .curtain::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 12px; box-sizing: border-box; border: 1px solid rgba(0, 0, 0, 0.08); border-top: 0; border-radius: 0 0 12px 12px; }
   .note { align-self: flex-start; color: var(--soft); font-size: 12px; padding: 0 2px; }
-  /* A scan (Scan in the top row), the chat's whole width: the page, how long the scan
-     took and its parts, the summary line, where the app saved it, the picture with the
-     marks, and the element tree, open, in a box of its own that scrolls. */
-  .scan { padding: 10px 12px 12px; border: 1px solid rgba(0, 0, 0, 0.08); border-radius: 14px; background: #fff; }
+  /* A scan (Scan in the top row), in a view of its own over the chat, not in it (owner),
+     from under the top row to the panel's bottom (sidepanel.js showScan), in the chat
+     container's frame (#messages above): the page, how long the scan took and its parts,
+     the summary line, where the app saved it, the picture with the marks, and the element
+     tree, open, in a box of its own that scrolls. It fades in over the chat and out again
+     (Scan again, New chat or a chat from History), by opacity only. */
+  #scan-view { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1; display: flex; flex-direction: column; background: var(--page); opacity: 0; visibility: hidden; transition: opacity 0.2s ease, visibility 0s linear 0.2s; }
+  #scan-view.open { opacity: 1; visibility: visible; transition: opacity 0.2s ease; }
+  .scan-frame { flex: 1; min-height: 0; margin: 10px; overflow: auto; padding: 14px; background: #fff; border: 1px solid rgba(0, 0, 0, 0.08); border-radius: 18px; }
   .scan .url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); font-size: 11.5px; }
   .scan .time { margin-top: 2px; font-size: 26px; font-weight: 700; line-height: 1.15; letter-spacing: -0.5px; color: #111827; }
   .scan .time small { margin-left: 3px; font-size: 13px; font-weight: 500; letter-spacing: 0; color: #6b7280; }
@@ -245,6 +250,12 @@
      message) and, on its right, when it was last used; the chat open now in bold. */
   .item.chat .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .item.chat .when { flex: none; margin-left: auto; color: var(--soft); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  /* A chat's ⋯, as in the app's list of chats (ui/chat/chat.css .chat-history-more):
+     always there, dim, brighter on hover; its menu under it, over the list. */
+  .item.chat .more { flex: none; margin: -4px -6px -4px -2px; padding: 0 5px; border-radius: 6px; color: rgba(95, 95, 95, 0.85); font-size: 16px; line-height: 24px; opacity: 0.7; transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease; }
+  .item.chat:hover .more { opacity: 1; }
+  .item.chat .more:hover { color: rgba(40, 40, 40, 0.95); background: rgba(0, 0, 0, 0.06); }
+  .menu.chat-menu { position: fixed; z-index: 6; min-width: 0; }
   .item .bin svg { width: 13px; height: 13px; }
   .item .bin:hover { color: rgba(255, 100, 100, 0.95); background: rgba(255, 100, 100, 0.15); }
   .item.edit { box-sizing: border-box; min-width: min(280px, calc(100vw - 48px)); gap: 6px; padding: 4px 4px 4px 10px; cursor: default; }
@@ -287,7 +298,7 @@
   /* While a task runs the picker holds still, as the app's does. */
   .strip.active .pick-option { pointer-events: none; }
   @media (prefers-reduced-motion: reduce) {
-    #messages, form, textarea, .orb iframe, .strip, .pick-option, .pick-chev, .pick-tick, .tool-box, .sphere { transition: none !important; }
+    #messages, form, textarea, .orb iframe, .strip, .pick-option, .pick-chev, .pick-tick, .tool-box, .sphere, #scan-view { transition: none !important; }
     .pick-option.picked > svg { animation: none; }
     .sphere > canvas, .tool .logo > *, .tool.out, .ask, .ask-options.out, .ask-answer, #scan .scan-line { animation: none !important; }
     .sphere > canvas.leaving, .tool .logo > .out, .tool.out, .ask-options.out { visibility: hidden; }
@@ -301,7 +312,7 @@
     <button class="provider" id="provider" type="button" aria-haspopup="listbox" aria-label="AI provider"><span id="provider-name">AI provider</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
     <div class="menu down" id="provider-menu" role="listbox" hidden></div>
   </div>
-  <button class="round" id="scan" data-tip="Scan" aria-label="Scan">
+  <button class="round" id="scan" data-tip="Scan" aria-label="Scan" aria-pressed="false">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path class="scan-line" d="M7 12h10"/></svg>
   </button>
   <div class="pick">
@@ -341,6 +352,7 @@
     </div>
   </div>
 </form>
+<div id="scan-view" role="region" aria-label="Scan"><div class="scan-frame"></div></div>
 <script src="tool_icons.js"></script>
 <script src="tool_logo.js"></script>
 <script src="memory_bar.js"></script>
