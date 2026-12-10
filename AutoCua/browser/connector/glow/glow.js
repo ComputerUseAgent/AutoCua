@@ -98,8 +98,9 @@
     svg.appendChild(defs);
     // A very light black tint behind the arrow and a little around it, so the
     // pale outline stands out on any page: the arrow's whole shape, 3px bigger
-    // all round (the wide line), black at 10%. The shape and softness of the
-    // agent's mouse on the second screen (MOUSE_TINT in Mac_CUA.rs), half as dark.
+    // all round (the wide line), black at 10%. The agent's mouse on the Agent
+    // screen has the same tint, on Windows and on the Mac (TINT_LINE and
+    // TINT_BLUR in AutoCua/utils/agent_glow.py).
     svg.appendChild(svgEl('path', {
       d: ARROW, fill: '#000', stroke: '#000', 'stroke-width': '10.85',
       'stroke-linejoin': 'round', opacity: '0.1', filter: 'url(#AutoCua-cursor-soft)'

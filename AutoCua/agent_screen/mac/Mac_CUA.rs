@@ -50,14 +50,11 @@
 //! is not in this file: it is in AutoCua/mac/controller/tool/agent_screen_tools.rs,
 //! which is taken in at the end of this file when the program is built.
 //!
-//! The agent's mouse: macOS has one real pointer and it stays with you, so
-//! the agent's own is only drawn: into the pictures this program saves, and
-//! over the picture in the viewer window. It is the arrow the browser agent
-//! has on its pages (AutoCua/browser/connector/glow: its cursor only, none
-//! of its glow), with a faint dark tint behind it, this file's own, so that
-//! it stands out on a light page too. It is where the agent last clicked,
-//! ended a drag or turned the wheel, and --mouse X,Y puts it at any point
-//! of the display.
+//! The agent's mouse is not in this file either. macOS has one real pointer
+//! and it stays with you, so the agent's own is only drawn, and the app
+//! draws it, as on Windows: AutoCua/agent_screen/mac/service.py puts it into
+//! the app's live views, where the controller's click sends it. The
+//! pictures this program takes and sends have no mouse in them.
 //!
 //! Good to know, all seen on this Mac:
 //!   - The display counts as an external monitor: on power with the lid
@@ -127,9 +124,6 @@
 //!     --size WxH    its size in points (default: the size of your main screen)
 //!     --retina      two pixels a point, as on a Retina screen
 //!     --display ID  use a display that is on already instead of making one
-//!     --mouse X,Y   put the agent's mouse at that point of it, in points from
-//!                   its top left: it is drawn into the saved pictures, into
-//!                   those --serve sends and in the live window
 //!     --back        open the viewer window behind your other windows: it
 //!                   then takes nothing from the app in front (seen)
 //!
@@ -159,7 +153,7 @@ const GUARD_WORD: &str = "--guard";
 const USAGE: &str = "Second Mac: a second display for the agent.
 
 Mac_CUA [--shot PNG] [--computer-use] [--run APP] [--scan PNG] [--wait SEC] [--serve]
-        [--size WxH] [--retina] [--display ID] [--mouse X,Y] [--back]
+        [--size WxH] [--retina] [--display ID] [--back]
 
   --shot PNG       save one screenshot and exit
   --computer-use   scan and act on Calculator and TextEdit there
@@ -170,7 +164,6 @@ Mac_CUA [--shot PNG] [--computer-use] [--run APP] [--scan PNG] [--wait SEC] [--s
   --size WxH       its size in points (default: the size of your main screen)
   --retina         two pixels a point
   --display ID     use a display that is on already instead of making one
-  --mouse X,Y      put the agent's mouse at that point of it (points from its top left): drawn into the pictures
   --back           open the live window behind your other windows (with --computer-use: watch it there)
 
 A picture given as a file name only is saved in the debug folder at the root.";
@@ -361,7 +354,6 @@ extern "C" {
     fn CFDictionaryGetValue(dictionary: Id, key: *const c_void) -> Id;
     fn CFNumberGetValue(number: Id, kind: isize, value: *mut c_void) -> u8;
     fn CFBooleanGetValue(boolean: Id) -> u8;
-    fn CFDataCreate(alloc: *const c_void, bytes: *const u8, len: isize) -> Id;
     fn CFDataGetLength(data: Id) -> isize;
     fn CFDataGetBytePtr(data: Id) -> *const u8;
     fn CFRunLoopRunInMode(mode: Id, seconds: f64, return_after_one: u8) -> i32;
@@ -406,44 +398,14 @@ extern "C" {
     fn CGImageGetBitmapInfo(image: Id) -> u32;
     fn CGImageGetColorSpace(image: Id) -> Id;
     fn CGImageGetDataProvider(image: Id) -> Id;
-    fn CGImageCreate(width: usize, height: usize, bits_per_component: usize, bits_per_pixel: usize,
-                     bytes_per_row: usize, space: Id, bitmap_info: u32, provider: Id, decode: *const f64,
-                     interpolate: bool, intent: i32) -> Id;
     fn CGImageRelease(image: Id);
     fn CGDataProviderCopyData(provider: Id) -> Id;
-    fn CGDataProviderCreateWithCFData(data: Id) -> Id;
     fn CGColorSpaceCreateDeviceRGB() -> Id;
     fn CGBitmapContextCreate(data: *mut c_void, width: usize, height: usize, bits_per_component: usize,
                              bytes_per_row: usize, space: Id, bitmap_info: u32) -> Id;
     fn CGContextDrawImage(context: Id, rect: Rect, image: Id);
     fn CGContextSetRGBStrokeColor(context: Id, red: f64, green: f64, blue: f64, alpha: f64);
     fn CGContextSetRGBFillColor(context: Id, red: f64, green: f64, blue: f64, alpha: f64);
-
-    // What draws the agent's mouse. Each `transform` is a CGAffineTransform *, and null for none.
-    fn CGPathCreateMutable() -> Id;
-    fn CGPathMoveToPoint(path: Id, transform: *const c_void, x: f64, y: f64);
-    fn CGPathAddLineToPoint(path: Id, transform: *const c_void, x: f64, y: f64);
-    fn CGPathAddCurveToPoint(path: Id, transform: *const c_void, pull_1_x: f64, pull_1_y: f64, pull_2_x: f64,
-                             pull_2_y: f64, x: f64, y: f64);
-    fn CGPathCloseSubpath(path: Id);
-    fn CGPathGetPathBoundingBox(path: Id) -> Rect;
-    fn CGContextSaveGState(context: Id);
-    fn CGContextRestoreGState(context: Id);
-    fn CGContextTranslateCTM(context: Id, x: f64, y: f64);
-    fn CGContextScaleCTM(context: Id, x: f64, y: f64);
-    fn CGContextAddPath(context: Id, path: Id);
-    fn CGContextSetLineWidth(context: Id, width: f64);
-    fn CGContextSetLineJoin(context: Id, join: i32);
-    fn CGContextSetLineCap(context: Id, cap: i32);
-    fn CGContextReplacePathWithStrokedPath(context: Id);
-    fn CGContextClip(context: Id);
-    fn CGContextDrawPath(context: Id, mode: i32);
-    fn CGColorCreate(space: Id, components: *const f64) -> Id;
-    fn CGContextSetShadowWithColor(context: Id, offset: Size, blur: f64, color: Id);
-    fn CGContextBeginTransparencyLayer(context: Id, info: Id);
-    fn CGContextEndTransparencyLayer(context: Id);
-    fn CGGradientCreateWithColorComponents(space: Id, components: *const f64, places: *const f64, count: usize) -> Id;
-    fn CGContextDrawLinearGradient(context: Id, gradient: Id, start: Point, end: Point, options: u32);
 
     fn CGEventCreate(source: Id) -> Id;
     fn CGEventGetLocation(event: Id) -> Point;
@@ -2027,23 +1989,6 @@ unsafe fn pixels_of(picture: &Picture) -> Res<Vec<u8>> {
     }
 }
 
-/// Pixels (top-down BGRA) as a picture again: to save them with save_png, or
-/// to show them. `like` is the picture the pixels came from, for its
-/// colours. Without one they count as plain RGB.
-unsafe fn picture_from(width: usize, height: usize, bgra: &[u8], like: Option<&Picture>) -> Res<Picture> {
-    if width == 0 || height == 0 || bgra.len() < width * height * 4 {
-        return Err("there are no pixels to make a picture of".to_string());
-    }
-    // a copy of the pixels, which the picture keeps
-    let data = Cf(CFDataCreate(null(), bgra.as_ptr(), (width * height * 4) as isize));
-    let provider = Cf(CGDataProviderCreateWithCFData(data.0));
-    let plain = Cf(CGColorSpaceCreateDeviceRGB());
-    let own = like.map_or(null_mut(), |picture| CGImageGetColorSpace(picture.0));
-    let image = CGImageCreate(width, height, 8, 32, width * 4, if own.is_null() { plain.0 } else { own }, BGRA,
-                              provider.0, null(), false, 0);
-    if image.is_null() { Err("macOS made no picture of the pixels".to_string()) } else { Ok(Picture(image)) }
-}
-
 /// Top-down BGRA pixels as a BMP file, 24 bits a pixel and not packed: the
 /// picture a web page takes that costs no time to make.
 fn bmp(width: i32, height: i32, bgra: &[u8]) -> Vec<u8> {
@@ -2070,303 +2015,6 @@ fn bmp(width: i32, height: i32, bgra: &[u8]) -> Vec<u8> {
         file.resize(file.len() + row - w * 3, 0);
     }
     file
-}
-
-/// The agent's mouse. macOS has one real pointer and it stays with you, so
-/// this one is only drawn: over the picture in the viewer, and into pictures
-/// that leave the program. It is the browser agent's own arrow, the one
-/// AutoCua/browser/connector/glow puts on a page: only its cursor, none of
-/// its glow. A hollow arrow with a lavender outline and a soft shadow.
-/// The numbers are those of glow.js (`cursorSvg`, TIP) and of glow.css
-/// (.AutoCua-cursor and the svg in it).
-const MOUSE_UNITS: f64 = 32.0; // the arrow is drawn in a square of 32 units
-const MOUSE_BOX: f64 = 23.0; // that square is 23 points wide on a page
-const MOUSE_TIP: f64 = 2.0; // the tip is 2 points in from the square's top left
-const MOUSE_LINE: f64 = 2.5; // how wide the outline is, in the 32 units
-/// The outline's three colours, from its top left to its bottom right:
-/// #b6a3eb, #8f7bc9 and #d6ccf5. On a page they keep changing places. Here
-/// they stay as the page starts them.
-const MOUSE_COLOURS: [[f64; 3]; 3] = [[182.0, 163.0, 235.0], [143.0, 123.0, 201.0], [214.0, 204.0, 245.0]];
-/// Its shadow: 1 point to the right and 3 down, soft over 8, black at a
-/// quarter. The page says 4px for the softness: there that is a standard
-/// deviation, and Core Graphics takes about twice that as its blur.
-const MOUSE_SHADOW: (f64, f64, f64, f64) = (1.0, 3.0, 8.0, 0.25);
-/// A dark tint behind the arrow and a little around it, so that its pale
-/// outline stands out on a light page too. The browser's cursor has one of
-/// the same shape, half as dark (glow.js `cursorSvg`). It is the arrow's whole shape in black, at this
-/// share of full black, made this many points bigger all around, its edge
-/// then made soft over this many points (a standard deviation).
-const MOUSE_TINT: (f64, f64, f64) = (0.2, 3.0, 3.0);
-const MOUSE_ROOM: f64 = 16.0; // points kept free around the square, for the shadow and the tint
-const ROUND: i32 = 1; // kCGLineJoinRound and kCGLineCapRound
-const PAST_BOTH_ENDS: u32 = 1 | 2; // kCGGradientDrawsBeforeStartLocation and AfterEndLocation
-const FILL_AND_LINE: i32 = 3; // kCGPathFillStroke
-
-/// Where the agent's mouse is: the point of the second display where it
-/// last clicked, ended a drag or turned the wheel, or where --mouse put it,
-/// counted from that display's top left. None before the first of those.
-static POINTER: Mutex<Option<Point>> = Mutex::new(None);
-/// The mouse changed and the viewer has not drawn it there yet.
-static POINTER_MOVED: AtomicBool = AtomicBool::new(false);
-
-/// How the agent's mouse travels to a new point: as the browser agent's arrow
-/// does. The time and the curve are those of `.AutoCua-cursor` in
-/// AutoCua/browser/connector/glow/glow.css (transform 650ms
-/// cubic-bezier(0.22, 0.61, 0.36, 1)): fast away, slow to land.
-const MOUSE_TRAVEL: f64 = 0.65; // seconds
-const MOUSE_EASE: (f64, f64, f64, f64) = (0.22, 0.61, 0.36, 1.0);
-
-/// The agent's mouse on its way to POINTER: where it set off, and when.
-#[derive(Clone, Copy)]
-struct Travel {
-    from: Point,
-    since: Instant,
-}
-
-/// Set while the mouse travels (`send_pointer`). None: it is where POINTER says.
-static TRAVEL: Mutex<Option<Travel>> = Mutex::new(None);
-
-/// Say where the agent's mouse is now, or None to take it away. From any
-/// thread: the viewer draws it there within a quarter of a second. It is
-/// there at once: a travel that was on its way is over.
-fn set_pointer(at: Option<Point>) {
-    *TRAVEL.lock().unwrap() = None;
-    *POINTER.lock().unwrap() = at;
-    POINTER_MOVED.store(true, Ordering::SeqCst);
-}
-
-/// Send the agent's mouse to a point, travelling: for MOUSE_TRAVEL seconds
-/// the pictures that --serve sends show it on its way there (`pointer_now`).
-/// Gives back whether it travels, so that whoever sent it can wait until it
-/// has arrived. It does not when nobody watches the pictures as a film
-/// (`WATCHED`: a travel nobody sees must not hold up the agent), when the
-/// mouse has no place yet (it comes from nowhere), or when it is there
-/// already. Then nothing is changed here: `set_pointer` puts it there.
-fn send_pointer(to: Point) -> bool {
-    if !WATCHED.load(Ordering::SeqCst) {
-        return false;
-    }
-    let Some(from) = pointer_now() else { return false };
-    if (from.x - to.x).abs() < 1.0 && (from.y - to.y).abs() < 1.0 {
-        return false;
-    }
-    // The travel first, then where it goes: a picture made between the two must not show the
-    // mouse at the far end already.
-    *TRAVEL.lock().unwrap() = Some(Travel { from, since: Instant::now() });
-    *POINTER.lock().unwrap() = Some(to);
-    POINTER_MOVED.store(true, Ordering::SeqCst);
-    true
-}
-
-/// How far along its way (0 to 1) the mouse is after a part (0 to 1) of
-/// MOUSE_TRAVEL: CSS's cubic-bezier() with MOUSE_EASE, worked out as glow.js
-/// does it (`cubicBezier`).
-fn eased(part: f64) -> f64 {
-    let (x1, y1, x2, y2) = MOUSE_EASE;
-    let at = |a: f64, b: f64, t: f64| ((1.0 + 3.0 * a - 3.0 * b) * t + 3.0 * b - 6.0 * a) * t * t + 3.0 * a * t;
-    if !(part > 0.0) {
-        return 0.0;
-    }
-    if part >= 1.0 {
-        return 1.0;
-    }
-    let (mut low, mut high) = (0.0, 1.0);
-    for _ in 0..20 {
-        let middle = (low + high) / 2.0;
-        if at(x1, x2, middle) < part {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    at(y1, y2, (low + high) / 2.0)
-}
-
-/// Where the agent's mouse is drawn at this moment: on its way while it
-/// travels, else where it is. None while it has no place.
-fn pointer_now() -> Option<Point> {
-    let to = (*POINTER.lock().unwrap())?;
-    let mut travel = TRAVEL.lock().unwrap();
-    let Some(Travel { from, since }) = *travel else { return Some(to) };
-    let part = since.elapsed().as_secs_f64() / MOUSE_TRAVEL;
-    if part >= 1.0 {
-        *travel = None; // it has arrived
-        return Some(to);
-    }
-    let done = eased(part);
-    Some(Point { x: from.x + (to.x - from.x) * done, y: from.y + (to.y - from.y) * done })
-}
-
-/// The agent's mouse as pixels (top-down BGRA, the colours already
-/// multiplied by alpha, see-through around the arrow): a square, `scale`
-/// pixels to a point, with MOUSE_ROOM points around the arrow's own square.
-/// Gives the pixels and how many the square has along a side.
-unsafe fn mouse_art(scale: f64) -> Res<(Vec<u8>, usize)> {
-    let side = ((MOUSE_BOX + 2.0 * MOUSE_ROOM) * scale).ceil() as usize;
-    let space = Cf(CGColorSpaceCreateDeviceRGB());
-    // glow.js: M8 4 C5 2 3 3 3 7 L4 24 C4 28 7 28 9 25 L13 20 C14 19 15 18 17 18 L24 18 C28 18 29 15 25 13 Z
-    let outline = Cf(CGPathCreateMutable());
-    CGPathMoveToPoint(outline.0, null(), 8.0, 4.0);
-    CGPathAddCurveToPoint(outline.0, null(), 5.0, 2.0, 3.0, 3.0, 3.0, 7.0);
-    CGPathAddLineToPoint(outline.0, null(), 4.0, 24.0);
-    CGPathAddCurveToPoint(outline.0, null(), 4.0, 28.0, 7.0, 28.0, 9.0, 25.0);
-    CGPathAddLineToPoint(outline.0, null(), 13.0, 20.0);
-    CGPathAddCurveToPoint(outline.0, null(), 14.0, 19.0, 15.0, 18.0, 17.0, 18.0);
-    CGPathAddLineToPoint(outline.0, null(), 24.0, 18.0);
-    CGPathAddCurveToPoint(outline.0, null(), 28.0, 18.0, 29.0, 15.0, 25.0, 13.0);
-    CGPathCloseSubpath(outline.0);
-
-    // The arrow's whole shape, the line and what the line goes around, for the tint. A
-    // wider line makes it bigger all around: the line is counted in the arrow's 32 units.
-    let (share, bigger, soft) = MOUSE_TINT;
-    let mut shape = vec![0u8; side * side * 4];
-    let made = arrow_canvas(&mut shape, side, scale, space.0)?;
-    CGContextAddPath(made.0, outline.0);
-    CGContextSetLineWidth(made.0, MOUSE_LINE + 2.0 * bigger * MOUSE_UNITS / MOUSE_BOX);
-    CGContextSetLineJoin(made.0, ROUND);
-    CGContextSetRGBFillColor(made.0, 0.0, 0.0, 0.0, 1.0);
-    CGContextSetRGBStrokeColor(made.0, 0.0, 0.0, 0.0, 1.0);
-    CGContextDrawPath(made.0, FILL_AND_LINE);
-    drop(made); // the canvas drew straight into `shape`
-
-    let mut pixels = vec![0u8; side * side * 4];
-    let made = arrow_canvas(&mut pixels, side, scale, space.0)?;
-    let canvas = made.0;
-    // The shadow falls from all that is drawn until the layer ends. It is given in the
-    // canvas's own pixels, which count from the bottom left: down is below zero.
-    let (right, down, blur, dark) = MOUSE_SHADOW;
-    let black = [0.0, 0.0, 0.0, dark];
-    let shadow = Cf(CGColorCreate(space.0, black.as_ptr()));
-    CGContextSetShadowWithColor(canvas, Size { width: right * scale, height: -down * scale }, blur * scale, shadow.0);
-    CGContextBeginTransparencyLayer(canvas, null_mut());
-    CGContextSaveGState(canvas);
-    // The line itself becomes the shape that is filled, with the three colours across it.
-    CGContextAddPath(canvas, outline.0);
-    CGContextSetLineWidth(canvas, MOUSE_LINE);
-    CGContextSetLineJoin(canvas, ROUND);
-    CGContextSetLineCap(canvas, ROUND);
-    CGContextReplacePathWithStrokedPath(canvas);
-    CGContextClip(canvas);
-    let around = CGPathGetPathBoundingBox(outline.0);
-    let mut colours = [1.0f64; 12]; // red, green, blue and alpha of each: alpha stays 1
-    for (n, colour) in MOUSE_COLOURS.iter().enumerate() {
-        for (part, value) in colour.iter().enumerate() {
-            colours[n * 4 + part] = value / 255.0;
-        }
-    }
-    let places = [0.0, 0.5, 1.0];
-    let flow = Cf(CGGradientCreateWithColorComponents(space.0, colours.as_ptr(), places.as_ptr(), places.len()));
-    let far = Point { x: around.origin.x + around.size.width, y: around.origin.y + around.size.height };
-    CGContextDrawLinearGradient(canvas, flow.0, around.origin, far, PAST_BOTH_ENDS);
-    CGContextRestoreGState(canvas);
-    CGContextEndTransparencyLayer(canvas);
-    drop(made); // the canvas drew straight into `pixels`
-
-    // The tint goes under the arrow: the bigger shape with a soft edge, in black. Black
-    // adds nothing to the colours, which are multiplied by alpha: only the alpha grows.
-    let covered: Vec<f32> = shape.chunks_exact(4).map(|pixel| pixel[3] as f32 / 255.0).collect();
-    for (pixel, here) in pixels.chunks_exact_mut(4).zip(blurred(&covered, side, soft * scale)) {
-        let (tint, alpha) = ((share * here as f64 * 255.0).round() as u32, pixel[3] as u32);
-        pixel[3] = (alpha + (tint.min(255) * (255 - alpha) + 127) / 255).min(255) as u8;
-    }
-    Ok((pixels, side))
-}
-
-/// A canvas over `pixels`, a square of `side` pixels (top-down BGRA), that
-/// counts in the arrow's own 32 units, from the arrow's top left with y
-/// going down. It draws straight into the pixels.
-unsafe fn arrow_canvas(pixels: &mut [u8], side: usize, scale: f64, space: Id) -> Res<Cf> {
-    if pixels.len() < side * side * 4 {
-        return Err("could not draw the agent's mouse".to_string());
-    }
-    let canvas = Cf(CGBitmapContextCreate(pixels.as_mut_ptr() as *mut c_void, side, side, 8, side * 4, space, BGRA));
-    if canvas.0.is_null() {
-        return Err("could not draw the agent's mouse".to_string());
-    }
-    CGContextTranslateCTM(canvas.0, 0.0, side as f64); // a canvas counts from its bottom left
-    CGContextScaleCTM(canvas.0, scale, -scale);
-    CGContextTranslateCTM(canvas.0, MOUSE_ROOM, MOUSE_ROOM);
-    CGContextScaleCTM(canvas.0, MOUSE_BOX / MOUSE_UNITS, MOUSE_BOX / MOUSE_UNITS);
-    Ok(canvas)
-}
-
-/// A square of values with every edge in it made soft: each value becomes
-/// the mean of those around it, the near ones counting most (a Gaussian
-/// blur, `spread` pixels its standard deviation). Beyond the square counts
-/// as nothing.
-fn blurred(values: &[f32], side: usize, spread: f64) -> Vec<f32> {
-    if !(spread > 0.0) || values.len() < side * side {
-        return values.to_vec();
-    }
-    let reach = (spread * 3.0).ceil() as isize;
-    let weights: Vec<f32> = (-reach..=reach).map(|n| (-((n * n) as f64) / (2.0 * spread * spread)).exp() as f32).collect();
-    let total: f32 = weights.iter().sum();
-    let side = side as isize;
-    let pass = |from: &[f32], along_a_row: bool| {
-        let mut to = vec![0f32; (side * side) as usize];
-        for y in 0..side {
-            for x in 0..side {
-                let mut sum = 0f32;
-                for (n, weight) in weights.iter().enumerate() {
-                    let step = n as isize - reach;
-                    let (near_x, near_y) = if along_a_row { (x + step, y) } else { (x, y + step) };
-                    if near_x >= 0 && near_y >= 0 && near_x < side && near_y < side {
-                        sum += from[(near_y * side + near_x) as usize] * weight;
-                    }
-                }
-                to[(y * side + x) as usize] = sum / total;
-            }
-        }
-        to
-    };
-    pass(&pass(values, true), false)
-}
-
-/// Draw the agent's mouse into pixels (top-down BGRA), its tip at the point
-/// `at` of the display. `scale` is how many pixels of the picture make one
-/// point: 1, or 2 for a Retina picture. Parts that fall outside the picture
-/// are left out.
-unsafe fn stamp_pointer(bgra: &mut [u8], width: usize, height: usize, at: Point, scale: f64) -> Res<()> {
-    if bgra.len() < width * height * 4 || !(scale > 0.0 && scale <= 8.0) {
-        return Err("there is no picture to draw the agent's mouse into".to_string());
-    }
-    let (art, side) = mouse_art(scale)?;
-    // Where the art's top left is in the picture: the arrow's square is MOUSE_TIP in
-    // from the tip, and the art has MOUSE_ROOM around that square.
-    let left = ((at.x - MOUSE_TIP - MOUSE_ROOM) * scale).round() as i64;
-    let top = ((at.y - MOUSE_TIP - MOUSE_ROOM) * scale).round() as i64;
-    for row in 0..side {
-        let y = top + row as i64;
-        if y < 0 || y >= height as i64 {
-            continue;
-        }
-        for column in 0..side {
-            let x = left + column as i64;
-            let from = &art[(row * side + column) * 4..][..4];
-            let cover = from[3] as u32; // how much of this pixel the mouse covers, of 255
-            if x < 0 || x >= width as i64 || cover == 0 {
-                continue;
-            }
-            let pixel = &mut bgra[(y as usize * width + x as usize) * 4..][..4];
-            for part in 0..4 {
-                // the mouse's colours are multiplied by its alpha already: it goes over what is there
-                pixel[part] = (from[part] as u32 + (pixel[part] as u32 * (255 - cover) + 127) / 255).min(255) as u8;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// A picture of the display with the agent's mouse drawn into it. None when
-/// the mouse has no place yet: the picture is good as it is. `wide` is how
-/// many points wide the display is, which says how many pixels a point has
-/// in the picture.
-unsafe fn mouse_into(picture: &Picture, wide: f64) -> Res<Option<Picture>> {
-    let Some(at) = *POINTER.lock().unwrap() else { return Ok(None) };
-    let (width, height) = picture.size();
-    let mut pixels = pixels_of(picture)?;
-    stamp_pointer(&mut pixels, width, height, at, width as f64 / wide.max(1.0))?;
-    Ok(Some(picture_from(width, height, &pixels, Some(picture))?))
 }
 
 /// The latest picture of the second display, shared with the viewer.
@@ -2520,15 +2168,9 @@ unsafe fn take_shot(name: &str, wait: f64, frames: &Frames, before: &Before) -> 
         }
     };
     let path = picture_path(name)?;
-    // The agent's mouse is drawn into the picture, when it has a place (--mouse).
-    let with_mouse = mouse_into(&picture, CGDisplayBounds(frames.display).size.width)?;
-    save_png(with_mouse.as_ref().unwrap_or(&*picture), &path)?;
+    save_png(&picture, &path)?;
     let (w, h) = picture.size();
     println!("\nScreenshot of the second display: {} ({w}x{h})", path.display());
-    let mouse = *POINTER.lock().unwrap();
-    if let (Some(_), Some(at)) = (&with_mouse, mouse) {
-        println!("The agent's mouse is drawn in it, its tip at {:.0},{:.0}.", at.x, at.y);
-    }
     report(&window_rows(frames.display), before);
     Ok(())
 }
@@ -2604,29 +2246,12 @@ struct Viewer {
     window: usize,
     /// The layer that fills the window and shows the display's picture.
     picture: usize,
-    /// The layer above it with the agent's arrow.
-    pointer: usize,
     /// The `count` of the picture on show.
     shown: AtomicU64,
     ticks: AtomicU32,
 }
 
 static VIEWER: OnceLock<Viewer> = OnceLock::new();
-
-/// A rectangle an object has under a name ("bounds", "frame"). It is asked
-/// for as a value and copied out of that: a method that gives a rectangle
-/// back directly is called through another entry of the runtime on an Intel
-/// Mac, and this way is the same on both.
-unsafe fn rect_of(object: Id, name: &str) -> Rect {
-    let name = Cf(cf_string(name));
-    let value = msg!(Id; object, "valueForKey:", name.0 => Id);
-    let mut rect = Rect::default();
-    if !value.is_null() {
-        msg!((); value, "getValue:size:", &mut rect as *mut Rect as *mut c_void => *mut c_void,
-             std::mem::size_of::<Rect>() => usize);
-    }
-    rect
-}
 
 /// Change layers at once. Left alone, Core Animation glides every change of
 /// a layer over a quarter of a second.
@@ -2636,32 +2261,6 @@ unsafe fn at_once(change: impl FnOnce()) {
     msg!((); transaction, "setDisableActions:", true => bool);
     change();
     msg!((); transaction, "commit");
-}
-
-/// Put the arrow where the agent's pointer is in the picture, as the window
-/// shows it now. The picture keeps its shape inside the window, so it can
-/// have black bars at two of its sides. Done again whenever the window
-/// changes its size.
-unsafe fn place_pointer(viewer: &Viewer) {
-    let (layer, at) = (viewer.pointer as Id, *POINTER.lock().unwrap());
-    let inside = rect_of(viewer.picture as Id, "bounds").size;
-    let display = CGDisplayBounds(viewer.frames.display).size;
-    if inside.width <= 0.0 || inside.height <= 0.0 {
-        POINTER_MOVED.store(true, Ordering::SeqCst); // the window has no size yet: the next tick tries again
-        return;
-    }
-    at_once(|| match at {
-        Some(at) if display.width > 0.0 && display.height > 0.0 => {
-            let scale = f64::min(inside.width / display.width, inside.height / display.height);
-            let left = (inside.width - display.width * scale) / 2.0;
-            let top = (inside.height - display.height * scale) / 2.0;
-            // a layer counts its points from the bottom left
-            let place = Point { x: left + at.x * scale, y: inside.height - (top + at.y * scale) };
-            msg!((); layer, "setPosition:", place => Point);
-            msg!((); layer, "setHidden:", false => bool);
-        }
-        _ => msg!((); layer, "setHidden:", true => bool),
-    });
 }
 
 /// End the window's loop, so that show_viewer comes back to its caller. The
@@ -2678,10 +2277,9 @@ unsafe fn leave() {
 }
 
 /// "tick:", from the timer, four times a second on the main thread: show the
-/// newest picture when it is another one than the one on show, move the
-/// arrow when the agent's pointer moved, and every two seconds say in the
-/// title how many windows are on the display and how much RAM its apps use.
-/// Ctrl+C and "kill" close the window from here.
+/// newest picture when it is another one than the one on show, and every two
+/// seconds say in the title how many windows are on the display and how much
+/// RAM its apps use. Ctrl+C and "kill" close the window from here.
 unsafe extern "C" fn viewer_tick(_this: Id, _method: Id, _timer: Id) {
     let Some(viewer) = VIEWER.get() else { return };
     if INTERRUPTED.load(Ordering::SeqCst) || viewer.frames.stop.load(Ordering::SeqCst) {
@@ -2696,9 +2294,6 @@ unsafe extern "C" fn viewer_tick(_this: Id, _method: Id, _timer: Id) {
         at_once(|| msg!((); viewer.picture as Id, "setContents:", picture.0 => Id)); // the layer keeps the picture
         viewer.shown.store(count, Ordering::Relaxed);
     }
-    if POINTER_MOVED.swap(false, Ordering::SeqCst) {
-        place_pointer(viewer);
-    }
     if viewer.ticks.fetch_add(1, Ordering::Relaxed) % 8 == 0 {
         let title = match error {
             Some(error) => format!("Second Mac - {error}"),
@@ -2711,13 +2306,6 @@ unsafe extern "C" fn viewer_tick(_this: Id, _method: Id, _timer: Id) {
         };
         let title = Cf(cf_string(&title));
         msg!((); viewer.window as Id, "setTitle:", title.0 => Id);
-    }
-}
-
-/// "windowDidResize:": the picture fits itself, the arrow has to be placed again.
-unsafe extern "C" fn viewer_resized(_this: Id, _method: Id, _note: Id) {
-    if let Some(viewer) = VIEWER.get() {
-        place_pointer(viewer);
     }
 }
 
@@ -2735,7 +2323,7 @@ unsafe extern "C" fn viewer_quit(_this: Id, _method: Id, _app: Id) -> usize {
 }
 
 /// The object macOS tells what happens to the window and the app: one of a
-/// class that is made here, while running, with the four methods above.
+/// class that is made here, while running, with the three methods above.
 unsafe fn viewer_object() -> Res<Id> {
     type Told = unsafe extern "C" fn(Id, Id, Id);
     type Asked = unsafe extern "C" fn(Id, Id, Id) -> usize;
@@ -2747,9 +2335,8 @@ unsafe fn viewer_object() -> Res<Id> {
             return Err("could not make the viewer window".to_string());
         }
         // the letters say what a method takes and gives: v nothing, Q a number, @ an object, : a method name
-        let methods: [(&str, &[u8], Method); 4] = [
+        let methods: [(&str, &[u8], Method); 3] = [
             ("tick:", b"v@:@\0", std::mem::transmute::<Told, Method>(viewer_tick)),
-            ("windowDidResize:", b"v@:@\0", std::mem::transmute::<Told, Method>(viewer_resized)),
             ("windowWillClose:", b"v@:@\0", std::mem::transmute::<Told, Method>(viewer_closed)),
             ("applicationShouldTerminate:", b"Q@:@\0", std::mem::transmute::<Asked, Method>(viewer_quit)),
         ];
@@ -2834,37 +2421,16 @@ unsafe fn show_viewer(frames: &Arc<Frames>, back: bool) -> Res<()> {
     msg!((); view, "setLayer:", picture => Id); // the layer first, then "wants": AppKit then never draws into it
     msg!((); view, "setWantsLayer:", true => bool);
 
-    // The agent's mouse: the stamp's own drawing, as sharp as the screen the window is on.
-    let scale = msg!(f64; window, "backingScaleFactor").max(1.0).min(8.0);
-    let room = MOUSE_ROOM + MOUSE_TIP; // how far in the tip is from the drawing's top left
-    let wide = ((MOUSE_BOX + 2.0 * MOUSE_ROOM) * scale).ceil() as usize;
-    let high = wide;
-    let mut drawn = vec![0u8; wide * high * 4];
-    stamp_pointer(&mut drawn, wide, high, Point { x: room, y: room }, scale)?;
-    let arrow = picture_from(wide, high, &drawn, None)?;
-    let pointer = new_object("CALayer");
-    msg!((); pointer, "setContents:", arrow.0 => Id);
-    let size = Size { width: wide as f64 / scale, height: high as f64 / scale };
-    let bounds = Rect { origin: Point::default(), size };
-    msg!((); pointer, "setBounds:", bounds => Rect);
-    // what gets placed is the tip, which is `room` points in from the top left
-    let tip = Point { x: (room * scale).round() / wide as f64, y: 1.0 - (room * scale).round() / high as f64 };
-    msg!((); pointer, "setAnchorPoint:", tip => Point);
-    msg!((); pointer, "setHidden:", true => bool);
-    msg!((); picture, "addSublayer:", pointer => Id);
-
     let viewer = Viewer {
         frames: frames.clone(),
         window: window as usize,
         picture: picture as usize,
-        pointer: pointer as usize,
         shown: AtomicU64::new(0),
         ticks: AtomicU32::new(0),
     };
     if VIEWER.set(viewer).is_err() {
         return Err(failed());
     }
-    POINTER_MOVED.store(true, Ordering::SeqCst);
 
     // The timer runs in the common modes, so also while you drag or resize the window.
     let timer = msg!(Id; class("NSTimer"), "timerWithTimeInterval:target:selector:userInfo:repeats:",
@@ -2887,7 +2453,7 @@ unsafe fn show_viewer(frames: &Arc<Frames>, back: bool) -> Res<()> {
     msg!((); window, "setDelegate:", null_mut() => Id);
     msg!((); app, "setDelegate:", null_mut() => Id);
     msg!((); window, "close");
-    for made in [pointer, picture, window, object] {
+    for made in [picture, window, object] {
         msg!((); made, "release");
     }
     Ok(())
@@ -2919,10 +2485,8 @@ fn send(kind: &str, data: &[u8]) -> bool {
 ///                        this file's: see `Tools::order` in
 ///                        AutoCua/mac/controller/tool/agent_screen_tools.rs.
 ///
-/// The agent's mouse is drawn into the pictures, where it last clicked, and a
-/// picture goes out when it moved, also when nothing else did. While the
-/// pictures are watched as a film it travels to where the agent acts next
-/// (`send_pointer`), and the pictures show it on its way.
+/// The pictures have no mouse in them: the other program draws the agent's
+/// mouse into what it shows (AutoCua/agent_screen/mac/service.py).
 ///
 /// Two signals set how often a picture is taken: SIGUSR1 while the other
 /// program shows them as a film (WATCHED_INTERVAL apart), SIGUSR2 when it does
@@ -2940,9 +2504,8 @@ unsafe fn serve(frames: &Arc<Frames>) -> Res<()> {
     let said = format!("{} {} {} {}", place.origin.x, place.origin.y, place.size.width, place.size.height);
     send("place", said.as_bytes());
     let pictures = frames.clone();
-    let wide = place.size.width; // in points: says how many pixels of a picture make one
     thread::spawn(move || {
-        let (mut seen, mut noted, mut tip_shown) = (0u64, None::<String>, None::<(i64, i64)>);
+        let (mut seen, mut noted) = (0u64, None::<String>);
         loop {
             let (count, pixels, width, height, error) = {
                 let latest = pictures.latest.lock().unwrap();
@@ -2955,31 +2518,14 @@ unsafe fn serve(frames: &Arc<Frames>) -> Res<()> {
                 }
                 noted = error;
             }
-            // `count` only goes up when the display changed: one where nothing moved is not sent
-            // again, unless the agent's mouse moved on it. The mouse is drawn where it is at this
-            // moment (on its way, while it travels), and counts as moved when its tip is on
-            // another pixel of the picture.
-            let mouse = pointer_now();
-            let scale = width as f64 / wide.max(1.0);
-            let tip = mouse.map(|at| ((at.x * scale).round() as i64, (at.y * scale).round() as i64));
-            if let (true, Some(pixels)) = (count != seen || tip != tip_shown, pixels) {
-                (seen, tip_shown) = (count, tip);
-                // The agent's mouse is drawn into the picture that goes out, as into a saved one.
-                let mut drawn = None;
-                if let Some(at) = mouse {
-                    let mut copy = pixels.to_vec();
-                    if unsafe { stamp_pointer(&mut copy, width, height, at, scale) }.is_ok() {
-                        drawn = Some(copy);
-                    }
-                }
-                if !send("frame", &bmp(width as i32, height as i32, drawn.as_deref().unwrap_or(pixels.as_slice()))) {
+            // `count` only goes up when the display changed: one where nothing moved is not sent again
+            if let (true, Some(pixels)) = (count != seen, pixels) {
+                seen = count;
+                if !send("frame", &bmp(width as i32, height as i32, &pixels)) {
                     return;
                 }
             }
-            // While the mouse travels a picture goes out as often as one can be made, so that it
-            // is seen to move and not to jump.
-            let travels = TRAVEL.lock().unwrap().is_some();
-            thread::sleep(Duration::from_millis(if travels { 12 } else { 30 }));
+            thread::sleep(Duration::from_millis(30));
         }
     });
     let mut tools = Tools::new(); // what the controller tools' orders keep between them: made on the main thread
@@ -3026,8 +2572,6 @@ struct Args {
     size: Option<(u32, u32)>,
     retina: bool,
     display: Option<u32>,
-    /// Where the agent's mouse is put, in points from the display's top left.
-    mouse: Option<(f64, f64)>,
     back: bool,
 }
 
@@ -3042,7 +2586,6 @@ fn parse_args() -> Res<Args> {
         size: None,
         retina: false,
         display: None,
-        mouse: None,
         back: false,
     };
     let mut rest = std::env::args().skip(1);
@@ -3069,16 +2612,6 @@ fn parse_args() -> Res<Args> {
             "--display" => {
                 let id = value()?.parse().map_err(|_| "--display needs the number of a display".to_string())?;
                 args.display = Some(id);
-            }
-            "--mouse" => {
-                let at = value()?;
-                let parsed = at.split_once(',')
-                    .and_then(|(x, y)| Some((x.trim().parse::<f64>().ok()?, y.trim().parse::<f64>().ok()?)));
-                match parsed {
-                    Some((x, y)) if x >= 0.0 && y >= 0.0 => args.mouse = Some((x, y)),
-                    _ => return Err("--mouse needs a point like 300,200: points from the top left of the second \
-                                     display".to_string()),
-                }
             }
             "--computer-use" => args.computer_use = true,
             "--serve" => args.serve = true,
@@ -3217,15 +2750,6 @@ unsafe fn run(args: &Args) -> i32 {
         eprintln!("{said}");
     } else {
         println!("{said}");
-    }
-    if let Some((x, y)) = args.mouse {
-        let size = CGDisplayBounds(display).size;
-        if x >= size.width || y >= size.height {
-            eprintln!("--mouse {x:.0},{y:.0} is not on the second display: it is {:.0} by {:.0} points",
-                      size.width, size.height);
-            return 1; // nothing was started yet: the display goes with the program
-        }
-        set_pointer(Some(Point { x, y }));
     }
     watch(display);
     let frames = Arc::new(Frames { display, stop: AtomicBool::new(false), latest: Mutex::new(Latest::default()) });

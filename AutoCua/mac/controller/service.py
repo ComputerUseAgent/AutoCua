@@ -524,16 +524,38 @@ class ControllerService:
                 pass
 
     # ---- An Agent screen run (Agent screen is picked): the tools' orders to the second display.
-    # The Agent screen itself (agent_screen/mac/service.py) only carries an order to its program.
-    # What a click, typed text or a set text does there is the tools' own code, in
-    # tool/agent_screen_tools.rs, which is built into that program.
+    # The Agent screen itself (agent_screen/mac/service.py) carries an order to its program and
+    # draws the agent's mouse in the app's live views. What a click, typed text or a set text
+    # does there is the tools' own code, in tool/agent_screen_tools.rs, which is built into
+    # that program.
+
+    def _press_on_agent_screen(self, x, y, order, wait):
+        """An Agent screen run: an order that clicks at a point of the second
+        display (a click, or a text set in an element, which is clicked
+        first). First the agent's mouse in the app's live views travels to the
+        point and presses there (agent_screen().mouse_to: half a second), and
+        the order goes out while it is down; then it comes up again. As on
+        Windows (windows/controller/service.py, the Agent screen's click). A
+        Stop meanwhile sends nothing."""
+        from ...agent_screen.mac.service import agent_screen, AgentScreenError
+        screen = agent_screen()
+        pressed = time.monotonic() + screen.mouse_to(x, y)
+        try:
+            while time.monotonic() < pressed:
+                if self.stop_event and self.stop_event.is_set():
+                    raise AgentScreenError("Stopped by user")
+                time.sleep(0.02)
+            return screen.ask(order, wait)
+        finally:
+            screen.mouse_up()    # after a failure or a Stop too, or the arrow stays down
 
     def _click_on_agent_screen(self, x, y, clicks=1):
         """An Agent screen run: `clicks` clicks of the left button at a point of the
         second display, in the points all screens share (what a scan's rect
-        holds). The person's pointer does not move and nothing comes in front."""
-        from ...agent_screen.mac.service import agent_screen
-        return agent_screen().ask(f"click {float(x)} {float(y)} {int(clicks)}", _AGENT_SCREEN_CLICK_WAIT)
+        holds). The person's pointer does not move and nothing comes in front.
+        The agent's mouse goes there first (_press_on_agent_screen)."""
+        return self._press_on_agent_screen(x, y, f"click {float(x)} {float(y)} {int(clicks)}",
+                                           _AGENT_SCREEN_CLICK_WAIT)
 
     def _type_on_agent_screen(self, text):
         """An Agent screen run: type a text into the app the agent last acted on (the
@@ -543,12 +565,13 @@ class ControllerService:
         from ...agent_screen.mac.service import agent_screen
         return agent_screen().ask("type " + str(text).encode("utf-8").hex(), _AGENT_SCREEN_TYPE_WAIT)
 
-    def _set_on_agent_screen(self, number, text):
+    def _set_on_agent_screen(self, number, text, x, y):
         """An Agent screen run: put a text into element `number` of the last scan, in
-        place of what is in it. The element is clicked first, so the app's
-        keyboard is in it afterwards."""
-        from ...agent_screen.mac.service import agent_screen
-        return agent_screen().ask(f"set {int(number)} " + str(text).encode("utf-8").hex(), _AGENT_SCREEN_TYPE_WAIT)
+        place of what is in it. The element is clicked first, at its middle (x, y),
+        so the app's keyboard is in it afterwards; the agent's mouse goes there
+        first (_press_on_agent_screen)."""
+        return self._press_on_agent_screen(x, y, f"set {int(number)} " + str(text).encode("utf-8").hex(),
+                                           _AGENT_SCREEN_TYPE_WAIT)
 
     def _agent_screen_web_page_at(self, x, y):
         """An Agent screen run: the process id of the app whose web page is at a
@@ -669,7 +692,7 @@ class ControllerService:
                 else:
                     # A field of a Mac app, or a browser's own (its address
                     # bar): it is clicked and the whole text is set in it.
-                    self._set_on_agent_screen(index, value)
+                    self._set_on_agent_screen(index, value, x, y)
                 self._note_click(index, x, y)
                 time.sleep(0.5)
                 return {"status": "success", "action": "input", "index": index, "value": value,

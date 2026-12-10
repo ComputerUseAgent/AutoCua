@@ -217,8 +217,6 @@ struct Input {
     /// when an app is started. Nothing is ever sent to a process that is not
     /// in this list, nor to a later one that got the id of one that ended.
     apps: Vec<Process>,
-    /// The second display: the agent's own pointer is kept in its points.
-    display: u32,
     /// A private event source for the mouse and the wheel: its events carry
     /// none of the keys you hold down. Key presses get a new one each.
     source: Id,
@@ -327,7 +325,7 @@ unsafe fn key_of(letter: char) -> (u16, u64) {
 }
 
 impl Input {
-    unsafe fn new(display: u32, apps: &[Process]) -> Res<Input> {
+    unsafe fn new(apps: &[Process]) -> Res<Input> {
         let no_click = "a click cannot reach an app that is not in front";
         let no_key_window = "a window cannot be made key inside its app";
         let set_window_location = needed_function("CGEventSetWindowLocation", no_click)?;
@@ -339,7 +337,6 @@ impl Input {
         }
         Ok(Input {
             apps: apps.to_vec(),
-            display,
             source,
             set_window_location: std::mem::transmute::<*mut c_void, SetWindowLocation>(set_window_location),
             post_record: std::mem::transmute::<*mut c_void, PostRecord>(post_record),
@@ -472,42 +469,13 @@ impl Input {
         Ok(())
     }
 
-    /// The agent acted at a point: its own pointer, the one the viewer
-    /// draws, goes there, and the keeper looks often for a window that
-    /// opens now.
-    unsafe fn acted_at(&self, x: f64, y: f64) {
-        let screen = CGDisplayBounds(self.display).origin;
-        set_pointer(Some(Point { x: x - screen.x, y: y - screen.y }));
-        expect_window();
-    }
-
-    /// The agent is about to act at a point: its own pointer travels there
-    /// first, and the action waits until it has arrived, as the browser
-    /// agent's arrow lands before its press goes out (CURSOR_MOVE_SECONDS in
-    /// browser/controller/service.rs). So whoever watches sees where the
-    /// agent is going before it acts. Gives back whether it travelled and
-    /// time went by. It does not while nobody watches the pictures as a film
-    /// (`send_pointer` in Mac_CUA.rs): the action then goes out at once, and
-    /// the pointer is put there after it, as before (`acted_at`).
-    unsafe fn goes_to(&self, x: f64, y: f64) -> bool {
-        let screen = CGDisplayBounds(self.display).origin;
-        let travels = send_pointer(Point { x: x - screen.x, y: y - screen.y });
-        if travels {
-            sleep(MOUSE_TRAVEL);
-        }
-        travels
-    }
-
     /// `clicks` clicks of the left button at a point. Gives back the window
     /// they went to. There is no right click in this file. It was seen to
     /// open the menu, but while a menu of an app that is not in front is
     /// open, macOS sends YOUR keyboard to that app (seen from 60 ms after
     /// the click until the menu closed).
     unsafe fn press(&mut self, x: f64, y: f64, clicks: i64) -> Res<Window> {
-        let mut window = self.window_at(x, y)?; // nothing to click there: said before the pointer sets off
-        if self.goes_to(x, y) {
-            window = self.window_at(x, y)?; // time went by: the window at the point is looked up again
-        }
+        let window = self.window_at(x, y)?;
         self.ready(&window)?;
         for click in 1..=clicks {
             self.mouse(LEFT_DOWN, x, y, &window, click)?;
@@ -517,7 +485,7 @@ impl Input {
                 sleep(0.08); // well inside the double click time
             }
         }
-        self.acted_at(x, y);
+        expect_window(); // the keeper looks often for a window that opens now
         Ok(window)
     }
 
@@ -583,7 +551,7 @@ impl Input {
             sleep(0.015);
         }
         self.mouse(LEFT_UP, to_x, to_y, &window, 1)?;
-        self.acted_at(to_x, to_y);
+        expect_window(); // the keeper looks often for a window that opens now
         Ok(window)
     }
 
@@ -602,7 +570,7 @@ impl Input {
         CGEventSetFlags(event, 0);
         CGEventPostToPid(window.pid, event);
         CFRelease(event);
-        self.acted_at(x, y);
+        expect_window(); // the keeper looks often for a window that opens now
         Ok(window)
     }
 
@@ -1439,12 +1407,11 @@ fn pick<'a>(items: &'a [Found], pid: i32, kind: &str, name: &str) -> Res<&'a Fou
 }
 
 /// Save the scan's picture: the display with the scan's elements numbered
-/// on it, and the agent's mouse where it is. Gives back where the picture is.
+/// on it. Gives back where the picture is.
 unsafe fn save_numbered(display: u32, found: &Scan, name: &str) -> Res<String> {
     let path = picture_path(name)?;
     let numbered = draw_boxes(&capture(display)?, &found.bounds, &found.items)?;
-    let with_mouse = mouse_into(&numbered, found.bounds.size.width)?;
-    save_png(with_mouse.as_ref().unwrap_or(&numbered), &path)?;
+    save_png(&numbered, &path)?;
     Ok(path.display().to_string())
 }
 
@@ -1682,7 +1649,7 @@ unsafe fn computer_use(display: u32) -> Res<()> {
     let around = ax_get(field.element.0, "AXParent").ok_or("TextEdit's text is in no scroll area")?;
     let scroll_bar = ax_find(around.0, 1, &vertical).ok_or("TextEdit shows no scroll bar")?;
     let mut desk = Desk {
-        input: Input::new(display, &both)?,
+        input: Input::new(&both)?,
         calculator,
         textedit,
         text: Cf(CFRetain(field.element.0)),
@@ -1772,13 +1739,13 @@ impl Tools {
 ///                        place of what is in it. See `served_set`.
     unsafe fn order(&mut self, display: u32, line: &str) -> Option<Res<String>> {
         if let Some(asked) = line.strip_prefix("click ") {
-            Some(served_click(display, &mut self.input, &mut self.target, asked))
+            Some(served_click(&mut self.input, &mut self.target, asked))
         } else if line.trim() == "scan" {
             Some(served_scan(display, &mut self.scanned))
         } else if let Some(asked) = line.strip_prefix("type ") {
-            Some(served_type(display, &mut self.input, &mut self.target, asked))
+            Some(served_type(&mut self.input, &mut self.target, asked))
         } else if let Some(asked) = line.strip_prefix("set ") {
-            Some(served_set(display, &mut self.input, &self.scanned, &mut self.target, asked))
+            Some(served_set(&mut self.input, &self.scanned, &mut self.target, asked))
         } else {
             None
         }
@@ -1806,7 +1773,7 @@ unsafe fn self_test_apps() -> Res<Vec<(String, Vec<String>)>> {
 /// clicks a popup that took your keyboard is closed with Escape, as after
 /// every step of the self-test: `click_at` does not look at what is at the
 /// point, so a click on a pop-up button opens its menu.
-unsafe fn served_click(display: u32, input: &mut Option<Input>, target: &mut Option<i32>, asked: &str) -> Res<String> {
+unsafe fn served_click(input: &mut Option<Input>, target: &mut Option<i32>, asked: &str) -> Res<String> {
     let parts: Vec<&str> = asked.split_whitespace().collect();
     let number = |at: usize| parts.get(at).and_then(|part| part.parse::<f64>().ok()).filter(|n| n.is_finite());
     let (Some(x), Some(y), true) = (number(0), number(1), parts.len() == 2 || parts.len() == 3) else {
@@ -1817,7 +1784,7 @@ unsafe fn served_click(display: u32, input: &mut Option<Input>, target: &mut Opt
         Some(Ok(count)) if (1..=3).contains(&count) => count,
         Some(_) => return Err("click takes 1, 2 or 3 clicks".to_string()),
     };
-    let input = served_input(display, input)?;
+    let input = served_input(input)?;
     let window = input.press(x, y, clicks)?;
     input.give_keyboard_back()?;
     *target = Some(window.pid);
@@ -1827,9 +1794,9 @@ unsafe fn served_click(display: u32, input: &mut Option<Input>, target: &mut Opt
 /// The sender of --serve: made by the first order that needs it, and before
 /// every order told the apps started so far, also those a later "run"
 /// started. Nothing is ever sent to another process.
-unsafe fn served_input(display: u32, input: &mut Option<Input>) -> Res<&mut Input> {
+unsafe fn served_input(input: &mut Option<Input>) -> Res<&mut Input> {
     if input.is_none() {
-        *input = Some(Input::new(display, &[])?);
+        *input = Some(Input::new(&[])?);
     }
     let Some(sender) = input.as_mut() else { return Err("there is no sender for the order".to_string()) };
     sender.apps = started_apps().iter().map(|app| app.process).collect();
@@ -1853,9 +1820,9 @@ fn text_of_hex(digits: &str) -> Res<String> {
 /// yours. It goes to the app the last order acted on (the one a click went
 /// to, a text was set in, or that was started last). With none of those
 /// still running, to the app of the agent's front-most window.
-unsafe fn served_type(display: u32, input: &mut Option<Input>, target: &mut Option<i32>, asked: &str) -> Res<String> {
+unsafe fn served_type(input: &mut Option<Input>, target: &mut Option<i32>, asked: &str) -> Res<String> {
     let text = text_of_hex(asked)?;
-    let input = served_input(display, input)?;
+    let input = served_input(input)?;
     let pid = match *target {
         Some(pid) if input.ours(pid).is_ok() => pid,
         _ => windows_on_screen().into_iter()
@@ -1875,8 +1842,8 @@ unsafe fn served_type(display: u32, input: &mut Option<Input>, target: &mut Opti
 /// Then the text is set through Accessibility (`set_value`): whole, with no
 /// typing. An element that does not take a text that way gets it typed: all
 /// that is in it is selected with Cmd+A and the text is typed over it.
-unsafe fn served_set(display: u32, input: &mut Option<Input>, scanned: &Option<Scan>, target: &mut Option<i32>,
-                     asked: &str) -> Res<String> {
+unsafe fn served_set(input: &mut Option<Input>, scanned: &Option<Scan>, target: &mut Option<i32>, asked: &str)
+                     -> Res<String> {
     let asked = asked.trim();
     let (number, digits) = asked.split_once(' ').unwrap_or((asked, ""));
     let Ok(n) = number.parse::<usize>() else {
@@ -1887,7 +1854,7 @@ unsafe fn served_set(display: u32, input: &mut Option<Input>, scanned: &Option<S
     let Some(item) = n.checked_sub(1).and_then(|at| scan.items.get(at)) else {
         return Err(format!("the last scan has no element {n}"));
     };
-    let input = served_input(display, input)?;
+    let input = served_input(input)?;
     let (x, y) = middle(&item.place);
     input.press(x, y, 1)?;
     // The app takes the click first. With no wait the text was set while the click was

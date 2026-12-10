@@ -5,14 +5,16 @@ This file only makes the Agent screen and keeps it. The second display is
 Mac_CUA.rs beside this file, one program: this file starts it once, in its
 --serve mode, starts an app on it (`launch`), says which apps are open on it
 (`opened`), gives its pictures (`picture`, `shot`, `watch` for the live view
-in the app's screen box and `film` for the app's big live view) and passes an
-order on to it (`ask`). The main screen stays the default: nothing here runs
-unless a run was asked for the Agent screen.
+in the app's screen box and `film` for the app's big live view, with the
+agent's mouse drawn into those two) and passes an order on to it (`ask`). The
+main screen stays the default: nothing here runs unless a run was asked for
+the Agent screen.
 
 What a tool does on the second display is not here. The tools of the Mac
 controller hold that, under their check for an Agent screen run
 (mac/controller/service.py), and the scan is the Mac scanner's
-(AgentScreenScanner in mac/tree/element.py).
+(AgentScreenScanner in mac/tree/element.py). The controller's click sends the
+agent's mouse to its point first (`mouse_to`), as on Windows.
 
 The program is built with rustc when it is missing or older than its sources
 (about 2 seconds): Mac_CUA.rs, and the tools' file it takes in,
@@ -26,6 +28,7 @@ why), so the app holds one AgentScreen and every tool shares it.
 import atexit
 import base64
 import io
+import math
 import os
 import queue
 import shutil
@@ -35,7 +38,7 @@ import threading
 import time
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 _HERE = Path(__file__).resolve().parent
 _SOURCE = _HERE / "Mac_CUA.rs"
@@ -66,12 +69,53 @@ _LIVE_PAUSE = 0.4
 # the UI's stream, so they can be bigger and come without a pause: as big as
 # the view can show, between these two edges. While someone watches, the
 # program takes its pictures faster than its quarter second (SIGUSR1 says so,
-# SIGUSR2 takes it back: `WATCHED` in Mac_CUA.rs). With no new picture for
-# _FILM_IDLE seconds the last one goes out again: a watcher who left is only
-# noticed when something is sent.
+# SIGUSR2 takes it back: `WATCHED` in Mac_CUA.rs). The agent's mouse in it
+# glows in a slow pulse, so something new goes out at least _GLOW_STEPS /
+# _GLOW_CYCLE times a second (a watcher who left is only noticed when
+# something is sent).
 _FILM_EDGE = (640, 2560)
 _FILM_QUALITY = 72
-_FILM_IDLE = 1.0
+
+# The agent's mouse, as on Windows: this part is a copy of agent_screen/windows/service.py.
+# macOS has one real pointer and it stays with you, on your screen, so this one
+# is only drawn, into the pictures of the two live views (the screen box and the
+# film): never into the model's picture (picture, shot) and never into the
+# scan. It is on show from the start, in the middle of the display. A click
+# sends it to its point: it travels there in _MOUSE_TRAVEL seconds on the
+# browser agent's curve (`.AutoCua-cursor` in browser/connector/glow/glow.css,
+# cubic-bezier(0.22, 0.61, 0.36, 1): fast away, slow to land), then it presses:
+# it shrinks toward its tip in the steps a pointer takes when you press a button
+# (agent_glow.CLICK_STEPS). The click goes out _MOUSE_PRESS seconds after the
+# press began, while the arrow is down, and the arrow comes up again after it.
+# So a click on the Agent screen waits half a second, whether anybody watches
+# or not. While it moves the film makes a picture every _MOUSE_PACE seconds.
+_MOUSE_TRAVEL = 0.35
+_MOUSE_PRESS = 0.15
+_MOUSE_EASE = (0.22, 0.61, 0.36, 1.0)
+_MOUSE_PACE = 1.0 / 60.0
+
+# Around the arrow: a soft violet glow round its whole shape that pulses lightly
+# in the film, the line kept sharp and the inside dark, so it stands out on any
+# app. The screen box gets a picture only when something changed, so there the
+# glow stays at its full light.
+_GLOW_RGB = (167, 139, 250)
+_GLOW_RADIUS = 0.14      # the blur, as a part of the arrow picture's side
+_GLOW_STRENGTH = 1.7     # how dense the light is next to the arrow (1: as the blur leaves it)
+_GLOW_LOW = 0.6          # the pulse: the light at its lowest, against its highest
+_GLOW_CYCLE = 2.0        # seconds of one pulse, from low to high and back
+_GLOW_STEPS = 24         # pictures of one pulse
+_INSIDE_RGBA = (14, 11, 26, 165)   # the arrow's inside: dark, a little see-through
+
+# The arrow is the one utils/agent_glow.py draws on Windows, which the Windows
+# Agent screen shows: a picture _CURSOR_POINTS wide with the arrow's 32-unit box
+# 23 of them wide in its middle (the browser arrow's size) and a light black tint
+# under it. On a Mac agent_glow draws its arrow for the run recorder, with no
+# room round it and no tint, so the few lines that draw it are copied below
+# (_outline, _mask, _line) with the Windows picture's two numbers. The arrow's
+# own numbers (its path, line, colours and shadows) are agent_glow's.
+_CURSOR_POINTS = 40      # agent_glow.CURSOR_PX: the Windows picture on a 100% screen, here in points
+_VIEWBOX = 32.0 * _CURSOR_POINTS / 23   # agent_glow.VIEWBOX on Windows: that picture in the arrow's units
+_TINT_ALPHA = 0.10       # agent_glow.TINT_ALPHA on Windows
 
 
 class AgentScreenError(RuntimeError):
@@ -79,17 +123,230 @@ class AgentScreenError(RuntimeError):
     in words the model can read in a tool result."""
 
 
-def _jpeg(frame, edge, quality):
-    """A picture of the second display (a BMP file's bytes) as JPEG bytes, no
-    wider or higher than `edge` pixels."""
-    picture = Image.open(io.BytesIO(frame)).convert("RGB")
+def _picture(frame):
+    """A picture of the second display (a BMP file's bytes) as an RGB image."""
+    return Image.open(io.BytesIO(frame)).convert("RGB")
+
+
+def _fit(picture, edge):
+    """The picture, no wider or higher than `edge` pixels."""
     shrink = edge / max(picture.size)
-    if shrink < 1.0:
-        picture = picture.resize((max(1, int(picture.width * shrink)), max(1, int(picture.height * shrink))),
-                                 Image.Resampling.BILINEAR)
+    if shrink >= 1.0:
+        return picture
+    return picture.resize((max(1, int(picture.width * shrink)), max(1, int(picture.height * shrink))),
+                          Image.Resampling.BILINEAR)
+
+
+def _jpeg(picture, quality):
+    """A picture as JPEG bytes. Colour at full size: at half, JPEG's usual
+    way, the mouse's thin line goes grey."""
     out = io.BytesIO()
-    picture.save(out, format="JPEG", quality=quality)
+    picture.save(out, format="JPEG", quality=quality, subsampling=0)
     return out.getvalue()
+
+
+def _eased(part):
+    """How far along its way (0 to 1) the mouse is after a part (0 to 1) of
+    _MOUSE_TRAVEL: CSS's cubic-bezier() with _MOUSE_EASE, worked out as glow.js
+    does it (`cubicBezier`)."""
+    if not part > 0.0:
+        return 0.0
+    if part >= 1.0:
+        return 1.0
+    x1, y1, x2, y2 = _MOUSE_EASE
+
+    def at(a, b, t):
+        return ((1.0 + 3.0 * a - 3.0 * b) * t + 3.0 * b - 6.0 * a) * t * t + 3.0 * a * t
+
+    low, high = 0.0, 1.0
+    for _ in range(20):
+        middle = (low + high) / 2.0
+        if at(x1, x2, middle) < part:
+            low = middle
+        else:
+            high = middle
+    return at(y1, y2, (low + high) / 2.0)
+
+
+def _pressed(since, down):
+    """The arrow's size (1 at rest, smaller while pressed) `since` seconds
+    after it began to go down (`down` False: to come up again), and whether
+    it is still on its way: the steps a pointer takes when you press a
+    button (agent_glow.CLICK_STEPS, the first at once, each next one
+    CLICK_STEP_MS later)."""
+    from ...utils import agent_glow
+    steps = agent_glow.CLICK_STEPS
+    top = len(steps) - 1
+    gone = min(top, 1 + int(since * 1000.0 / agent_glow.CLICK_STEP_MS))
+    return steps[gone if down else top - gone], gone < top
+
+
+def _glow(now):
+    """The share of its full light the arrow's glow has at the moment `now`
+    (time.monotonic): its slow pulse, in _GLOW_STEPS steps. And when its next
+    step comes."""
+    step = _GLOW_CYCLE / _GLOW_STEPS
+    count = int(now / step)
+    high = 0.5 - 0.5 * math.cos(2.0 * math.pi * (count % _GLOW_STEPS) / _GLOW_STEPS)
+    return _GLOW_LOW + (1.0 - _GLOW_LOW) * high, (count + 1) * step
+
+
+_DRAWN = {}   # what drawing the arrow made once: its outline, and its masks and line pictures per size
+
+
+def _outline():
+    """The arrow in the Windows picture (_VIEWBOX units, the arrow's box in
+    the middle): its outline, the tip of its ink, the way it points, and
+    where its outline starts along that way and how far it reaches.
+    agent_glow's own outline, moved by the room its picture has less than
+    the Windows one."""
+    if "outline" not in _DRAWN:
+        from ...utils import agent_glow
+        pad = (_VIEWBOX - agent_glow.VIEWBOX) / 2
+        points = [(x + pad, y + pad) for x, y in agent_glow.OUTLINE]
+        tip = (agent_glow.TIP[0] + pad, agent_glow.TIP[1] + pad)
+        axis = (math.cos(math.radians(agent_glow.AXIS_DEG)), math.sin(math.radians(agent_glow.AXIS_DEG)))
+        along = [x * axis[0] + y * axis[1] for x, y in points]
+        _DRAWN["outline"] = (points, tip, axis, min(along), max(along) - min(along))
+    return _DRAWN["outline"]
+
+
+def _resample(pts, step):
+    """Even out the spacing along the polyline so the stroke has no gaps
+    (agent_glow._resample)."""
+    out, carry = [pts[0]], 0.0
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        dx, dy = x1 - x0, y1 - y0
+        seg = math.hypot(dx, dy)
+        if seg == 0:
+            continue
+        d = step - carry
+        while d < seg:
+            out.append((x0 + dx * d / seg, y0 + dy * d / seg))
+            d += step
+        carry = (carry + seg) % step
+    out.append(pts[-1])
+    return out
+
+
+def _mask(size, ss, width, filled=False):
+    """The arrow's outline stroked `width` units wide, as an 8-bit mask of
+    `size` * `ss` pixels a side; with filled, its inside as well
+    (agent_glow.stroke_mask, in the Windows picture). The line is a disc of
+    its width stamped along the outline."""
+    key = ("mask", size, ss, width, filled)
+    if key not in _DRAWN:
+        points = _outline()[0]
+        canvas = size * ss
+        scale = canvas / _VIEWBOX
+        r = width * scale / 2.0
+        pts = _resample([(x * scale, y * scale) for x, y in points], max(0.4, r / 12.0))
+        mask = Image.new("L", (canvas, canvas), 0)
+        d = ImageDraw.Draw(mask)
+        if filled:
+            d.polygon(pts, fill=255)
+        # Pillow fills from the pixel the box starts in to the pixel it ends in, both counted: a disc
+        # one pixel wider than its box. Half a pixel off each side gives the disc its own width.
+        h = r - 0.5
+        for x, y in pts:
+            d.ellipse((x - h, y - h, x + h, y + h), fill=255)
+        _DRAWN[key] = mask
+    return _DRAWN[key]
+
+
+def _line(size, zoom=1.0):
+    """The arrow's line over its shadows and its tint, `size` pixels a side
+    (agent_glow.render_frame in the Windows picture, standing still: its
+    colours as its cycle starts them). Made at 8 times that size and shrunk
+    by plain averaging. `zoom` below 1 is the arrow pressed, shrunk toward
+    its tip, which stays on the same pixel."""
+    from ...utils import agent_glow
+    ss = 8
+    canvas = size * ss
+    points, tip, axis, low, span = _outline()
+    key = ("line", size)
+    if key not in _DRAWN:
+        scale = canvas / _VIEWBOX
+        line = _mask(size, ss, agent_glow.STROKE)
+        # The 3-stop gradient the way the arrow points, made at 64 pixels a side, then big.
+        s0, s1, s2 = agent_glow.PALETTE
+        n = 64
+        colours = []
+        for y in range(n):
+            for x in range(n):
+                p = (x / (n - 1) * _VIEWBOX) * axis[0] + (y / (n - 1) * _VIEWBOX) * axis[1]
+                t = min(1.0, max(0.0, (p - low) / span))
+                a, b, f = (s0, s1, t * 2) if t < 0.5 else (s1, s2, (t - 0.5) * 2)
+                colours.append(tuple(round(a[k] + (b[k] - a[k]) * f) for k in range(3)))
+        gradient = Image.new("RGB", (n, n))
+        gradient.putdata(colours)
+        layer = gradient.resize((canvas, canvas), Image.Resampling.BILINEAR).convert("RGBA")
+        layer.putalpha(line)
+        # What lies under the line, from the top down: the shadows, then the tint.
+        under_it = []
+        for spec in agent_glow.SHADOW_LAYERS:
+            if len(spec) == 4:
+                dx, dy, blur, alpha = spec
+            else:                            # distance along the way the arrow points
+                along, blur, alpha = spec
+                dx, dy = along * axis[0], along * axis[1]
+            haze = line.filter(ImageFilter.GaussianBlur(blur * scale)).point(lambda a, k=alpha: int(a * k))
+            shifted = Image.new("L", (canvas, canvas), 0)
+            shifted.paste(haze, (round(dx * scale), round(dy * scale)))
+            under_it.append((agent_glow.SHADOW_RGB, shifted))
+        soft = _mask(size, ss, agent_glow.TINT_LINE, filled=True).filter(
+            ImageFilter.GaussianBlur(agent_glow.TINT_BLUR * scale))
+        under_it.append(((0, 0, 0), soft.point(lambda a: int(a * _TINT_ALPHA))))
+        for rgb, alpha in under_it:
+            under = Image.new("RGBA", (canvas, canvas), rgb + (0,))
+            under.putalpha(alpha)
+            layer = Image.alpha_composite(under, layer)
+        _DRAWN[key] = layer
+    picture = _DRAWN[key]
+    if zoom < 1.0:
+        small = picture.resize((max(1, round(canvas * zoom)),) * 2, Image.Resampling.LANCZOS)
+        picture = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+        picture.paste(small, (round(tip[0] * canvas / _VIEWBOX * (1 - zoom)),
+                              round(tip[1] * canvas / _VIEWBOX * (1 - zoom))))
+    # Plain averaging: a sharp filter rings beside the thin bright line and eats the tint under it.
+    return picture.resize((size, size), Image.Resampling.BOX)
+
+
+_ARROWS = {}
+
+
+def _arrow(scale, zoom=1.0):
+    """The agent's mouse for a picture with `scale` pixels a point of the
+    display, as two pictures of one size: its glow at full light (how dense
+    the light is at each pixel) and the arrow on its dark inside (see-through
+    around it); and where its tip is in them. `zoom` below 1 is the arrow
+    pressed, shrunk toward its tip, which stays on the same pixel."""
+    from ...utils import agent_glow
+    side = max(8, round(_CURSOR_POINTS * scale))
+    if (side, zoom) not in _ARROWS:
+        _, tip, _, _, _ = _outline()
+        # The arrow's whole shape (its line and what it holds), pressed as _line presses it.
+        canvas = side * 4
+        shape = _mask(side, 4, agent_glow.STROKE, filled=True)
+        if zoom < 1.0:
+            small = shape.resize((max(1, round(canvas * zoom)),) * 2, Image.Resampling.BOX)
+            shape = Image.new("L", (canvas, canvas), 0)
+            shape.paste(small, tuple(round(tip[n] * canvas / _VIEWBOX * (1.0 - zoom)) for n in (0, 1)))
+        shape = shape.resize((side, side), Image.Resampling.BOX)
+        radius = max(1.5, side * _GLOW_RADIUS)
+        pad = int(radius * 3) + 1
+        whole = Image.new("L", (side + 2 * pad,) * 2, 0)
+        whole.paste(shape, (pad, pad))
+        # The glow: that shape blurred, with no light where the arrow itself is.
+        light = whole.filter(ImageFilter.GaussianBlur(radius)).point(lambda a: min(255, int(a * _GLOW_STRENGTH)))
+        light = ImageChops.multiply(light, whole.point(lambda a: 255 - a))
+        # The arrow: its inside dark, its line on top.
+        body = Image.new("RGBA", whole.size, _INSIDE_RGBA[:3] + (0,))
+        body.putalpha(whole.point(lambda a: a * _INSIDE_RGBA[3] // 255))
+        body.alpha_composite(_line(side, zoom), (pad, pad))
+        at = side / _VIEWBOX
+        _ARROWS[side, zoom] = (light, body, (max(0, round(tip[0] * at)) + pad, max(0, round(tip[1] * at)) + pad))
+    return _ARROWS[side, zoom]
 
 
 def _build():
@@ -107,8 +364,8 @@ def _build():
 
 
 class AgentScreen:
-    """The second display: its start, the apps on it, its pictures, and the
-    pipe an order goes over."""
+    """The second display: its start, the apps on it, its pictures, the pipe
+    an order goes over, and the agent's mouse in its live views."""
 
     def __init__(self):
         _build()
@@ -119,11 +376,17 @@ class AgentScreen:
         self._placed = threading.Event()
         self._order = threading.Lock()  # one order at a time: an answer belongs to the order before it
         self._show = None             # the live view: what takes each new picture, or None
-        self._new = threading.Event() # a picture came that the live view has not shown
-        self._came = threading.Condition()  # a picture came: told to everyone who watches the film
+        self._new = threading.Event() # a picture came, or the mouse moved, that the live view has not shown
+        self._came = threading.Condition()  # a picture came, or the mouse was sent somewhere: told to all who watch
         self._watchers = 0            # how many watch the film now
         self._apps = []               # (name, process id) of every app started here, in the order they came
         self._pace = threading.Lock() # the count above and the pace told to the program change together
+        # The agent's mouse: the point of the display it is at, or goes to, in the points all screens share.
+        # None until the display has its place; then in the middle.
+        self._pointer = None
+        self._travel = None           # while it travels: (the point it set off from, when)
+        self._down = None             # while it presses: when it goes (or went) down
+        self._up = None               # while it comes up again: when it began to
         self._program = subprocess.Popen([str(_PROGRAM), "--serve"], stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         threading.Thread(target=self._read, daemon=True).start()
@@ -133,6 +396,10 @@ class AgentScreen:
             why = " ".join(self._said[-3:]) or "it said nothing"
             self.stop()
             raise AgentScreenError(f"the second display did not start: {why}")
+        if self.place:
+            x, y, wide, high = self.place
+            with self._came:
+                self._pointer = (x + wide / 2.0, y + high / 2.0)
 
     def _read(self):
         """The program's messages: a line "<kind> <bytes>", then that many bytes."""
@@ -171,22 +438,36 @@ class AgentScreen:
 
     def _live(self):
         """The live view: each new picture goes to whoever watches, as the
-        base64 JPEG the app's screen box takes. Only the newest is sent: one
-        that came while another was on its way is skipped, so the view can
-        fall behind by a picture but never queues them up. A new watcher gets
-        the newest picture also when the one before it was shown that one
-        already: the display may stand still for a long while (the next run's
-        screen box stayed empty until its first click, seen 2026-11-29)."""
-        shown = to = None
+        base64 JPEG the app's screen box takes, with the agent's mouse drawn
+        into it; a picture also goes when only the mouse moved. Its pictures
+        are too far apart to show the mouse on its way, so while it travels or
+        presses none goes, and the next one shows it where it came to rest.
+        Only the newest is sent: one that came while another was on its way is
+        skipped, so the view can fall behind by a picture but never queues
+        them up. A new watcher gets the newest picture also when the one
+        before it was shown that one already: the display may stand still for
+        a long while (the next run's screen box stayed empty until its first
+        click, seen 2026-11-29)."""
+        shown = to = drawn = None
         while self.alive():
             self._new.wait(1.0)
             self._new.clear()
             frame, show = self._frame, self._show
-            if show is None or frame is None or (frame is shown and show is to):
+            at, zoom, moves = self._mouse()
+            if moves:
+                self._new.set()   # looked at again in a moment
+                time.sleep(_MOUSE_PACE)
                 continue
-            shown, to = frame, show
+            if show is None or frame is None or (frame is shown and show is to and drawn == (at, zoom)):
+                continue
+            shown, to, drawn = frame, show, (at, zoom)
             try:
-                show(base64.b64encode(_jpeg(frame, _LIVE_EDGE, _LIVE_QUALITY)).decode("ascii"))
+                picture = _fit(_picture(frame), _LIVE_EDGE)
+                try:
+                    self._draw_mouse(picture, at, zoom, 1.0, picture.width / self.place[2])
+                except Exception:
+                    pass  # a mouse that cannot be drawn must not cost the view
+                show(base64.b64encode(_jpeg(picture, _LIVE_QUALITY)).decode("ascii"))
             except Exception:
                 pass  # a picture that could not be shown: the next one is tried
             time.sleep(_LIVE_PAUSE)
@@ -211,28 +492,126 @@ class AgentScreen:
     def film(self, edge):
         """The second display as a film, for the app's big live view: its
         pictures as JPEG bytes, the newest right away and then each new one as
-        it comes, no wider or higher than `edge` pixels. One that came while
-        another was made is skipped, so the film never falls behind. It ends
-        with the second display, or when the watcher closes it."""
+        it comes, no wider or higher than `edge` pixels, the agent's mouse
+        drawn into them. One that came while another was made is skipped, so
+        the film never falls behind. It ends with the second display, or when
+        the watcher closes it."""
         edge = min(max(int(edge), _FILM_EDGE[0]), _FILM_EDGE[1])
         self._watched(+1)
         try:
-            seen = sent = None
+            seen = small = None
+            drawn = None                     # the mouse in the last picture made: (its point, its size, its glow)
+            due = 0.0                        # when the next picture is to be made
             while self.alive():
+                if self._mouse()[2]:
+                    # It travels or presses: a picture every _MOUSE_PACE seconds, evenly.
+                    time.sleep(max(0.0, due - time.monotonic()))
+                else:
+                    with self._came:         # the glow's next step, or a new picture or the mouse sent off first
+                        self._came.wait(max(0.0, due - time.monotonic()))
                 with self._came:
-                    if self._frame is seen:
-                        self._came.wait(_FILM_IDLE)
                     frame = self._frame
-                if frame is not None and frame is not seen:
-                    seen = frame
-                    try:
-                        sent = _jpeg(frame, edge, _FILM_QUALITY)
-                    except Exception:
-                        continue  # a picture that could not be made: the next one is tried
+                    at, zoom, moves = self._mouse()
+                glow, due = _glow(time.monotonic())
+                if moves:
+                    due = time.monotonic() + _MOUSE_PACE
+                if frame is None or (frame is seen and drawn == (at, zoom, glow)):
+                    continue                 # nothing new to show
+                sent = None
+                try:
+                    # A new picture of the display is made small while the mouse stands still: that
+                    # takes longer than the mouse's pace, and its pictures would come unevenly.
+                    if frame is not seen and (small is None or not moves):
+                        seen, small = frame, None    # tried once, whatever comes of it
+                        small = _fit(_picture(frame), edge)
+                    if small is not None:
+                        picture = small.copy()
+                        try:
+                            self._draw_mouse(picture, at, zoom, glow, small.width / self.place[2])
+                        except Exception:
+                            pass             # a mouse that cannot be drawn must not cost the film
+                        sent = _jpeg(picture, _FILM_QUALITY)
+                except Exception:
+                    pass                     # a picture that could not be made: the next one is tried
+                drawn = (at, zoom, glow)
                 if sent is not None:
                     yield sent
         finally:
             self._watched(-1)
+
+    def mouse_to(self, x, y):
+        """Send the agent's mouse to a point of the display (the points all
+        screens share, as a scan gives them) and press it there, for a click:
+        the live views show it travel there and go down. Gives the seconds
+        until the click may go out, for the click to wait: then the arrow is
+        down. It takes them whether anybody watches or not. Once the click is
+        done (or did not happen), mouse_up() lets the arrow come up again."""
+        with self._came:
+            at, _, _ = self._mouse()
+            now = time.monotonic()
+            self._travel = (at, now) if at is not None else None
+            self._pointer = (float(x), float(y))
+            self._down, self._up = now + _MOUSE_TRAVEL, None
+            self._came.notify_all()
+        self._new.set()
+        return _MOUSE_TRAVEL + _MOUSE_PRESS
+
+    def mouse_up(self):
+        """The click is done, or did not happen: the agent's mouse comes up
+        again. If its press had not begun yet, it just does not press."""
+        with self._came:
+            if self._down is not None:
+                now = time.monotonic()
+                self._up = now if now >= self._down else None
+                self._down = None
+                self._came.notify_all()
+        self._new.set()
+
+    def _mouse(self):
+        """The agent's mouse at this moment: the point of the display its tip
+        is drawn at (on its way while it travels; None before the display has
+        its place), its size (1 at rest, smaller while pressed) and whether it
+        moves: it travels, goes down or comes up, or its press is still to
+        come."""
+        with self._came:
+            now = time.monotonic()
+            at, zoom, moves = self._pointer, 1.0, False
+            if at is None:
+                return at, zoom, moves
+            if self._travel is not None:
+                (x, y), since = self._travel
+                part = (now - since) / _MOUSE_TRAVEL
+                if part < 1.0:
+                    done = _eased(part)
+                    at, moves = (x + (at[0] - x) * done, y + (at[1] - y) * done), True
+                else:
+                    self._travel = None          # it has arrived
+            if self._down is not None:
+                if now < self._down:
+                    moves = True                 # its press is still to come
+                else:
+                    zoom, going = _pressed(now - self._down, True)
+                    moves = moves or going
+            elif self._up is not None:
+                zoom, going = _pressed(now - self._up, False)
+                if going:
+                    moves = True
+                else:
+                    self._up = None              # it is up again
+            return at, zoom, moves
+
+    def _draw_mouse(self, picture, at, zoom, glow, scale):
+        """Draw the agent's mouse into a picture of the display that has
+        `scale` pixels a point: its tip at the point `at`, `zoom` times its
+        size (below 1 while pressed), its glow at the share `glow` of its full
+        light."""
+        if at is None:
+            return
+        light, body, tip = _arrow(scale, zoom)
+        corner = (round((at[0] - self.place[0]) * scale) - tip[0],
+                  round((at[1] - self.place[1]) * scale) - tip[1])
+        picture.paste(Image.new("RGB", light.size, _GLOW_RGB), corner, light.point(lambda a: int(a * glow)))
+        picture.paste(body, corner, body)
 
     def alive(self):
         return self._program.poll() is None
@@ -293,7 +672,7 @@ class AgentScreen:
         while self._frame is None and self.alive() and time.time() < late:
             time.sleep(0.05)
         frame = self._frame
-        return Image.open(io.BytesIO(frame)).convert("RGB") if frame else None
+        return _picture(frame) if frame else None
 
     def stop(self):
         """End the second display and every app on it."""
