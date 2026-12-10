@@ -3398,9 +3398,9 @@ def _ext_open(sid):
 
 
 def _extension_stop(req):
-    """The panel's Stop: its task stops at its next step, as the app's Stop
-    stops a run (/api/stop-agent); a model call under way ends first, its
-    answer thrown away. Another task can start only once it has ended: after
+    """The panel's Stop: its task stops at once, as the app's Stop stops a
+    run (/api/stop-agent); a model call under way is let go, its answer
+    thrown away. Another task can start only once it has ended: after
     a Stop the panel keeps its box locked till `status` says so, and shows
     its reply; its New chat (and a chat opened from its History) lets go of
     the task at once and sends a next message once it has ended."""

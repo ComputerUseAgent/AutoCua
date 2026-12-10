@@ -789,9 +789,9 @@ const look = async (mine) => {
   finish(mine, s);
 };
 
-// Stop (the stop orb, as the app's): the task stops at its next step (a model call under
-// way ends first); its reply comes in once it has ended. A message still waiting for a
-// task let go of to end was never sent: it is taken back (unsend).
+// Stop (the stop orb, as the app's): the task stops at once (a model call under way is
+// let go, main_driver send_or_stop); its reply comes in once it has ended. A message
+// still waiting for a task let go of to end was never sent: it is taken back (unsend).
 const stopRun = (mine = run) => {
   if (!mine || mine.stopping) return;
   if (!mine.sent) return unsend(mine);

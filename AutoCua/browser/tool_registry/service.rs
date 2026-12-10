@@ -1273,10 +1273,15 @@ impl LLMManager {
     }
 
     /// Three idempotent tries against the model currently loaded. Errors
-    /// carry the last provider message.
-    fn attempt(&self, messages: &[Value], shots: &[String]) -> Result<SendOutcome, SendErr> {
+    /// carry the last provider message. No more tries once `stopped` is set:
+    /// the agent loop let the call go on Stop (main_driver send_or_stop), so
+    /// no one reads its reply.
+    fn attempt(&self, messages: &[Value], shots: &[String], stopped: &AtomicBool) -> Result<SendOutcome, SendErr> {
         let mut last_error = String::new();
         for attempt in 0..3 {
+            if stopped.load(Ordering::Relaxed) {
+                return Err(SendErr::Failed("stopped by user".to_string()));
+            }
             // Deep-copy per attempt so provider mutations cannot compound.
             let mut attempt_messages: Vec<Value> = messages.to_vec();
             if !META_PROVIDERS.contains(&self.provider.as_str()) {
@@ -1291,7 +1296,11 @@ impl LLMManager {
                 (state.model.clone(), state.display_name.clone())
             };
             let t0 = Instant::now();
-            match send_py(self.step_provider(), &attempt_messages, &model, shots) {
+            let sent = send_py(self.step_provider(), &attempt_messages, &model, shots);
+            if stopped.load(Ordering::Relaxed) {
+                return Err(SendErr::Failed("stopped by user".to_string()));
+            }
+            match sent {
                 Ok(response) => {
                     let elapsed = t0.elapsed().as_secs_f64();
                     let usage = normalize_usage(response.get("usage"));
@@ -1375,11 +1384,16 @@ impl LLMManager {
     /// Send with idempotent retries; sub-agents only get one fallback call.
     /// GIL-free — callers detach around this.
     pub fn send_rust(&self, messages: &[Value], shots: &[String]) -> Result<SendOutcome, SendErr> {
-        match self.attempt(messages, shots) {
+        self.send_until(messages, shots, &AtomicBool::new(false))
+    }
+
+    /// `send_rust`, trying no more once `stopped` is set (attempt).
+    pub fn send_until(&self, messages: &[Value], shots: &[String], stopped: &AtomicBool) -> Result<SendOutcome, SendErr> {
+        match self.attempt(messages, shots, stopped) {
             Ok(out) => return Ok(out),
             Err(e @ SendErr::Interrupted(_)) => return Err(e),
             Err(e) => {
-                if !(self.cli_agent && self.cli_fallback_model.is_some()) {
+                if !(self.cli_agent && self.cli_fallback_model.is_some()) || stopped.load(Ordering::Relaxed) {
                     return Err(e);
                 }
             }
@@ -1393,7 +1407,7 @@ impl LLMManager {
             fallback_info.get("display_name").and_then(Value::as_str).unwrap_or(&fallback_model)
         );
         self.apply_model_info(&fallback_info);
-        let result = self.attempt(messages, shots);
+        let result = self.attempt(messages, shots, stopped);
         // Always revert: the fallback covers this call, not the whole run.
         self.apply_model_info(&self.primary_model_info.clone());
         match result {

@@ -9,7 +9,8 @@
 //! last_messages) for the conversation service to persist.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use pyo3::exceptions::{PyException, PyFileNotFoundError, PyIOError};
@@ -418,6 +419,51 @@ impl AgentService {
         match &self.stop_event {
             Some(ev) => ev.bind(py).call_method0("is_set")?.is_truthy(),
             None => Ok(false),
+        }
+    }
+
+    /// The model's reply to this step, or None once Stop is pressed while it is
+    /// awaited. The call runs on a thread of its own, looked at every tenth of a
+    /// second, so a Stop ends the run at once: waited on whole, a call and its two
+    /// retries kept a stopped run going for 47 s on a stalled upload, and then ended
+    /// it with that error (owner, 2026-12-10). A call let go of tries no more
+    /// (send_until) and its reply is thrown away; one that failed after the Stop is
+    /// a stop too. Ctrl+C is heard the same way.
+    fn send_or_stop(
+        &self,
+        py: Python<'_>,
+        msgs: Vec<Value>,
+        shots: Vec<String>,
+    ) -> PyResult<Option<crate::browser::tool_registry::service::SendOutcome>> {
+        let manager = self.llm_manager.clone_ref(py);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let flag = stopped.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("browser-model-call".into())
+            .spawn(move || {
+                let _ = tx.send(manager.get().send_until(&msgs, &shots, &flag));
+            })
+            .map_err(|e| PyException::new_err(format!("could not start the model call: {e}")))?;
+        // Behind a Mutex, the receiver (not Sync) can be waited on without the GIL.
+        let rx = Mutex::new(rx);
+        loop {
+            let got = py.detach(|| rx.lock().ok().map(|r| r.recv_timeout(Duration::from_millis(100))));
+            match got {
+                Some(Ok(reply)) => {
+                    if reply.is_err() && self.stop_set(py)? {
+                        return Ok(None);
+                    }
+                    return reply.map(Some).map_err(PyErr::from);
+                }
+                Some(Err(mpsc::RecvTimeoutError::Timeout)) => {}
+                _ => return Err(PyException::new_err("the model call ended without a reply")),
+            }
+            let heard = py.check_signals().and_then(|_| self.stop_set(py));
+            if !matches!(heard, Ok(false)) {
+                stopped.store(true, Ordering::Relaxed);
+                return heard.map(|_| None);
+            }
         }
     }
 
@@ -1635,9 +1681,13 @@ impl AgentService {
             println!("{} screenshot(s) of the scrape read sent to LLM", scrape_shots.len());
             shots.extend(scrape_shots);
         }
-        let outcome = py
-            .detach(|| core.send_rust(&msgs, &shots))
-            .map_err(PyErr::from)?;
+        let Some(outcome) = self.send_or_stop(py, msgs, shots)? else {
+            println!("\nAgent stopped by user (model call let go).");
+            self.release_all_inputs()?;
+            *final_status = "incomplete".into();
+            *final_message = "Stopped by user".into();
+            return Ok(Flow::Break);
+        };
         let raw_response: Value = match outcome {
             crate::browser::tool_registry::service::SendOutcome::Native(v) => v,
             crate::browser::tool_registry::service::SendOutcome::Text(s) => Value::String(s),
