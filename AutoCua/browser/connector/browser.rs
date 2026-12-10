@@ -3006,7 +3006,9 @@ impl ScannerInner {
             } else {
                 // Shared with the human: take over a BLANK surface if there is
                 // one — that is the tab Chrome opens on, and nobody's work —
-                // and otherwise open our own.
+                // and otherwise open our own. In extension mode the listing
+                // has the agent's tabs only (tools.js toolsAgentTabs): a blank
+                // tab of the person's outside the AutoCua group is never taken.
                 //
                 // This used to be `page_targets().first()`, which is Chrome's
                 // most-recently-USED head: whatever the human was last looking

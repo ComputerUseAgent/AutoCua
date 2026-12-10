@@ -306,6 +306,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   for (const [l, id] of [...toolsRinged]) if (id === tabId) toolsRinged.delete(l);
   toolsRingBlink();
   toolsReopenedTabs.delete(tabId);
+  toolsOpenedBy.delete(tabId);
+  toolsFreshTabs.delete(tabId);
   for (const done of [...(toolsLoadWaiters.get(tabId) || [])]) done(false);
   toolsLoadWaiters.delete(tabId);
   toolsDialogGone(tabId);
@@ -1098,20 +1100,29 @@ async function toolsWindowBack() {
 /// person's) is left where it is, and so is a pinned tab. Decoration: never waited on by
 /// a tool and never failing one, one tab at a time (toolsGrouping), so two tabs at once
 /// make one group, not two.
+///
+/// The group sits on the left of its window, first after the pinned tabs, with the
+/// person's tabs on its right, where Chrome's "+" opens their new ones (owner,
+/// 2026-12-10):
+///   [pinned] [AutoCua: tab1 tab2] | [the person's tabs] [their new tab] +
+/// An agent's new tab goes in at the group's right end (toolsGroupEnd), a window with no
+/// group gets one on the left, and a group the person dragged elsewhere goes back to the
+/// left when a tab of the agent's next joins it (toolsGroupLeft). A new tab of the
+/// person's that Chrome put in the group goes back out to their side (toolsGuard).
 const TOOLS_GROUP_TITLE = "AutoCua";
 const TOOLS_GROUP_COLOR = "purple";
 let toolsGrouping = Promise.resolve();
 
 function toolsGroup(tabId) {
-  toolsGrouping = toolsGrouping.then(() => toolsGroupNow(tabId)).catch(() => {});
+  toolsGrouping = toolsGrouping.then(() => toolsTabEdit(() => toolsGroupOnce(tabId))).catch(() => {});
 }
 
-async function toolsGroupNow(tabId) {
+/// Chrome takes no tab edits while the person drags a tab: tried again a moment later.
+async function toolsTabEdit(edit) {
   for (let tries = 1; ; tries++) {
     try {
-      return await toolsGroupOnce(tabId);
+      return await edit();
     } catch (e) {
-      // Chrome takes no tab edits while the person drags a tab: tried again a moment later.
       if (tries >= 5 || !/dragging/i.test(String((e && e.message) || e))) throw e;
       await toolsSleep(500);
     }
@@ -1122,13 +1133,69 @@ async function toolsGroupOnce(tabId) {
   const tab = await chrome.tabs.get(tabId);
   if (tab.pinned || tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE) return;
   const [group] = await chrome.tabGroups.query({ windowId: tab.windowId, title: TOOLS_GROUP_TITLE });
+  let id = group && group.id;
   if (group) {
     await chrome.tabs.group({ groupId: group.id, tabIds: [tabId] });
-    return;
+  } else {
+    id = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } });
+    await chrome.tabGroups.update(id, { title: TOOLS_GROUP_TITLE, color: TOOLS_GROUP_COLOR });
   }
-  const id = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } });
-  await chrome.tabGroups.update(id, { title: TOOLS_GROUP_TITLE, color: TOOLS_GROUP_COLOR });
+  await toolsGroupLeft(id, tab.windowId);
 }
+
+/// Where an agent's new tab goes in its window: right after the AutoCua group's last tab,
+/// or first after the pinned tabs in a window with no group (the tab makes one there).
+async function toolsGroupEnd(windowId) {
+  const [tabs, [group]] = await Promise.all([
+    chrome.tabs.query({ windowId }),
+    chrome.tabGroups.query({ windowId, title: TOOLS_GROUP_TITLE }).catch(() => []),
+  ]);
+  const ends = group ? tabs.filter((t) => t.groupId === group.id).map((t) => t.index + 1) : [];
+  return ends.length ? Math.max(...ends) : tabs.filter((t) => t.pinned).length;
+}
+
+/// The group back on the left of its window, first after the pinned tabs.
+async function toolsGroupLeft(groupId, windowId) {
+  const tabs = await chrome.tabs.query({ windowId });
+  const first = Math.min(...tabs.filter((t) => t.groupId === groupId).map((t) => t.index));
+  const pinned = tabs.filter((t) => t.pinned).length;
+  if (Number.isFinite(first) && first !== pinned) await chrome.tabGroups.move(groupId, { index: pinned });
+}
+
+/// The guard: the person's new tabs stay on their side. Chrome's "+" (and Ctrl+T) puts a
+/// new tab in the group of the tab on show, so with the agent's tab on show it joined the
+/// AutoCua group. Such a tab (toolsPersonsNewTab) is taken out of the group at once and
+/// goes to the end of the strip, right of the group. Only a tab made a moment ago
+/// (TOOLS_FRESH_MS): one the person drags into the group later stays there.
+const TOOLS_FRESH_MS = 3000;
+const toolsFreshTabs = new Set();
+
+/// A tab made a moment ago on the New Tab page, by no agent and by no page
+/// (toolsOpenedBy).
+function toolsPersonsNewTab(tab) {
+  return toolsFreshTabs.has(tab.id) && toolsNewTabPage(tab.pendingUrl || tab.url) &&
+    !toolsOurs.has(tab.id) && !toolsOpenedBy.has(tab.id);
+}
+
+async function toolsGuard(tab) {
+  if (tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE || !toolsPersonsNewTab(tab)) return;
+  const group = await chrome.tabGroups.get(tab.groupId).catch(() => null);
+  if (!group || group.title !== TOOLS_GROUP_TITLE) return;
+  await toolsTabEdit(async () => {
+    await chrome.tabs.ungroup(tab.id);
+    await chrome.tabs.move(tab.id, { index: -1 });
+  });
+}
+
+chrome.tabs.onCreated.addListener((tab) => {
+  toolsFreshTabs.add(tab.id);
+  setTimeout(() => toolsFreshTabs.delete(tab.id), TOOLS_FRESH_MS);
+  toolsGuard(tab).catch(() => {});
+});
+
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+  if (change.groupId !== undefined) toolsGuard(tab).catch(() => {});
+});
 
 /// The tab each agent works in now wears a lavender ring round its icon in the tab strip,
 /// so the person can find it (owner, 2026-12-10). It moves with the agent (toolsNewTab,
@@ -1396,9 +1463,45 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
 async function toolsPersonElsewhere(tab) {
   const [shown] = await chrome.tabs.query({ active: true, windowId: tab.windowId }).catch(() => []);
   if (!shown || shown.id === tab.id || toolsOurs.has(shown.id)) return false;
-  if (shown.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE) return true;
+  // a new tab of the person's still in the group, on its way out (toolsGuard), is theirs
+  if (shown.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE || toolsPersonsNewTab(shown)) return true;
   const group = await chrome.tabGroups.get(shown.groupId).catch(() => null);
   return !group || group.title !== TOOLS_GROUP_TITLE;
+}
+
+/// Tabs a page opened (a link to a new tab, a popup), each with the tab of that page, for
+/// toolsAgentTabs. Chrome's own openerTabId is not used there: a tab the person opens
+/// with "+" can carry the tab on show, the agent's, as its opener.
+const toolsOpenedBy = new Map();
+chrome.webNavigation.onCreatedNavigationTarget.addListener((d) => {
+  if (d.sourceTabId >= 0) toolsOpenedBy.set(d.tabId, d.sourceTabId);
+});
+
+/// The tabs an agent may see and act on: background.js's answer to browser.rs's `tabs`,
+/// behind `<all_tabs>`, the tab a run starts in, switch_tab and close_tab. The agents'
+/// own (toolsOurs), the tabs of an AutoCua group, and the tabs one of those opened (a
+/// link to a new tab, a popup). A tab of the person's outside the group is not listed,
+/// so no agent takes it over, switches to it or closes it, and a run with no tab of its
+/// own opens one, which joins the group (owner, 2026-12-10). Nor is the person's new tab
+/// in the group on its way out (toolsGuard).
+async function toolsAgentTabs() {
+  const [tabs, groups] = await Promise.all([
+    chrome.tabs.query({}),
+    chrome.tabGroups.query({ title: TOOLS_GROUP_TITLE }).catch(() => []),
+  ]);
+  const grouped = new Set(groups.map((g) => g.id));
+  const mine = new Set(tabs.filter((t) => toolsOurs.has(t.id) ||
+    (grouped.has(t.groupId) && !toolsPersonsNewTab(t))).map((t) => t.id));
+  for (let more = true; more;) {
+    more = false;
+    for (const t of tabs) {
+      if (!mine.has(t.id) && mine.has(toolsOpenedBy.get(t.id))) {
+        mine.add(t.id);
+        more = true;
+      }
+    }
+  }
+  return tabs.filter((t) => mine.has(t.id));
 }
 
 /// browser.rs open_tab_impl(): a tab in the background, so the browser stays where the
@@ -1406,7 +1509,9 @@ async function toolsPersonElsewhere(tab) {
 /// window, the tab is the one its new window comes with (toolsWindow).
 async function toolsNewTab(url, line, full) {
   const win = await toolsWindow(url, full);
-  const tab = win.tab || await chrome.tabs.create({ url: url || "about:blank", active: false, windowId: win.id });
+  const tab = win.tab || await chrome.tabs.create({
+    url: url || "about:blank", active: false, windowId: win.id, index: await toolsGroupEnd(win.id),
+  });
   toolsOurs.set(tab.id, line || null);
   toolsGroup(tab.id);
   toolsRing(line || null, tab.id);

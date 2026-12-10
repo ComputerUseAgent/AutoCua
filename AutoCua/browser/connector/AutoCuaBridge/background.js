@@ -252,7 +252,7 @@ async function handle(msg, line) {
         break;
       }
       case "tabs":
-        result = await chrome.tabs.query({});
+        result = await toolsAgentTabs();
         break;
       default:
         result = await toolsHandle(msg, line);
