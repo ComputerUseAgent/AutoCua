@@ -7,7 +7,7 @@
 //! otherwise do over a debugging port: the scan (element.js) and the browser half of
 //! every tool (tools.js). One request is in flight at a time, answered with
 //! `{id, result}` or `{id, error}`; what the extension sends on its own in between
-//! (a `notice` about a dialog it answered or a page that crashed, the Test button's
+//! (a `notice` about a dialog it answered or a page that crashed, the Scan button's
 //! `save`) is kept aside for whoever reads it.
 //!
 //! `ScannerInner` holds one of these in extension mode (`BrowserScanner.over_bridge`),
@@ -27,7 +27,7 @@
 //! extension's own session), `models` (its provider and model menus), `key`
 //! (an API key to save or delete), `status` (how its task goes) and `stop` (its
 //! Stop), which the app answers (`idle_bridge_requests`),
-//! and the Test button's `save`, so a scan can be saved under debug/ without the
+//! and the Scan button's `save`, so a scan can be saved under debug/ without the
 //! hand test. The extension leaves it out of its runs (background.js). A `chat`
 //! is turned away while a run holds the run lock (`hold_run_lock`): one task at
 //! a time.
@@ -461,7 +461,7 @@ pub struct Bridge {
     /// (tools.js toolsReopen): old tab id -> the tab that took its place.
     reopened: HashMap<i64, i64>,
     /// Requests the extension made (string ids) that nothing here answers, for
-    /// whoever reads them: none today, the Test button's `save` being answered
+    /// whoever reads them: none today, the Scan button's `save` being answered
     /// in `stash`.
     inbox: VecDeque<Value>,
     /// The run lock (`hold_run_lock`), held for as long as this bridge lives and
@@ -807,10 +807,10 @@ impl Bridge {
                 }
             }
             Some("keepalive") | None => {}
-            // The Test button (AutoCuaBridge/test.html): the extension's own scan of
-            // a page, written under debug/iteration_N/ the way the hand test writes it
-            // (bridge_test.rs save_next) and answered with where it went. Whichever
-            // bridge it goes to does it: a run's, or the app's own.
+            // The side panel's Scan button (AutoCuaBridge/sidepanel.js): the extension's
+            // own scan of a page, written under debug/iteration_N/ the way the hand test
+            // writes it (bridge_test.rs save_next) and answered with where it went.
+            // Whichever bridge it goes to does it: a run's, or the app's own.
             Some("save") if m.get("id").is_some_and(Value::is_string) => {
                 let id = m["id"].clone();
                 let outcome = crate::browser::bridge_test::save_next(&m)
@@ -1047,7 +1047,7 @@ fn nap(stop: &AtomicBool, wait: Duration) {
 
 /// The app's own line to the extension, for as long as the app is open, runs or no
 /// runs: a bridge that asks the browser nothing and answers what the extension sends
-/// by itself (`stash`: the side panel's requests, the Test button's save). Opened again
+/// by itself (`stash`: the side panel's requests, its Scan button's save). Opened again
 /// when it could not open, and listed again when config.json lost it. Never touches
 /// Python: the app may be on its way out.
 fn idle_serve(src: PathBuf, dest: PathBuf, stop: Arc<AtomicBool>) {

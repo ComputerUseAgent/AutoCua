@@ -5,8 +5,8 @@
 //! (its default user data folder, so his Default profile) with the two launch
 //! flags and no debugging port, then serves the bridge: a localhost websocket
 //! the extension dials with the token, accepted from the extension's own origin
-//! only. When the Test button in the extension's popup (test.html) is pressed,
-//! the extension scans the page and sends the result here as a `save` request.
+//! only. When the side panel's Scan button (sidepanel.js) is pressed, the
+//! extension scans the page and sends the result here as a `save` request.
 //! It is written under debug/iteration_N/ in the working directory, the way
 //! element.rs writes its DEBUG output (tree.txt with the url, the summary and the
 //! timing as header lines, annotated_screenshot.jpg) plus hits.json, and each
@@ -123,7 +123,7 @@ fn save(iteration: usize, req: &Value) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// The Test button's save from any bridge on the line (bridge.rs stash): one past
+/// The Scan button's save from any bridge on the line (bridge.rs stash): one past
 /// the highest debug/iteration_N there, written, with its number, or why not.
 pub(crate) fn save_next(req: &Value) -> Result<(PathBuf, usize), String> {
     let n = next_iteration(Path::new(DEBUG_DIR));
@@ -255,11 +255,12 @@ pub fn bridge_test(py: Python<'_>, chrome_args: Option<Vec<String>>, profile: Op
     })?;
     println!(
         "Chrome is up on {} with AutoCuaBridge (other extensions are off while it runs this way). \
-         Browse to any page, click the AutoCuaBridge icon (puzzle piece; pin it once) and press Test.",
+         Browse to any page, click the AutoCuaBridge icon (puzzle piece; pin it once) to open its chat panel, \
+         and press Scan.",
         if own { "your own profile".to_string() } else { format!("the profile {}", dir.display()) }
     );
     println!(
-        "Each test goes to {}/iteration_N/ (tree.txt, annotated_screenshot.jpg, hits.json), starting at \
+        "Each scan goes to {}/iteration_N/ (tree.txt, annotated_screenshot.jpg, hits.json), starting at \
          iteration_{iteration}. Ctrl-C stops this; Chrome stays open.",
         debug_dir.display()
     );

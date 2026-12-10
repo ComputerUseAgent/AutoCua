@@ -72,7 +72,7 @@ pub mod browser {
     #[path = "connector/bridge.rs"]
     pub mod bridge;
     // The hand test for AutoCuaBridge (test.command): stages it, restarts the test
-    // Chrome and serves the bridge that writes each Test press under debug/.
+    // Chrome and serves the bridge that writes each Scan press under debug/.
     #[path = "connector/bridge_test.rs"]
     pub mod bridge_test;
     pub mod controller;

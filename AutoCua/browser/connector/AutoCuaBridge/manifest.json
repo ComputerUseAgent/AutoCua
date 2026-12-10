@@ -8,7 +8,6 @@
   },
   "action": {
     "default_title": "AutoCua",
-    "default_popup": "test.html",
     "default_icon": {
       "128": "icon.png"
     }

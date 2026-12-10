@@ -11,11 +11,11 @@
 // string id: {type: "notice", text} when the browser did something behind the agent's
 // back (a dialog answered, a page crashed), {type: "dialog", tabId, params} when a popup
 // opens or closes, {type: "reopened", from, to} when a frozen or crashed tab was opened
-// again, {type: "keepalive"}, {id: "x<n>", type: "save", ...} from the Test button,
+// again, {type: "keepalive"}, {id: "x<n>", type: "save", ...} from the panel's Scan,
 // and from the side panel (below) {id: "x<n>", type: "chat", text, provider, model, speed,
 // session_id}, {id: "x<n>", type: "models"}, {id: "x<n>", type: "key", provider,
-// key | delete} and {id: "x<n>", type: "status" | "stop", session_id}, answered the
-// same way.
+// key | delete}, {id: "x<n>", type: "status", session_id, history, open} and
+// {id: "x<n>", type: "stop", session_id}, answered the same way.
 importScripts("element.js", "tools.js");
 
 elementTrackRequests();
@@ -282,13 +282,22 @@ connect();
 
 // ============================================================ the chat (sidepanel.js)
 
+// The toolbar icon opens the chat (sidepanel.html) in Chrome's side panel, on the
+// window's right: the extension has no popup. A Chrome before 116 has no such setting:
+// there the panel opens from Chrome's own side panel menu.
+if (chrome.sidePanel && chrome.sidePanel.setPanelBehavior) {
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
+    .catch((e) => console.warn("AutoCuaBridge: the icon cannot open the chat panel:", e));
+}
+
 // The side panel's Send (a task, with the panel's session), its provider and model
 // menus, a key typed in at Insert key or deleted with the bin, its look at its task
-// (status) and its Stop go to the app over its own line (bridge.rs
+// (status), its History (a status with `history`: its saved chats; with `open`: one of
+// them, to show again) and its Stop go to the app over its own line (bridge.rs
 // idle_bridge_requests), runs or no runs, and to no other: the app answers whether the
 // task started (in which session, and its number), every provider with its models,
 // whether the key was saved or deleted, whether the task runs or how it ended (its
-// reply), or that it stops. Only this extension's own pages may send them.
+// reply), the chats, or that it stops. Only this extension's own pages may send them.
 // The panel asks as it opens, so up to 2 s is given for the line to come up.
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !["chat", "models", "key", "status", "stop"].includes(msg.type)) return false;
@@ -296,7 +305,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const session_id = typeof msg.session_id === "string" ? msg.session_id : null;
   const payload = msg.type === "models" ? { type: "models" }
     : msg.type === "key" ? { type: "key", provider: String(msg.provider || ""), key: String(msg.key || ""), delete: msg.delete === true }
-    : msg.type === "status" || msg.type === "stop" ? { type: msg.type, session_id }
+    : msg.type === "status" ? { type: "status", session_id, history: msg.history === true, open: msg.open === true }
+    : msg.type === "stop" ? { type: "stop", session_id }
     : { type: "chat", text: String(msg.text || ""), provider: msg.provider || null, model: msg.model || null,
         speed: msg.speed === "fast" ? "fast" : "quality", session_id };
   bridgeRequest(payload, 10000, 2000, true).then(
@@ -305,22 +315,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return true; // sendResponse is called later
 });
 
-// ============================================================ the Test button (test.html)
+// ============================================================ Scan (sidepanel.js)
 
-// The popup's Test button: scan the page it was opened on with the extension's own
+// The side panel's Scan button: scan the page beside the panel with the extension's own
 // scanner, hand the result to the agent side over the bridge (a run's line or the hand
 // test's when one is on, else the app's own), which writes it under debug/iteration_N/ the way
 // element.rs writes its DEBUG output (bridge.rs stash, bridge_test.rs), and give the
-// popup the result with the timings and where it went.
+// panel the result with the timings and where it went.
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || msg.type !== "test") return false;
-  testScan().then(sendResponse, (e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
+  if (!msg || msg.type !== "scan") return false;
+  panelScan().then(sendResponse, (e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
   return true; // sendResponse is called later
 });
 
-// The page to test: the active tab of the window in front or, when that is this
-// extension's own page (test.html opened as a tab), the web page used last there.
-async function testTab() {
+// The page to scan: the active tab of the window in front or, when that is this
+// extension's own page (the panel opened as a tab), the web page used last there.
+async function pageToScan() {
   const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!active) throw new Error("no active tab");
   if (!active.url || !active.url.startsWith(chrome.runtime.getURL(""))) return active;
@@ -330,8 +340,8 @@ async function testTab() {
   return pages[0];
 }
 
-async function testScan() {
-  const tab = await testTab();
+async function panelScan() {
+  const tab = await pageToScan();
   // captureVisibleTab needs the page in front; put it there for the scan if it is not
   let back = null;
   if (!tab.active) {
