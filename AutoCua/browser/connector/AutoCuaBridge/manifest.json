@@ -18,7 +18,8 @@
     "webNavigation",
     "webRequest",
     "debugger",
-    "sidePanel"
+    "sidePanel",
+    "tabGroups"
   ],
   "host_permissions": [
     "<all_urls>"

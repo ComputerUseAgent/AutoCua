@@ -209,11 +209,20 @@ async function handle(msg, line) {
             // was answered at its deadline.
             if (tab.active || toolsStoppedByPerson || stage.late ||
                 !/^screenshot failed/.test(String((e && e.message) || e))) throw e;
-            stage.at = "the tab to come to the front";
-            await chrome.tabs.update(tab.id, { active: true });
-            await new Promise((r) => setTimeout(r, 300));
-            result = await toolsScanLoaded(tab.id, (now) =>
-              elementScan({ ...now, active: true }, { ...msg, fallback: toolsScanFallback, watch, stage }), stage);
+            if (await toolsPersonElsewhere(tab)) {
+              // The person works in a tab of their own there (tools.js
+              // toolsPersonElsewhere): the tab stays behind, and the page is read without
+              // a picture, as when neither capture gives one (element.js elementScan).
+              stage.at = "the read of the page without a picture";
+              result = await toolsScanLoaded(tab.id, (now) =>
+                elementScan(now, { ...msg, screenshot: false, fallback: toolsScanFallback, watch, stage }), stage);
+            } else {
+              stage.at = "the tab to come to the front";
+              await chrome.tabs.update(tab.id, { active: true });
+              await new Promise((r) => setTimeout(r, 300));
+              result = await toolsScanLoaded(tab.id, (now) =>
+                elementScan({ ...now, active: true }, { ...msg, fallback: toolsScanFallback, watch, stage }), stage);
+            }
           }
         } catch (e) {
           // The tab moved on during the read to a page no extension may read (a redirect
