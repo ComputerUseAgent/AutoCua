@@ -3,7 +3,8 @@
 Found on 2026-12-11, when the element scan of the Agent screen and its own menu
 bar were built (083ab2a and a1e5b3c): by the tests of that work and by two code
 reviews, and issue 4 by the owner in a test picture. They get fixed one at a
-time; a fixed one says so in its title and goes to the list at the end.
+time; a fixed one says so in its title and goes to the list at the end. So does
+one that a check on a real run showed is not there.
 
 All of them are on macOS. They are in the Agent screen's files (the program
 `AutoCua/agent_screen/mac/Mac_CUA.rs` and its bridge
@@ -27,7 +28,7 @@ Every issue says how it is known:
 - **Not seen yet (from the code):** read in the code, not seen happen. Look at it
   on a real run before it is fixed.
 
-Line numbers were refreshed on 2026-12-11 (after 9c4ad09) and move as the files
+Line numbers were refreshed on 2026-12-11 (after 9fdafec) and move as the files
 change; search for the quoted code if a line no longer matches.
 
 ---
@@ -95,7 +96,7 @@ change; search for the quoted code if a line no longer matches.
 - **Where:**
   - [AutoCua/agent_screen/mac/Mac_CUA.rs:2307](../../AutoCua/agent_screen/mac/Mac_CUA.rs#L2307): `renew`. Each case is one `return Err("...")` in it.
   - [AutoCua/agent_screen/mac/Mac_CUA.rs:2281](../../AutoCua/agent_screen/mac/Mac_CUA.rs#L2281): the line on stderr.
-  - [AutoCua/agent_screen/mac/service.py:429](../../AutoCua/agent_screen/mac/service.py#L429): `_listen` keeps the program's lines for the words of an error only.
+  - [AutoCua/agent_screen/mac/service.py:431](../../AutoCua/agent_screen/mac/service.py#L431): `_listen` keeps the program's lines for the words of an error only.
 - **Fix:** switch the setting on, look at the real bar, and measure the numbers
   for it: the colour of its ground in place of the strip below the bar, and the
   line the letters stand on for a bar of another height. And show the reason in
@@ -123,7 +124,10 @@ change; search for the quoted code if a line no longer matches.
 - **Fix:** in `_agent_screen_prepare`, keep only the app of the window in front.
   The OCR stays as it is.
 
-### 5. A browser outside the list of 7 is scanned like a plain app
+### 5. A browser outside the list of 7 is scanned like a plain app (checked 2026-12-11: not there, see the end of this file)
+- **Checked 2026-12-11: the page is not lost.** It is read without the switch
+  too (see the end of this file). What follows is what the code made likely
+  before that check; nothing was changed for it.
 - **What happens:** a browser gives its whole page only with the
   `AXEnhancedUserInterface` switch on. On the Agent screen the scan sets it only
   on a browser of its list of 7 (Safari, Chrome, Edge, Arc, Brave, Opera,
@@ -145,7 +149,7 @@ change; search for the quoted code if a line no longer matches.
   `BROWSER_BUNDLES` as it is, so the scan of your own screen does not change. It
   needs one scan of such a browser on the Agent screen before it is called done.
 
-### 6. An app that has ended stays in the list of apps the scan reads
+### 6. An app that has ended stays in the list of apps the scan reads (fixed 2026-12-11, see the end of this file)
 - **What happens:** the bridge's list of the apps started on the Agent screen
   only grows, and it lives as long as the app does, over all its runs. `pids()`
   gives every process id ever started. macOS can give the id of an ended app to
@@ -155,8 +159,8 @@ change; search for the quoted code if a line no longer matches.
   come round, and the window has to lie there.
 - **Not seen yet (from the code).**
 - **Where:**
-  - [AutoCua/agent_screen/mac/service.py:633](../../AutoCua/agent_screen/mac/service.py#L633): `launch` adds an id and nothing takes one out.
-  - [AutoCua/agent_screen/mac/service.py:641](../../AutoCua/agent_screen/mac/service.py#L641): `pids`.
+  - [AutoCua/agent_screen/mac/service.py:635](../../AutoCua/agent_screen/mac/service.py#L635): `launch` adds an id and nothing takes one out.
+  - [AutoCua/agent_screen/mac/service.py:643](../../AutoCua/agent_screen/mac/service.py#L643): `pids`.
   - [AutoCua/mac/tree/element.py:2957](../../AutoCua/mac/tree/element.py#L2957): the scan takes the ids as they are.
   - [AutoCua/agent_screen/mac/Mac_CUA.rs:771](../../AutoCua/agent_screen/mac/Mac_CUA.rs#L771): the program keeps the moment a process was born with its id for this reason. The bridge does not.
 - **Fix:** in `launch`, keep the app's start time with its id. In `pids()`, give
@@ -174,8 +178,8 @@ change; search for the quoted code if a line no longer matches.
   picture full of apps, or boxes shifted by the move.
 - **Not seen yet (from the code).**
 - **Where:**
-  - [AutoCua/agent_screen/mac/Mac_CUA.rs:2945](../../AutoCua/agent_screen/mac/Mac_CUA.rs#L2945): `serve` sends "place" once.
-  - [AutoCua/agent_screen/mac/service.py:419](../../AutoCua/agent_screen/mac/service.py#L419): `_read` takes a "place" at any time.
+  - [AutoCua/agent_screen/mac/Mac_CUA.rs:2947](../../AutoCua/agent_screen/mac/Mac_CUA.rs#L2947): `serve` sends "place" once.
+  - [AutoCua/agent_screen/mac/service.py:421](../../AutoCua/agent_screen/mac/service.py#L421): `_read` takes a "place" at any time.
   - [AutoCua/mac/tree/element.py:2954](../../AutoCua/mac/tree/element.py#L2954): the scan reads `self.agent_screen.place`.
 - **Fix:** in `serve`, in the thread that sends the pictures, send "place" again
   when `CGDisplayBounds(display)` differs from the last one sent.
@@ -260,6 +264,19 @@ was built, and the scan of the Agent screen no longer has them.
 - **The scan on a real Agent screen, after its review fixes**: 2026-12-11, 22
   checks with Brave, TextEdit and Calculator, in both start orders: which app
   is read, Calculator's keys, your front app unchanged, everything ended.
+- **A browser outside the list of 7 (issue 5): not there.** 2026-12-11, on a
+  test Agent screen (macOS 27.0.1, MacBook Air M5). No such browser is on that
+  machine, so Brave stood in for one: the test took it off the list, in its own
+  process only. The scan left the `AXEnhancedUserInterface` switch off (off
+  before the scan and after it), and the page was read all the same: 357
+  elements, 297 of them in the page, in the first scan and in the second. With
+  Brave on the list: 124 elements, 97 in the page, because the rules for a
+  browser leave out the plain text and the groups. So no element of the page is
+  lost, and nothing was changed. What is left is the same on your own screen: a
+  browser outside the list is read by the rules of a plain app, so it gives
+  more elements, and the scan does not wait for its page to load. An app built
+  on the browser engine that is no browser (an Electron app) cannot be started
+  on the Agent screen, so the question is only about browsers.
 
 ---
 
@@ -273,3 +290,18 @@ was built, and the scan of the Agent screen no longer has them.
   and TextEdit. Before: 126 elements of Brave, 14 of Calculator, 21 of TextEdit.
   After: 125 of Brave and none of the others. The words of the apps behind
   still come from the OCR.
+- **An app that had ended stayed in the list of apps the scan reads (issue
+  6)**: fixed 2026-12-11 in 9fdafec. The program takes a second order, `apps`,
+  and answers with the process ids of the apps it started that still run. It
+  knows an app by its id and the moment it was born, so a later process that
+  macOS gave an ended app's id is not one of them. The bridge's `pids()` asks
+  the program in place of its own list, which only grows. The fix first
+  written above (the start time kept in the bridge) was not used: the program
+  had the check already. Seen on a test Agent screen (macOS 27.0.1, MacBook Air
+  M5) with Calculator and TextEdit. Before: the ended Calculator's id was still
+  given, and so was the id of a process the Agent screen never started, which
+  the test put in the bridge's list. After: neither is given, and the scan
+  reads TextEdit as before. `pids()` takes about 0.2 ms now. macOS giving an id
+  out a second time cannot be made to happen in a test, so that process stood
+  in for it. Not changed: `opened()`, the names for the app's live view, still
+  asks only whether a process of that id is there.
