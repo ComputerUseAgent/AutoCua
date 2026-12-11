@@ -1804,10 +1804,10 @@ mod system_part {
 }
 
 /// The Mac's pieces that moved from Python (AutoCua/mac), one file at a
-/// time: the controller's scratchpad and todo list, and the tool registry.
-/// Computer use itself is the shared agent in the computer part; these are
-/// what the Mac controller (mac/controller/view.py) and the agent use. The
-/// exact-Python helpers they use are the ones in ios::controller.
+/// time: the controller's scratchpad, todo list and shell file, and the tool
+/// registry. Computer use itself is the shared agent in the computer part;
+/// these are what the Mac controller (mac/controller/view.py) and the agent
+/// use. The exact-Python helpers they use are the ones in ios::controller.
 pub mod mac {
     use pyo3::prelude::*;
 
@@ -1820,6 +1820,14 @@ pub mod mac {
         pub mod task_tracker {
             pub mod service;
         }
+        /// The controller's tools that are Rust. Mac only: they are the
+        /// Mac's own programs (open, osascript).
+        #[cfg(target_os = "macos")]
+        pub mod tool {
+            /// shell: the applescript tool, and what the shell tool runs its
+            /// commands through on the Agent screen (view.py uses both).
+            pub mod shell;
+        }
     }
     /// Every tool the computer-use agent can call on the Mac, and its
     /// LLMManager.
@@ -1831,7 +1839,9 @@ pub mod mac {
     /// the folders are (AutoCua.agent_native.mac.controller.scratchpad.service).
     pub const NATIVE: &str = "AutoCua.agent_native.mac";
 
-    /// Fills the mac part.
+    /// Fills the mac part: what every system has, then on a Mac the
+    /// controller's shell file, also put in sys.modules under its full name
+    /// (mac/controller/tool/__init__.py imports it from there).
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         crate::system_part::register(
             m,
@@ -1839,7 +1849,21 @@ pub mod mac {
             controller::scratchpad::service::register,
             controller::task_tracker::service::register,
             tool_registry::service::register,
-        )
+        )?;
+        #[cfg(target_os = "macos")]
+        {
+            let py = m.py();
+            let shell = PyModule::new(py, &format!("{NATIVE}.controller.tool.shell"))?;
+            controller::tool::shell::register(&shell)?;
+            let tool = PyModule::new(py, &format!("{NATIVE}.controller.tool"))?;
+            tool.add("shell", &shell)?;
+            m.getattr("controller")?.setattr("tool", &tool)?;
+            let modules = py.import("sys")?.getattr("modules")?;
+            for (name, module) in [("tool", &tool), ("tool.shell", &shell)] {
+                modules.set_item(format!("{NATIVE}.controller.{name}"), module)?;
+            }
+        }
+        Ok(())
     }
 }
 
