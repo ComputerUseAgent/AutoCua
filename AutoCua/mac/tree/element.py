@@ -2921,6 +2921,28 @@ def _agent_screen_cover(results, screen, stack, menus=()):
     return results, shown
 
 
+def _agent_screen_desktop(clip, screen, results):
+    """The desktop on the Agent screen: its icons, read when no app of the
+    agent's shows a window there, as collect_elements reads the desktop when no
+    app is in front of your screen. The desktop is a window of Finder's that
+    spans every display: it is walked with the Agent screen (`clip`) as its
+    clip, so only the icons on the Agent screen are read. A window of Finder's
+    that shows a folder is not read: it is yours."""
+    finder = find_app("com.apple.finder")
+    if not finder:
+        return
+    pid = finder.processIdentifier()
+    finder_ax = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(finder_ax, 1.0)     # hang guard, as for the agent's apps
+    try:
+        for win in ax_attr(finder_ax, "AXWindows") or ():
+            wf = get_frame(win)
+            if wf and _contains(wf, clip):
+                walk(win, results, 0, screen, clip=clip, window_clip=clip, pid=pid)
+    finally:
+        AXUIElementSetMessagingTimeout(finder_ax, 0)
+
+
 def _agent_screen_collect(screen, apps):
     """Scan phase 2 on the Agent screen, as collect_elements is for the person's
     screen: it only reads, so it runs beside the OCR. Gives (the elements, the
@@ -2930,13 +2952,15 @@ def _agent_screen_collect(screen, apps):
     collect_elements has for the app it reads: the window in front by its own
     frame and then the app's other windows, or all of them by the screen when
     macOS's front window is none of the app's own (a sheet), and then its open
-    menus, each from its own window. The person's
-    menu bar, status items, desktop and Dock are not read: they are not the
+    menus, each from its own window. With no app of the agent's there (`apps`
+    empty) the desktop is read, its icons on the Agent screen, as
+    collect_elements reads it when no app is in front of your screen. The
+    person's menu bar, status items and Dock are not read: they are not the
     agent's."""
-    if not apps:
-        return [], []
     results, menus = [], []
     screen_clip = {"x": screen["x"], "y": screen["y"], "width": screen["width"], "height": screen["height"]}
+    if not apps:
+        _agent_screen_desktop(screen_clip, screen, results)
     for app in apps:
         pid, is_browser, windows = app["pid"], app["is_browser"], app["windows"]
         if not windows:
@@ -3000,8 +3024,9 @@ class AgentScreenScanner(UIElementScanner):
 
     One app is read, as on the person's screen: the app in front there, of
     those the Agent screen started (_agent_screen_prepare). The words the OCR
-    reads may come from an app behind it, an element never. No app is brought
-    in front, and the person's menu bar, desktop and Dock are not read.
+    reads may come from an app behind it, an element never. With no app of the
+    agent's there, the desktop is read, as on the person's screen. No app is
+    brought in front, and the person's menu bar and Dock are not read.
 
     The app's screen box does not get the scan's picture: it gets the Agent
     screen live (`AgentScreen.watch`), from the moment the scanner is made."""
@@ -3036,7 +3061,8 @@ class AgentScreenScanner(UIElementScanner):
 
         # Phase 1: what can change the picture. Without the Accessibility
         # permission no app is read: the scan gives the picture alone.
-        apps = _agent_screen_prepare(screen, pids) if AXIsProcessTrusted() else []
+        trusted = AXIsProcessTrusted()
+        apps = _agent_screen_prepare(screen, pids) if trusted else []
         stack = []
         try:
             # The picture: the Agent screen's own, one for the OCR, the boxes
@@ -3045,7 +3071,7 @@ class AgentScreenScanner(UIElementScanner):
                 self._screenshot = self.agent_screen.picture()
             if self._screenshot is not None:
                 self._scale = screen["scale"] = self._screenshot.width / wide if wide else 1.0
-                if OCR and apps:
+                if OCR and trusted:
                     self.ocr_scanner = OCRScanner(
                         _agent_screen_cg_image(self._screenshot), self._scale, (x0, y0),
                         recognition_level=OCR_RECOGNITION_LEVEL,
@@ -3086,12 +3112,16 @@ class AgentScreenScanner(UIElementScanner):
         # The OCR reads the whole picture, the menu bar along its top too. Only
         # the words in a window of the agent's apps are elements, those of an
         # app behind the one in front too: a line stays when the window on top
-        # at its middle is one of theirs.
+        # at its middle is one of theirs. When the desktop was read (no app of
+        # theirs shows), a word on the desktop stays too: one with no window on
+        # top, below the menu bar's strip (40 points, as _scan_menu_bar's).
         mine = []
         for line in self.ocr_words:
             cx, cy = (line["left"] + line["right"]) / 2, (line["top"] + line["bottom"]) / 2
             on_top = next((window for window in stack if _point_in_rect(cx, cy, window["frame"])), None)
             if on_top is not None and on_top["pid"] in pids:
+                mine.append(line)
+            elif on_top is None and not apps and cy > y0 + 40:
                 mine.append(line)
         self.ocr_words = mine
         drawn = len(self.elements_to_draw)
