@@ -1,13 +1,13 @@
 // =====================================================================
-// The second screen, live (Agent screen; live_view.css). A run that works on
-// the second screen shows "LIVE" below its bot (LiveButton in screen.tsx),
+// The Agent screen, live (live_view.css). A run that works on
+// the Agent screen shows "LIVE" below its bot (LiveButton in screen.tsx),
 // from the run's first picture until the run is over. A click on it opens
 // the screen box big, in its own place in the chat: it grows down from where
 // it is, to the frame's bottom at most, and shows that screen as a film.
 // Right of it, in place of the chain and the tracking progress: what is open
 // on that screen. Nothing else of the page is covered. Collapse on the film,
 // or a second click on LIVE, closes it again.
-//   window.screenLive(on)   the run started, on the second screen or not
+//   window.screenLive(on)   the run started, on the Agent screen or not
 //                           (chat_input.js); false: it is over (run_reply.js)
 //                           or the box is plain again (run_bot.js)
 // The film is the backend's own stream of that screen (/api/agent_screen/live,
@@ -124,7 +124,7 @@
         }, 300);
     }
 
-    // What is open on the second screen, one line each. Drawn again only when it changed.
+    // What is open on the Agent screen, one line each. Drawn again only when it changed.
     function showOpened(apps) {
         if (!list) return;
         var names = (Array.isArray(apps) ? apps : []).map(String).filter(Boolean);

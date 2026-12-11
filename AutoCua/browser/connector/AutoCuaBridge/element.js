@@ -275,6 +275,39 @@ function elementScanPage(cfg, scan) {
     const h = y1 - y0;
     return w <= 0 || h <= 0 ? null : [x0, y0, w, h];
   };
+  // element.rs line_box(): a control broken over lines (a link at a line's end) has one
+  // box round all its pieces, and the middle of that box, where a click goes, can be the
+  // plain text between them (measured: the click missed). When the middle of `rect` is
+  // on none of its pieces, it gets the biggest of its lines on screen instead; null keeps
+  // `rect` (the middle is on it, or it is on one line).
+  const lineBox = (pieces, rect, clip) => {
+    const cx = rect[0] + rect[2] / 2;
+    const cy = rect[1] + rect[3] / 2;
+    const real = pieces.filter((q) => q[2] > 0 && q[3] > 0);
+    if (real.some((q) => cx >= q[0] && cx <= q[0] + q[2] && cy >= q[1] && cy <= q[1] + q[3])) return null;
+    const lines = [];
+    for (const p of real.sort((a, b) => a[1] - b[1])) {
+      const mid = p[1] + p[3] / 2;
+      const line = lines.find((l) => mid >= l[1] && mid <= l[1] + l[3]);
+      if (!line) {
+        lines.push(p.slice());
+        continue;
+      }
+      const x1 = Math.max(line[0] + line[2], p[0] + p[2]);
+      const y1 = Math.max(line[1] + line[3], p[1] + p[3]);
+      line[0] = Math.min(line[0], p[0]);
+      line[1] = Math.min(line[1], p[1]);
+      line[2] = x1 - line[0];
+      line[3] = y1 - line[1];
+    }
+    if (lines.length < 2) return null;
+    let best = null;
+    for (const l of lines) {
+      const v = intersect(l, clip);
+      if (v && (!best || v[2] * v[3] > best[2] * best[3])) best = v;
+    }
+    return best;
+  };
   // chrome.dom.openOrClosedShadowRoot also reads closed shadow roots, but it only
   // takes HTML elements (an SVG element makes it throw).
   const shadowOf = (el) => {
@@ -833,7 +866,8 @@ function elementScanPage(cfg, scan) {
         const axName = axOn ? nameOf(el, tag, role) : "";
         const kind = act ? "a" : land ? "l" : "t";
         const rec = {
-          el, tag, role, parent: parent[ni], node: ni, doc: docI, rect: r, kind,
+          el, tag, role, parent: parent[ni], node: ni, doc: docI,
+          rect: (act && st.display === "inline" && lineBox([...el.getClientRects()].map(box), r, frameClip)) || r, kind,
           name: clip(axName || text, lim.max_name),
           idx: null, ty: null, href: null, checked: false, expanded: null, val: null, editable: false,
         };

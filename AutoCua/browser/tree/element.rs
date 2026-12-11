@@ -138,7 +138,7 @@ const DEFAULT_CONFIG: &str = r##"{
 }"##;
 
 /// computed styles requested with the snapshot, in this exact order
-const STYLE_PROPS: [&str; 8] = [
+const STYLE_PROPS: [&str; 9] = [
     "cursor",
     "pointer-events",
     "visibility",
@@ -148,6 +148,7 @@ const STYLE_PROPS: [&str; 8] = [
     // longhands: the `overflow` shorthand does not always resolve in a snapshot
     "overflow-x",
     "overflow-y",
+    "display",
 ];
 const S_CURSOR: usize = 0;
 const S_POINTER: usize = 1;
@@ -157,6 +158,7 @@ const S_BL: usize = 4;
 const S_BT: usize = 5;
 const S_OX: usize = 6;
 const S_OY: usize = 7;
+const S_DISPLAY: usize = 8;
 
 fn merge(base: &mut Value, over: &Value) {
     if let (Some(b), Some(o)) = (base.as_object_mut(), over.as_object()) {
@@ -333,6 +335,47 @@ fn intersect_rect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
     } else {
         Some([x0, y0, w, h])
     }
+}
+
+/// A control broken over lines (a link at a line's end) has one box round all its
+/// pieces, and the middle of that box, where a click goes, can be the plain text
+/// between them (measured: the click missed). When the middle of `rect` is on none of
+/// its `pieces`, it gets the biggest of its lines on screen instead; None keeps `rect`
+/// (the middle is on it, or it is on one line). element.js lineBox() is the same rule.
+fn line_box(pieces: &[[f64; 4]], rect: [f64; 4], clip: [f64; 4]) -> Option<[f64; 4]> {
+    let (cx, cy) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    let mut real: Vec<[f64; 4]> = pieces.iter().copied().filter(|q| q[2] > 0.0 && q[3] > 0.0).collect();
+    if real.iter().any(|q| cx >= q[0] && cx <= q[0] + q[2] && cy >= q[1] && cy <= q[1] + q[3]) {
+        return None;
+    }
+    real.sort_by(|a, b| a[1].partial_cmp(&b[1]).unwrap_or(std::cmp::Ordering::Equal));
+    let mut lines: Vec<[f64; 4]> = Vec::new();
+    for p in real {
+        let mid = p[1] + p[3] / 2.0;
+        match lines.iter_mut().find(|l| mid >= l[1] && mid <= l[1] + l[3]) {
+            Some(l) => {
+                let x1 = (l[0] + l[2]).max(p[0] + p[2]);
+                let y1 = (l[1] + l[3]).max(p[1] + p[3]);
+                l[0] = l[0].min(p[0]);
+                l[1] = l[1].min(p[1]);
+                l[2] = x1 - l[0];
+                l[3] = y1 - l[1];
+            }
+            None => lines.push(p),
+        }
+    }
+    if lines.len() < 2 {
+        return None;
+    }
+    let mut best: Option<[f64; 4]> = None;
+    for l in lines {
+        if let Some(v) = intersect_rect(l, clip) {
+            if best.map_or(true, |b| v[2] * v[3] > b[2] * b[3]) {
+                best = Some(v);
+            }
+        }
+    }
+    best
 }
 
 struct Limits {
@@ -879,6 +922,62 @@ impl<'a> Scanner<'a> {
                 kids.entry(*p as usize).or_default().push(i);
             }
         }
+        // Each #text node's pieces, one per line it is on (line_box).
+        let mut text_boxes: HashMap<usize, Vec<[f64; 4]>> = HashMap::new();
+        if let Some(tb) = doc.get("textBoxes") {
+            let at = arr_i64(tb.get("layoutIndex"));
+            let rects = tb.get("bounds").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            for (k, li) in at.iter().enumerate() {
+                let (Some(ni), Some(b)) = (
+                    usize::try_from(*li).ok().and_then(|l| lay_node.get(l)),
+                    rects.get(k).and_then(|b| b.as_array()),
+                ) else {
+                    continue;
+                };
+                let g = |i: usize| b.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                text_boxes
+                    .entry(*ni as usize)
+                    .or_default()
+                    .push([g(0) + origin.0, g(1) + origin.1, g(2), g(3)]);
+            }
+        }
+        // An inline element's pieces, as Chrome's getClientRects gives them: the line
+        // pieces of its text, and the boxes that sit whole in its lines (an inline-block,
+        // an image). None when it holds a block (a card link): that block sits in a box
+        // of the link's own as wide as the line, which the snapshot does not have, so the
+        // link keeps its box (measured: the middle of it is on the link there).
+        let pieces_of = |ni: usize| -> Option<Vec<[f64; 4]>> {
+            let mut out = Vec::new();
+            let mut todo: Vec<usize> = kids.get(&ni).cloned().unwrap_or_default();
+            let mut seen = 0;
+            while let Some(n) = todo.pop() {
+                seen += 1;
+                if seen > 500 {
+                    return None;
+                }
+                if let Some(b) = text_boxes.get(&n) {
+                    out.extend_from_slice(b);
+                    continue;
+                }
+                let Some(&l) = n2l.get(&n) else {
+                    // no box of its own (display: contents): what is in it still shows
+                    todo.extend(kids.get(&n).into_iter().flatten().copied());
+                    continue;
+                };
+                let display = style(l, S_DISPLAY);
+                if !display.is_empty() && !display.contains("inline") {
+                    return None;
+                }
+                match kids.get(&n) {
+                    Some(k) if display == "inline" => todo.extend_from_slice(k),
+                    _ => {
+                        let b = bounds(l);
+                        out.push([b[0] + origin.0, b[1] + origin.1, b[2], b[3]]);
+                    }
+                }
+            }
+            Some(out)
+        };
         let is_phrasing = |tag: &str| -> bool {
             matches!(
                 tag,
@@ -1077,6 +1176,13 @@ impl<'a> Scanner<'a> {
             } else {
                 't'
             };
+            let rect = if act && style(li, S_DISPLAY) == "inline" {
+                pieces_of(ni)
+                    .and_then(|p| line_box(&p, [x, y, w, h], frame_clip))
+                    .unwrap_or([x, y, w, h])
+            } else {
+                [x, y, w, h]
+            };
             let mut rec = Rec {
                 tag: tag.clone(),
                 role: role.clone(),
@@ -1084,7 +1190,7 @@ impl<'a> Scanner<'a> {
                 node: ni,
                 doc: doc_i,
                 frame,
-                rect: [x, y, w, h],
+                rect,
                 paint: lay_paint.get(li).copied().unwrap_or(0),
                 kind,
                 name: clip(display_name, lim.max_name),

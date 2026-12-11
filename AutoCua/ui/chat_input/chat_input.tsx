@@ -9,6 +9,7 @@
 // pc_button.html): the browser extension and the banners load them too.
 import { AgentMode } from '../agent_mode/agent_mode.tsx';
 import { MemoryBar } from '../memory_bar/memory_bar.tsx';
+import { UserChoice } from './user_choice/user_choice.tsx';
 
 // The marks of the strip's picker (the strip above the chat box), drawn once
 // each. Agent screen / Full control: a box (the Agent screen) and the mode picker's
@@ -109,8 +110,13 @@ export function ChatInput() {
                 brings the strip back down (strip_picker.js). Which two rows, by the mode
                 (data-group, set by strip_picker.js): Full control / Agent screen in
                 Computer use, Headful / Headless in Browser, Real device / Simulation
-                in Mobile use, Auto / Manual in Coder. */}
+                in Mobile use, Auto / Manual in Coder.
+
+                While the agent asks the user to choose (its user_choice tool), the
+                strip slides up and holds the question in place of its row, then
+                slides back down on Submit (user_choice/user_choice.tsx). */}
             <div className="agent-response-strip" id="agentResponseStrip" data-group="control" data-control="full">
+                <UserChoice />
                 <div className="pick-row">
                     <div className="pick-options" id="pickMenu" role="menu">
                         <button className="pick-option selected" data-group="control" data-value="full" role="menuitemradio" aria-checked="true" type="button">{PICK_PC}<span>Full control</span>{PICK_MARK}</button>

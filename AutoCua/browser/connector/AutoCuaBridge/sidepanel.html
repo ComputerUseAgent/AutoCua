@@ -6,50 +6,356 @@
 <style>
   /* The desktop app's look (AutoCua/ui/chat_input), in white: its borderless box
      with a soft shadow, its type and its greys. */
-  :root { color-scheme: light; --page: #fff; --box: #fff; --shadow: 0 2px 12px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.04); --ink: rgba(60, 60, 60, 0.95); --soft: rgba(90, 90, 90, 0.6); --hover: rgba(0, 0, 0, 0.05); --bubble: #7c3aed; }
-  html, body { height: 100%; margin: 0; }
+  :root { color-scheme: light; --page: #fff; --box: #fff; --shadow: 0 2px 12px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.04); --glow: inset 0 14px 28px -16px rgba(176, 240, 92, 0.34), inset 14px 0 28px -16px rgba(176, 240, 92, 0.20), inset 0 -14px 28px -16px rgba(106, 204, 74, 0.30), inset -14px 0 28px -16px rgba(106, 204, 74, 0.20); --ink: rgba(60, 60, 60, 0.95); --soft: rgba(90, 90, 90, 0.6); --hover: rgba(0, 0, 0, 0.05); --bubble: #e2d9ff; --bubble-ink: #2e1a66; }
+  /* The page itself never scrolls (the stop orb's frame, big for its glow, goes a little
+     past the panel's bottom); the chat scrolls inside its container. */
+  html, body { height: 100%; margin: 0; overflow: hidden; }
   body { display: flex; flex-direction: column; font: 500 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--page); }
-  /* Top right: History and New chat, round, each with its name below it on hover. */
-  .top { position: relative; z-index: 2; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 10px 0; }
+  /* Top right, in one line: the AI provider, Scan, History and New chat, all 32 px tall on
+     one centre line. Scan, History and New chat are round, each with its name below it on
+     hover. */
+  .top { position: relative; z-index: 2; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 10px 0; }
   .round { position: relative; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%; background: var(--box); box-shadow: var(--shadow); color: var(--soft); display: grid; place-items: center; cursor: pointer; transition: color 0.2s ease; }
   .round:hover { color: var(--ink); }
   .round:hover::after { content: attr(data-tip); position: absolute; top: calc(100% + 6px); right: 0; padding: 4px 8px; border-radius: 6px; background: var(--ink); color: #fff; font-size: 11px; white-space: nowrap; pointer-events: none; }
-  #messages { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+  /* Scan: off while a task runs (a second read of the page at the same time would spoil
+     the agent's); while it reads the page, its line sweeps the frame. */
+  .round:disabled { cursor: default; color: rgba(90, 90, 90, 0.3); }
+  #scan.scanning { color: var(--ink); }
+  #scan.scanning .scan-line { animation: scan-sweep 1.2s ease-in-out -0.3s infinite; }
+  @keyframes scan-sweep { 0%, 100% { transform: translateY(-4px); } 50% { transform: translateY(4px); } }
+  /* The chat: a white container with the app containers' thin grey line, between the top
+     row and the strip, on the same side lines. It takes the height left over, and its
+     messages scroll inside it. When the strip comes up, its bottom goes up with it, by
+     the strip's row (--row, 28 px) at the strip's pace, so the strip never covers its
+     line; the messages in it stay where they are. */
+  #messages { flex: 1; min-height: 0; margin: 10px; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 8px; background: #fff; border: 1px solid rgba(0, 0, 0, 0.08); border-radius: 18px; transition: margin-bottom 0.25s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  body:has(.strip.open) #messages { margin-bottom: calc(10px + 28px); }
   #hint { margin: auto; text-align: center; font-size: 22px; font-weight: 700; letter-spacing: -0.2px; color: rgba(90, 90, 90, 0.45); }
-  .msg { max-width: 85%; padding: 8px 12px; border-radius: 14px; white-space: pre-wrap; word-break: break-word; }
-  .me { align-self: flex-end; background: var(--bubble); color: #fff; border-bottom-right-radius: 4px; }
+  .msg { max-width: 85%; padding: 6px 11px; border-radius: 13px; white-space: pre-wrap; word-break: break-word; }
+  .me { align-self: flex-end; background: var(--bubble); color: var(--bubble-ink); font-size: 12.5px; border-bottom-right-radius: 4px; }
+  /* The agent's reply, on the left, in the app's reply ink (ui/container/agent/
+     run_reply.css) on a light grey: its Markdown as the app renders it (the app sends
+     the HTML, ui/markdown.py) in the app's Markdown styles (.md below). Stopped, an
+     error or a task that ended short is muted, as the app's reply is then. */
+  .ai { align-self: flex-start; max-width: 90%; padding: 8px 12px; border-radius: 14px; border-bottom-left-radius: 4px; background: #f2f2f4; color: rgba(40, 40, 40, 0.92); line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
+  .ai.ended { color: rgba(110, 110, 110, 0.9); }
+  /* The agent's round head from the app's terminal mode (tool_icons.js createMascot, at the
+     terminal's 26 px): on the left, the chat's last line while a task runs. It fades in
+     with the task, and out at its end or when the task asks you something. On its right,
+     the tool box (sidepanel.js): a rounded box with what the agent does on its left, the
+     breathing orb while it thinks or the icon of the tool it called (tool_logo.js), and a
+     line beside it, which slides in and shines. */
+  .sphere { position: relative; display: flex; align-items: flex-start; gap: 8px; }
+  .sphere canvas { display: block; }
+  .sphere > canvas { flex: none; margin-top: 4px; animation: fade-in 0.3s ease both; }
+  /* Leaving as the task asks: out of the line, fading where it is, while its box takes the
+     line on the left. */
+  .sphere > canvas.leaving { position: absolute; top: 0; left: 0; animation: fade-out 0.2s ease both; }
+  /* The task's end: the head and its box fade, then their line goes. */
+  .sphere.leaving { opacity: 0; transition: opacity 0.2s ease; }
+  .tool-box { position: relative; flex: 1; min-width: 0; box-sizing: border-box; min-height: 34px; padding: 5px 12px 5px 5px; border-radius: 12px; background: #fff; overflow: hidden; opacity: 0; transform: translateX(-8px); transition: opacity 0.25s ease, transform 0.34s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  /* Its thin line, the app containers' (#messages above), drawn over the box so the
+     curtain (below) can cover it. */
+  .tool-box::before { content: ""; position: absolute; inset: 0; border: 1px solid rgba(0, 0, 0, 0.08); border-radius: inherit; pointer-events: none; }
+  .tool-box.on { opacity: 1; transform: none; }
+  .tool { display: flex; align-items: center; gap: 8px; height: 24px; }
+  /* A new icon fades in over the last one as that fades out. */
+  .tool .logo { position: relative; flex: none; width: 24px; height: 24px; }
+  .tool .logo > * { position: absolute; inset: 0; animation: fade-in 0.24s ease both; }
+  .tool .logo > .out { animation: fade-out 0.24s ease both; }
+  /* Its line on the box's line (tool_logo.js statusLine, in the file's .status-text box,
+     where a new line comes over the last), cut short if it is too long. */
+  .tool .say { display: grid; flex: 1; min-width: 0; height: 24px; font-size: 12.5px; line-height: 24px; color: #737373; }
+  .tool .say > .status-line { max-width: 100%; text-overflow: ellipsis; }
+  .tool.out { position: absolute; top: 5px; left: 5px; right: 12px; animation: roll-out 0.2s ease both; }
+  @keyframes roll-out { to { opacity: 0; transform: translateY(-8px); } }
+  /* A task that ended on a question: the head gone, the box on the replies' line on the
+     left (as wide as a reply at most), the tool that asked in its row saying it waits for
+     your reply, and the question under it with its options (the app's answer box's rows,
+     ui/chat_input/user_choice/user_choice.css: a number, the option, Recommended on the
+     first); the chat box opens for the answer. Answered, the box stays where it is with
+     the question and the answer, its row gone, and the head comes back under it with a
+     new box. */
+  .tool-box.asking, .tool-box.asked { flex: none; width: 90%; }
+  .tool-box.asking { padding-bottom: 12px; }
+  .tool-box.asking .ask { padding: 6px 0 0 7px; }
+  .tool-box.asked { padding: 9px 12px 12px; }
+  .ask { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; animation: fade-in 0.3s ease 0.06s both; }
+  /* Answered, the box moves into the chat (sidepanel.js answer), which would play its
+     fade again: the question stays as it is. */
+  .tool-box.asked .ask { animation: none; }
+  .ask-options { display: flex; flex-direction: column; gap: 2px; margin: 8px -6px 0; }
+  .ask-options.out { position: absolute; left: 6px; right: 6px; margin: 0; pointer-events: none; animation: fade-out 0.2s ease both; }
+  .ask-option { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 32px; box-sizing: border-box; padding: 5px 8px 5px 6px; border: 0; border-radius: 10px; background: transparent; font: inherit; font-size: 12.5px; line-height: 1.4; color: rgba(30, 30, 30, 0.92); text-align: left; cursor: pointer; transition: background-color 0.15s ease; }
+  .ask-option:hover { background-color: rgba(0, 0, 0, 0.04); }
+  .ask-option:focus-visible { outline: none; box-shadow: inset 0 0 0 2px rgba(29, 158, 117, 0.3); }
+  .ask-option .num { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 600; color: rgba(0, 0, 0, 0.5); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14); }
+  .ask-option .text { flex: 1; min-width: 0; overflow-wrap: break-word; }
+  .ask-option .tag { flex: none; padding: 2px 8px; border-radius: 999px; background-color: rgba(29, 158, 117, 0.1); color: #168a66; font-size: 10.5px; font-weight: 600; }
+  /* The question and its answer, as the app's ask box has them (ui/container/ask/
+     ask.css): the answer under the question, indented, on a rounded L line. */
+  .ask-question { min-width: 0; color: rgba(40, 40, 40, 0.92); }
+  .ask-answer { position: relative; margin: 0 0 0 0.4em; padding-left: 1.5em; color: rgba(20, 20, 20, 0.96); font-weight: 500; animation: fade-in 0.3s ease 0.1s both; }
+  .ask-answer::before { content: ""; position: absolute; left: 0; top: -0.15em; width: 1em; height: 0.9em; box-sizing: border-box; border-left: 1.5px solid rgba(0, 0, 0, 0.2); border-bottom: 1.5px solid rgba(0, 0, 0, 0.2); border-bottom-left-radius: 0.5em; }
+  .ask-answer:not(.md) { white-space: pre-wrap; }
+  .ask .md code, .ask-option .md code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  @keyframes fade-in { from { opacity: 0; } }
+  @keyframes fade-out { to { opacity: 0; } }
+  /* The box's bottom edge while it grows or shrinks (sidepanel.js reveal): white under the
+     edge, the box's own rounded bottom line on its top, moved by transform only. */
+  .curtain { position: absolute; left: 0; right: 0; background: #fff; pointer-events: none; }
+  .curtain::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 12px; box-sizing: border-box; border: 1px solid rgba(0, 0, 0, 0.08); border-top: 0; border-radius: 0 0 12px 12px; }
   .note { align-self: flex-start; color: var(--soft); font-size: 12px; padding: 0 2px; }
+  /* A scan (Scan in the top row), in a view of its own over the chat, not in it (owner),
+     from under the top row to the panel's bottom (sidepanel.js showScan), in the chat
+     container's frame (#messages above): the page, how long the scan took and its parts,
+     the summary line, where the app saved it, the picture with the marks, and the element
+     tree, open, in a box of its own that scrolls. It fades in over the chat and out again
+     (Scan again, New chat or a chat from History), by opacity only. */
+  #scan-view { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1; display: flex; flex-direction: column; background: var(--page); opacity: 0; visibility: hidden; transition: opacity 0.2s ease, visibility 0s linear 0.2s; }
+  #scan-view.open { opacity: 1; visibility: visible; transition: opacity 0.2s ease; }
+  .scan-frame { flex: 1; min-height: 0; margin: 10px; overflow: auto; padding: 14px; background: #fff; border: 1px solid rgba(0, 0, 0, 0.08); border-radius: 18px; }
+  .scan .url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); font-size: 11.5px; }
+  .scan .time { margin-top: 2px; font-size: 26px; font-weight: 700; line-height: 1.15; letter-spacing: -0.5px; color: #111827; }
+  .scan .time small { margin-left: 3px; font-size: 13px; font-weight: 500; letter-spacing: 0; color: #6b7280; }
+  .scan .split { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .scan .split span { padding: 2px 9px; border-radius: 999px; background: #f3f4f6; font-size: 11px; color: #374151; }
+  .scan .summary { margin-top: 8px; font-size: 12px; color: #4b5563; }
+  .scan .saved { margin-top: 4px; font-size: 12px; color: #047857; overflow-wrap: anywhere; }
+  .scan .saved.bad { color: #b91c1c; }
+  .scan img { display: block; box-sizing: border-box; width: 100%; margin-top: 10px; border: 1px solid #e5e7eb; border-radius: 8px; }
+  .scan .tree-head { margin-top: 10px; font-size: 12px; color: #4b5563; }
+  .scan pre { max-height: 260px; overflow: auto; margin: 6px 0 0; padding: 8px; border: 1px solid #e5e7eb; border-radius: 8px; background: #f9fafb; color: #111827; font: 11px/1.35 ui-monospace, Menlo, monospace; white-space: pre; }
+  /* The app's shared Markdown styles (ui/notes_stage/notes_stage.css .md), as they are. */
+  .md > *:first-child { margin-top: 0; }
+  .md > *:last-child { margin-bottom: 0; }
+  .md p { margin: 0 0 0.5em; }
+  .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 0.7em 0 0.35em; font-weight: 700; line-height: 1.3; color: inherit; }
+  .md h1 { font-size: 1.25em; }
+  .md h2 { font-size: 1.15em; }
+  .md h3 { font-size: 1.06em; }
+  .md h4, .md h5, .md h6 { font-size: 1em; }
+  .md strong { font-weight: 700; color: inherit; }
+  .md em { font-style: italic; }
+  .md del { opacity: 0.6; }
+  .md a { color: #7e99e0; text-decoration: underline; text-underline-offset: 2px; word-break: break-word; }
+  .md a:hover { color: #a789e0; }
+  .md code { font-family: inherit; font-size: 0.94em; padding: 0.1em 0.34em; border-radius: 4px; background: rgba(146, 146, 216, 0.13); color: inherit; word-break: break-word; }
+  .md pre { margin: 0.5em 0; padding: 8px 10px; border-radius: 6px; background: rgba(0, 0, 0, 0.045); overflow-x: auto; scrollbar-width: none; }
+  .md pre::-webkit-scrollbar { display: none; }
+  .md pre code { padding: 0; background: none; white-space: pre; word-break: normal; }
+  .md ul, .md ol { margin: 0.3em 0 0.5em; padding-left: 1.5em; }
+  .md li { margin: 0.12em 0; }
+  .md ul ul, .md ul ol, .md ol ul, .md ol ol { margin: 0.12em 0 0.12em; }
+  .md blockquote { margin: 0.45em 0; padding: 0.1em 0 0.1em 0.7em; border-left: 2px solid rgba(146, 146, 216, 0.5); color: inherit; opacity: 0.78; }
+  .md hr { margin: 0.7em 0; border: 0; border-top: 1px solid rgba(0, 0, 0, 0.1); }
+  .md table { margin: 0.5em 0; border-collapse: collapse; font-size: 0.95em; display: block; overflow-x: auto; scrollbar-width: none; }
+  .md table::-webkit-scrollbar { display: none; }
+  .md th, .md td { padding: 3px 8px; border: 1px solid rgba(0, 0, 0, 0.1); text-align: left; vertical-align: top; }
+  .md th { font-weight: 700; background: rgba(146, 146, 216, 0.09); }
   /* The box, as the desktop app's: the text on top, and a row reserved under it for the
-     tools (Model on the left, the send orb on the right). */
-  form { position: relative; margin: 0 10px 10px; padding: 7px 12px calc(7px + 34px + 4px); border-radius: 18px; background: var(--box); box-shadow: var(--shadow); }
-  textarea { display: block; width: 100%; box-sizing: border-box; height: 30px; min-height: 30px; max-height: 150px; margin: 0; padding: 4px; border: 0; outline: 0; resize: none; font: inherit; color: var(--ink); background: transparent; scrollbar-width: none; }
+     tools (the token meter and Model on the left, the send orb on the right). Its inner
+     edge glows as the
+     app's chat box does in Browser mode (ui/agent_mode/agent_mode.css), the mode the
+     panel's tasks run in. */
+  form { position: relative; z-index: 1; margin: 0 10px 10px; padding: 7px 12px calc(7px + 34px + 4px); border-radius: 18px; background: var(--box); box-shadow: var(--shadow), var(--glow); transition: padding-bottom 0.34s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  /* A question waiting: the glow breathes, as the app's box's does then (sidepanel.js
+     askGlowStart): its rest (--glow) on one layer and the app's peak (ui/chat_input/
+     chat_input.js ASK_GLOW_PEAK) on another, crossfaded by opacity, the box's own glow off
+     meanwhile. Under the text and the orbs. */
+  form::before, form::after { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; opacity: 0; pointer-events: none; }
+  form::before { box-shadow: var(--glow); }
+  form::after { box-shadow: inset 0 16px 32px -12px rgba(176, 240, 92, 0.58), inset 16px 0 32px -12px rgba(176, 240, 92, 0.34), inset 0 -16px 32px -12px rgba(106, 204, 74, 0.51), inset -16px 0 32px -12px rgba(106, 204, 74, 0.34); }
+  form.ask-glow { box-shadow: var(--shadow); }
+  textarea { display: block; width: 100%; box-sizing: border-box; height: 30px; min-height: 30px; max-height: 150px; margin: 0; padding: 4px; border: 0; outline: 0; resize: none; font: inherit; color: var(--ink); background: transparent; scrollbar-width: none; transition: min-height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1), max-height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1); }
   textarea::placeholder { color: var(--soft); }
-  .tools { position: absolute; left: 12px; right: 12px; bottom: 7px; height: 34px; display: flex; align-items: center; justify-content: space-between; }
-  .model { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 6px 0 4px; border: 0; border-radius: 10px; background: transparent; color: var(--ink); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: background-color 0.2s ease; }
+  .tools { position: absolute; left: 12px; right: 12px; bottom: 7px; height: 34px; display: flex; align-items: center; gap: 6px; }
+  /* The token meter, the desktop app's memory ring (ui/memory_bar/memory_bar.css; drawn by
+     its memory_bar.js, here as it is): how full the agent's memory is, the size of the
+     context its model calls sent against the fixed 300k budget, as an arc filling from
+     12 o'clock, baby purple when empty to reddish orange when full, the count in its
+     middle (850, 1.2k, 45k). Before Model, as the app's is before its model picker, at
+     the app's smallest size, as the orb is, and the app's smallest gap. Hidden till the
+     chat's first message or a chat opened from History, and out of the row then; only
+     New chat hides it again. */
+  .memory-ring { --mem-size: 20px; position: relative; flex: none; width: var(--mem-size); height: 34px; display: none; place-items: center; cursor: default; -webkit-user-select: none; user-select: none; }
+  .memory-ring.visible { display: grid; animation: memRingIn 0.45s ease; }
+  @keyframes memRingIn { from { opacity: 0; } to { opacity: 1; } }
+  .memory-ring > * { grid-area: 1 / 1; }
+  .memory-ring-svg { width: 100%; aspect-ratio: 1; transform: rotate(-90deg); overflow: visible; }
+  .memory-ring-track, .memory-ring-arc { fill: none; stroke-width: 15; }
+  .memory-ring-track { stroke: rgba(120, 124, 130, 0.16); }
+  .memory-ring-arc { stroke: #b8a1f7; stroke-linecap: round; stroke-dasharray: 100; stroke-dashoffset: 100; }
+  .memory-ring-value { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; font-size: calc(var(--mem-size) * 0.3); font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.05em; line-height: 1; white-space: nowrap; color: rgba(90, 90, 90, 0.8); transition: color 0.3s ease; }
+  .memory-ring.full .memory-ring-value { color: rgba(242, 85, 44, 0.95); }
+  /* A memory compression running: the arc breathes till it is done. */
+  .memory-ring.compressing .memory-ring-arc { animation: memRingBreathe 1.1s ease-in-out infinite; }
+  @keyframes memRingBreathe { 50% { opacity: 0.35; } }
+  .model { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 6px 0 4px; border: 0; border-radius: 10px; background: transparent; color: var(--ink); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: background-color 0.2s ease, opacity 0.25s ease; }
   .model:hover { background: var(--hover); }
   .model svg { width: 14px; height: 14px; color: rgba(90, 90, 90, 0.65); }
-  /* The send orb: the desktop app's own (send_button.html), 42 px, centred on its slot. */
-  .orb { position: relative; flex: none; width: 34px; height: 34px; }
-  .orb iframe { position: absolute; top: 50%; left: 50%; width: 42px; height: 42px; transform: translate(-50%, -50%); border: 0; background: transparent; }
+  /* A task running, as the app's chat box then (ui/chat_input/chat_input.css): the box is
+     locked and folds to one slim row, the row kept for the tools closing on the app's
+     0.34 s curve, so Model and the orb sit in the text's line (a draft of many lines
+     folds the same way); the Model button holds still, dimmed. */
+  form.agent-active { padding-bottom: 7px; }
+  form.agent-active textarea { min-height: 34px; max-height: 34px; transition: height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1), min-height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1), max-height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  form.agent-active textarea::placeholder { color: transparent; }
+  /* Opening again, the text shows once the box is past the tools' row (sidepanel.js
+     restoreIdle): folded, the Model button sits under the text's line. */
+  form.opening textarea, form.opening textarea::placeholder { color: transparent; }
+  form.agent-active .model { opacity: 0.45; pointer-events: none; }
+  /* The orbs, the desktop app's own: the grey send orb (send_button.html) and, while a
+     task runs, the glowing stop orb (pc_button.html), overlaid on one slot and
+     crossfaded, so the one round shape reads as one orb changing. Their frames are big
+     enough for the glow and the click pop, and take no clicks (they would sit over the
+     text and the Model button): .orb-hit, the orb's own 42 px circle, presses the one
+     that shows. */
+  .orb { position: relative; flex: none; width: 34px; height: 34px; margin-left: auto; }
+  .orb iframe { position: absolute; top: 50%; left: 50%; width: 72px; height: 72px; transform: translate(-50%, -50%); border: 0; background: transparent; pointer-events: none; transition: opacity 0.3s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  #stop-orb { opacity: 0; }
+  form.agent-active #orb { opacity: 0; }
+  form.agent-active #stop-orb { opacity: 1; }
+  .orb-hit { position: absolute; top: 50%; left: 50%; z-index: 1; width: 42px; height: 42px; transform: translate(-50%, -50%); margin: 0; padding: 0; border: 0; border-radius: 50%; background: transparent; outline: none; cursor: pointer; }
+  /* The AI provider, a small rounded box, first in the top row. Its list drops below the
+     row on the row's right edge, so it stays in the panel. The Model button's list of
+     that provider's models opens above it. */
+  .pick { position: relative; }
+  .top .pick { position: static; display: flex; }
+  .top .menu { left: auto; right: 10px; }
+  .provider { display: inline-flex; align-items: center; gap: 6px; height: 32px; max-width: 190px; padding: 0 9px 0 12px; border: 0; border-radius: 10px; background: var(--box); box-shadow: var(--shadow); color: var(--ink); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+  .provider span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .provider svg { flex: none; width: 14px; height: 14px; color: rgba(90, 90, 90, 0.65); }
+  .menu { position: absolute; z-index: 5; left: 0; width: max-content; min-width: 190px; max-width: calc(100vw - 40px); max-height: min(400px, calc(100vh - 160px)); overflow: auto; padding: 4px; border-radius: 12px; background: var(--box); box-shadow: var(--shadow); }
+  .menu.down { top: calc(100% + 6px); }
+  .menu.up { bottom: calc(100% + 6px); }
+  .menu .note { display: block; padding: 7px 10px; }
+  .item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+  .item:hover { background: var(--hover); }
+  .item.on { font-weight: 700; }
+  /* Ollama's dot, on the right, blinking: green while it answers, orange when it does not. */
+  .dot { flex: none; margin-left: auto; width: 7px; height: 7px; border-radius: 50%; animation: blink 1.4s ease-in-out infinite; }
+  .dot.online { background: #1d9e75; box-shadow: 0 0 6px rgba(29, 158, 117, 0.6); }
+  .dot.offline { background: #f59e0b; box-shadow: 0 0 6px rgba(245, 158, 11, 0.6); }
+  @keyframes blink { 50% { opacity: 0.25; } }
+  /* A provider with no key saved: Insert key on its right; a click makes the row a
+     box for the key, with Save. */
+  .item .add { margin-left: auto; padding: 2px 8px; border-radius: 7px; background: rgba(0, 0, 0, 0.05); font-size: 11px; font-weight: 600; }
+  .item:hover .add { background: rgba(0, 0, 0, 0.09); }
+  /* A provider whose key is saved: a bin on its right deletes the key, as the bin in the
+     app's Settings does (ui/css/style.css .settings-delete-btn). */
+  .item .bin { margin: -4px 0 -4px auto; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 7px; background: rgba(0, 0, 0, 0.05); color: rgba(90, 90, 90, 0.6); transition: color 0.2s ease, background 0.2s ease; }
+  /* History: the extension's saved chats, the last used first, each its title (its first
+     message) and, on its right, when it was last used; the chat open now in bold. */
+  .item.chat .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item.chat .when { flex: none; margin-left: auto; color: var(--soft); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  /* A chat's ⋯, as in the app's list of chats (ui/chat/chat.css .chat-history-more):
+     always there, dim, brighter on hover; its menu under it, over the list. */
+  .item.chat .more { flex: none; margin: -4px -6px -4px -2px; padding: 0 5px; border-radius: 6px; color: rgba(95, 95, 95, 0.85); font-size: 16px; line-height: 24px; opacity: 0.7; transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease; }
+  .item.chat:hover .more { opacity: 1; }
+  .item.chat .more:hover { color: rgba(40, 40, 40, 0.95); background: rgba(0, 0, 0, 0.06); }
+  .menu.chat-menu { position: fixed; z-index: 6; min-width: 0; }
+  .item .bin svg { width: 13px; height: 13px; }
+  .item .bin:hover { color: rgba(255, 100, 100, 0.95); background: rgba(255, 100, 100, 0.15); }
+  .item.edit { box-sizing: border-box; min-width: min(280px, calc(100vw - 48px)); gap: 6px; padding: 4px 4px 4px 10px; cursor: default; }
+  .item.edit:hover { background: transparent; }
+  .item.edit input { flex: 1; width: 0; min-width: 0; height: 26px; box-sizing: border-box; padding: 0 8px; border: 1px solid rgba(0, 0, 0, 0.12); border-radius: 7px; outline: 0; background: #fff; color: var(--ink); font: inherit; font-size: 12px; }
+  .item.edit input:focus { border-color: rgba(29, 158, 117, 0.55); }
+  .item.edit .save { flex: none; height: 26px; padding: 0 10px; border: 0; border-radius: 7px; background: #1a1a1a; color: #fff; font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+  .item.edit .save:disabled { background: rgba(0, 0, 0, 0.18); cursor: default; }
+  /* The strip above the chat box, as the desktop app's (ui/chat_input/chat_input.css
+     .agent-response-strip): as wide as the box, round on top with the box's radius, the
+     box's thin line, its bottom (--tuck) behind the box. On its left, as in the app, the
+     picker of the app's strip (strip_picker.js): the row that is on, with a caret; a click
+     brings the strip up with both rows, the tick on the one that is on; a pick, a click
+     elsewhere or Esc brings it down. Here it holds the run's speed, Quality or Fast, in
+     the colours of the app's Fast / Quality toggle. Its left padding stands the rows'
+     marks over the Model name under them (the row's 8 px in, the Model button's 4 px),
+     as the app's stand over the mode button. Up, its new row takes the chat container's
+     bottom 28 px (#messages), so the chat box under it and the messages do not move. */
+  .strip { --tuck: 20px; --row: 28px; position: relative; margin: 0 10px calc(-1 * var(--tuck)); padding: 0 11px var(--tuck) 7px; background: var(--box); border: 1px solid rgba(0, 0, 0, 0.08); border-bottom: none; border-radius: 18px 18px 0 0; transition: margin-top 0.25s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  .strip.open { margin-top: calc(-1 * var(--row)); }
+  .pick-row { display: flex; align-items: flex-end; }
+  .pick-options { display: flex; flex-direction: column; align-items: flex-start; }
+  .pick-option { display: flex; align-items: center; gap: 6px; box-sizing: border-box; height: calc(var(--row) - 4px); margin: 2px 0; padding: 0 6px 0 8px; border: 0; border-radius: 8px; background: transparent; font: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer; user-select: none; overflow: hidden; transition: height 0.25s cubic-bezier(0.25, 0.8, 0.25, 1), margin 0.25s cubic-bezier(0.25, 0.8, 0.25, 1), opacity 0.2s ease, background-color 0.2s ease; }
+  .strip:not(.open) .pick-option:not(.selected) { height: 0; margin-top: 0; margin-bottom: 0; opacity: 0; pointer-events: none; }
+  .pick-option:hover { background-color: rgba(0, 0, 0, 0.05); }
+  .pick-option:focus-visible { outline: none; box-shadow: inset 0 0 0 2px rgba(29, 158, 117, 0.3); }
+  .pick-option > svg { width: 16px; height: 16px; flex-shrink: 0; }
+  .pick-option[data-value="quality"] { color: #9333ea; }
+  .pick-option[data-value="quality"] .spark { fill: #e9d5ff; }
+  .pick-option[data-value="fast"] { color: #f59e0b; }
+  .pick-option[data-value="fast"] .bolt { fill: #fef3c7; }
+  .pick-mark { position: relative; width: 14px; height: 14px; flex-shrink: 0; }
+  .pick-mark svg { position: absolute; left: 0; top: 0; width: 14px; height: 14px; }
+  .pick-chev { color: rgba(90, 90, 90, 0.65); transition: transform 0.25s ease, opacity 0.2s ease; }
+  .pick-tick { color: #1d9e75; opacity: 0; transform: scale(0.3); transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.15s ease; }
+  .strip.open .pick-chev { transform: rotate(180deg); opacity: 0; }
+  .strip.open .pick-option.selected .pick-tick { opacity: 1; transform: scale(1); }
+  .pick-option.picked > svg { animation: pickPop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1); }
+  @keyframes pickPop { 0% { transform: scale(0.7); } 100% { transform: scale(1); } }
+  /* While a task runs the picker holds still, as the app's does. */
+  .strip.active .pick-option { pointer-events: none; }
+  @media (prefers-reduced-motion: reduce) {
+    #messages, form, textarea, .orb iframe, .strip, .pick-option, .pick-chev, .pick-tick, .tool-box, .sphere, #scan-view { transition: none !important; }
+    .pick-option.picked > svg { animation: none; }
+    .sphere > canvas, .tool .logo > *, .tool.out, .ask, .ask-options.out, .ask-answer, #scan .scan-line { animation: none !important; }
+    .sphere > canvas.leaving, .tool .logo > .out, .tool.out, .ask-options.out { visibility: hidden; }
+    .memory-ring.compressing .memory-ring-arc { animation: none; opacity: 0.5; }
+  }
 </style>
 </head>
 <body>
 <div class="top">
-  <button class="round" id="history" data-tip="History" aria-label="History">
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+  <div class="pick">
+    <button class="provider" id="provider" type="button" aria-haspopup="listbox" aria-label="AI provider"><span id="provider-name">AI provider</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+    <div class="menu down" id="provider-menu" role="listbox" hidden></div>
+  </div>
+  <button class="round" id="scan" data-tip="Scan" aria-label="Scan" aria-pressed="false">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path class="scan-line" d="M7 12h10"/></svg>
   </button>
+  <div class="pick">
+    <button class="round" id="history" data-tip="History" aria-label="History" aria-haspopup="listbox">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+    </button>
+    <div class="menu down" id="history-menu" role="listbox" aria-label="History" hidden></div>
+  </div>
   <button class="round" id="new-chat" data-tip="New chat" aria-label="New chat">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
   </button>
 </div>
 <div id="messages"><div id="hint">Made To Do&nbsp;!</div></div>
+<div class="strip" id="strip">
+  <div class="pick-row">
+    <div class="pick-options" id="speed" role="menu" aria-label="Speed" aria-expanded="false">
+      <button class="pick-option selected" data-value="quality" role="menuitemradio" aria-checked="true" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="spark" d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/><path d="M4 17v2"/><path d="M5 18H3"/></svg><span>Quality</span><span class="pick-mark" aria-hidden="true"><svg class="pick-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg><svg class="pick-tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg></span></button>
+      <button class="pick-option" data-value="fast" role="menuitemradio" aria-checked="false" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon class="bolt" points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>Fast</span><span class="pick-mark" aria-hidden="true"><svg class="pick-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg><svg class="pick-tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg></span></button>
+    </div>
+  </div>
+</div>
 <form id="composer">
   <textarea id="text" rows="1" placeholder="Message AutoCua…" aria-label="Message"></textarea>
   <div class="tools">
-    <button class="model" id="model" type="button" aria-label="Model">Model<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg></button>
-    <div class="orb"><iframe id="orb" src="send_button.html" title="Send" scrolling="no"></iframe></div>
+    <div class="memory-ring" id="memoryRing" role="img" aria-label="Memory">
+      <svg class="memory-ring-svg" viewBox="0 0 240 240" aria-hidden="true"><circle class="memory-ring-track" cx="120" cy="120" r="112.5"/><circle class="memory-ring-arc" cx="120" cy="120" r="112.5" pathLength="100"/></svg>
+      <span class="memory-ring-value" aria-hidden="true">0</span>
+    </div>
+    <div class="pick">
+      <button class="model" id="model" type="button" aria-haspopup="listbox" aria-label="Model"><span id="model-name">Model</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg></button>
+      <div class="menu up" id="model-menu" role="listbox" hidden></div>
+    </div>
+    <div class="orb">
+      <iframe id="orb" src="send_button.html" title="Send" scrolling="no" tabindex="-1"></iframe>
+      <iframe id="stop-orb" src="pc_button.html" title="Stop" scrolling="no" tabindex="-1"></iframe>
+      <button class="orb-hit" id="orb-hit" type="button" tabindex="-1" aria-label="Send / stop agent"></button>
+    </div>
   </div>
 </form>
+<div id="scan-view" role="region" aria-label="Scan"><div class="scan-frame"></div></div>
+<script src="tool_icons.js"></script>
+<script src="tool_logo.js"></script>
+<script src="memory_bar.js"></script>
 <script src="sidepanel.js"></script>
 </body>
 </html>

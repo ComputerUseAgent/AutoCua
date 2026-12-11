@@ -82,7 +82,7 @@ conversation = _LazyConversation()
 
 # Markdown -> HTML for everything the agent writes to the user (scratchpad
 # notes, done/exit summaries). The single place that formatting happens.
-from AutoCua.ui.markdown import render as md_render, render_notes as md_render_notes
+from AutoCua.ui.markdown import render as md_render, render_inline as md_render_inline, render_notes as md_render_notes
 # The desktop look while a run is live: lavender cursor + breathing edge glow on
 # Windows, the glow alone on macOS. Paired to the start/finally of every agent
 # run below; a no-op on Linux.
@@ -1695,7 +1695,7 @@ def api_android_install_adb():
     clears the start's remembered no (_ADB_NOT_NOW) and says to start AutoCua
     again from the terminal, which then asks today's y/N (_offer_adb). The
     page closes the app right after (/api/app/quit)."""
-    if _run_thread is not None and _run_thread.is_alive():
+    if (_run_thread is not None and _run_thread.is_alive()) or _ext_running():
         return jsonify({"ok": False, "error": "AutoCua is busy with a task: try again once it is done"}), 409
     from AutoCua.android_connector.adb import FETCH
     try:
@@ -1966,14 +1966,14 @@ def get_screenshot():
 
 @app.route('/api/agent_screen/live')
 def agent_screen_live():
-    """The second screen (Agent screen) as it is now, as a film, for the page's
+    """The Agent screen as it is now, as a film, for the page's
     big live view (container/screen/live_view.js): JPEG pictures on one
     request that stays open, each taking the place of the one before it
     (multipart/x-mixed-replace, which an <img> shows). On a request of its own
     so the pictures do not ride on the stream that drives the page
     (DesktopWindow). `edge` is how many pixels the view's longer side can show.
 
-    Only while a run has made the second display: asking never makes one. On
+    Only while a run has made the Agent screen: asking never makes one. On
     macOS and Windows; elsewhere the page shows the screen box's own pictures."""
     from flask import request, Response
     one = None
@@ -2007,7 +2007,7 @@ def agent_screen_live():
             for jpeg in film:
                 yield jpeg + b"\r\n" + head
         finally:
-            film.close()   # the page left: the second display goes back to its own pace
+            film.close()   # the page left: the Agent screen goes back to its own pace
 
     return Response(pictures(), mimetype='multipart/x-mixed-replace; boundary=frame',
                     headers={'Cache-Control': 'no-store'})
@@ -2015,10 +2015,10 @@ def agent_screen_live():
 
 @app.route('/api/agent_screen/opened')
 def agent_screen_opened():
-    """What is open on the second screen (Agent screen), for the list beside the
+    """What is open on the Agent screen, for the list beside the
     page's big live view (container/screen/live_view.js): {"apps": [names]},
-    the apps started there that still run. Empty while there is no second
-    display: asking never makes one. On macOS and Windows."""
+    the apps started there that still run. Empty while there is no Agent
+    screen: asking never makes one. On macOS and Windows."""
     apps = []
     if IS_MAC or IS_WINDOWS:
         try:
@@ -2127,6 +2127,7 @@ def send_todo_to_frontend(payload):
 # (agent_conversation/service.py _terminal_message). A Coder terminal shows
 # the answer itself, as it showed it live, without them.
 _DONE_PREFIX = re.compile(r'^(Task completed|Agent stopped before completing|'
+                          r"Waiting for the user's answer|"
                           r'Agent terminated \(error / provider\)):\s*')
 
 
@@ -2141,6 +2142,20 @@ def _render_exchange_html(exchanges):
             x['task_html'] = md_render(x.get('task', ''))
             x['done_html'] = md_render(done)
             x['answer_html'] = md_render(_DONE_PREFIX.sub('', done))
+            # Its questions, as the ask box showed them (container/ask): an
+            # option picked comes as that option's HTML, words written as text.
+            for a in (x.get('asks') or []):
+                if not isinstance(a, dict):
+                    continue
+                options = [str(o) for o in (a.get('options') or [])]
+                a['question_html'] = md_render(str(a.get('question') or ''))
+                answer = a.get('answer') if isinstance(a.get('answer'), dict) else None
+                if answer:
+                    pick = answer.get('pick')
+                    if isinstance(pick, int) and 1 <= pick <= len(options):
+                        a['answer_html'] = md_render_inline(options[pick - 1])
+                    else:
+                        a['answer_text'] = str(answer.get('text') or '')
     return exchanges or []
 
 
@@ -2379,12 +2394,27 @@ def _start_agent_run(data, via=None, hooks=None):
     send it. hooks: {"text", "cli", "done"}, the caller's own callbacks beside
     the page's (the bot's banner, and its reply to the phone: done(outcome,
     chat session id)). Returns the route's response."""
-    global active_agent_stop_event, active_agent_session_id, _latest_run_id, _run_thread
+    global active_agent_stop_event, active_agent_session_id, _latest_run_id, _run_thread, _app_starting
 
+    starting = False
     try:
         hooks = hooks or {}
         if via and _run_thread is not None and _run_thread.is_alive():
             return jsonify({'error': 'AutoCua is busy with another task'}), 409
+        # One task at a time with the extension's chat (_ext_session_run): they
+        # would share Chrome, the screen and the browser agent's files. Counted
+        # as starting (_app_starting) until _run_thread is set, under the lock
+        # the extension's start takes, so neither slips in between.
+        with _ext_lock:
+            if _ext_running():
+                return jsonify({'error': 'A task from the extension is running: try again when it ends'}), 409
+            _app_starting += 1
+            starting = True
+        # A question still waiting that the page shows no more (it was
+        # reloaded): that run is saved as waiting first, so this task's chat
+        # reads it and goes on from there.
+        if not via:
+            _pause_question(wait=5.0)
         provider = data.get('provider')
         model = data.get('model')
         task = data.get('task')
@@ -2400,7 +2430,7 @@ def _start_agent_run(data, via=None, hooks=None):
         speed = (data.get('speed') or 'quality').strip().lower()   # ⚡/✨ toggle
         # Agent screen (the chat box's picker, strip_picker.js): Computer use works on
         # a second desktop of its own (AutoCua/agent_screen/windows) or, on a
-        # Mac, on a second display of its own (AutoCua/agent_screen/mac), so the
+        # Mac, on a display of its own (AutoCua/agent_screen/mac), so the
         # user keeps their screen, mouse and keyboard. Linux has none so far:
         # there the run is refused, never run on the screen.
         agent_screen_asked = (data.get('control') or '').strip().lower() == 'agent_screen'
@@ -2645,6 +2675,47 @@ def _start_agent_run(data, via=None, hooks=None):
                     if hooks.get("cli"):
                         hooks["cli"](event_type, *args)
 
+                # The question the user left waiting (_pause_question): the run
+                # is saved as waiting with it, not as stopped (run_outcome below).
+                left_question = []
+                # This run's questions and the answers, saved with it (save_run
+                # asks=) so a reopened chat shows them as they were (chat.js).
+                run_asks = []
+
+                def ask_in_page(tool, question, options):
+                    """The browser agent's user_choice / ask_user (controller/view.rs
+                    ask_user): the question in the strip above the chat box
+                    (chat_input/user_choice), and the run held, with no time limit,
+                    until the user answers there (/api/user-answer). Returns (row
+                    picked, text); None once the run is stopped; "paused" once
+                    the user left the question waiting (New chat, another chat,
+                    the app closing): the chat then asks it again when opened
+                    (chat.js), and the answer is its next request."""
+                    global _question
+                    waiting = {"event": threading.Event(), "answer": None, "paused": False, "stop": stop_event}
+                    asked = {"question": question, "options": list(options), "answer": None}
+                    run_asks.append(asked)
+                    with _question_lock:
+                        _question = waiting
+                    box = {"question": md_render(question), "options": [md_render_inline(o) for o in options]}
+                    if webview_window and run_is_current():
+                        webview_window.evaluate_js(f"window.showUserChoice && window.showUserChoice({json.dumps(box)})")
+                    try:
+                        while not stop_event.is_set():
+                            if waiting["event"].wait(0.25):
+                                pick, text = waiting["answer"]
+                                asked["answer"] = {"pick": pick, "text": text}
+                                return waiting["answer"]
+                        if waiting["paused"]:
+                            listed = "".join(f"\n{n}. {o}" for n, o in enumerate(options, 1))
+                            left_question.append(question + ("\n" + listed if listed else ""))
+                            return "paused"
+                        return None
+                    finally:
+                        with _question_lock:
+                            if _question is waiting:
+                                _question = None
+
                 # Computer use → Daisy chain (os "daisy", sent the way Mobile use
                 # sends its device): the phone sub-agents are reachable. This PC,
                 # and every Telegram task, lists them offline. Computer use only
@@ -2670,6 +2741,10 @@ def _start_agent_run(data, via=None, hooks=None):
                     **daisy,
                     # Browser only: the strip's Headless (Chrome with no window).
                     **({"headless": True} if headless else {}),
+                    # Browser only (the chat box's; the extension's chat runs
+                    # its own, _ext_session_run): user_choice and ask_user, which
+                    # wait for the user. No other run gets them (nobody to answer).
+                    **({"ask_callback": ask_in_page} if run_pkg == 'browser' else {}),
                 )
                 # The page shows the phone in the iOS agent's box: no phone window
                 if run_pkg == 'mac':
@@ -2696,6 +2771,8 @@ def _start_agent_run(data, via=None, hooks=None):
                 run_outcome = agent.process_request(task)
                 if not isinstance(run_outcome, dict):
                     run_outcome = {"status": "success", "message": ""}
+                if left_question:
+                    run_outcome = {"status": "waiting", "message": left_question[-1]}
 
             except Exception as agent_exc:
                 debug_exception("run_agent")
@@ -2732,6 +2809,8 @@ def _start_agent_run(data, via=None, hooks=None):
                         agent_mode=agent_mode_for(run_pkg),     # per-chat lock
                         sub_agent_last_id=getattr(agent, "sub_agent_last_id", None),  # ids keep counting
                         recording=recorder.path.name if recorder else None,  # its video, for reopen
+                        tabs=getattr(agent, "tabs", None),  # browser: its tabs, for the next request
+                        asks=run_asks or None,              # its questions + answers, for reopen
                     )
                 except Exception:
                     debug_exception("persist chat session on finish")
@@ -2802,7 +2881,7 @@ def _start_agent_run(data, via=None, hooks=None):
 
         # Return the chat session id so a brand-new chat's id reaches the frontend,
         # and the run's id: its video finds its turn in the chat by it. `control`
-        # says where the run works: on the second screen (Agent screen) the page
+        # says where the run works: on the Agent screen the page
         # marks the tool box LIVE (container/screen/live_view.js).
         return jsonify({'status': 'started', 'session_id': chat_session_id, 'run_id': current_session_id,
                         'control': 'agent_screen' if agent_screen_run else 'full'})
@@ -2810,6 +2889,10 @@ def _start_agent_run(data, via=None, hooks=None):
     except Exception as e:
         debug_exception("start_agent API")
         return jsonify({'error': error_text(e)}), 500
+    finally:
+        if starting:
+            with _ext_lock:
+                _app_starting -= 1
 
 
 def start_run_from_telegram(task, provider, model, session_id=None, text_callback=None, cli_callback=None,
@@ -2975,17 +3058,498 @@ def _kill_process_trees(pids) -> None:
 
 
 def _start_idle_bridge() -> None:
-    """The AutoCua extension's line while no run is on (browser/connector/bridge.rs
-    idle_bridge_start). Its Test button saves a scan under debug/ through
-    whichever bridge is on the line; between runs that is this one, so the
-    button works whenever the app is open, not only with test.command. The
-    bridge steps aside by itself while a run is on. On a thread of its own:
-    a checkout's first import builds the Rust crate."""
+    """The app's own line to the AutoCua extension (browser/connector/bridge.rs
+    idle_bridge_start), open for as long as the app is, runs or no runs: the
+    line the extension's chat panel talks to the app on. Its Scan button saves
+    a scan under debug/ through it too when no run is on, so the button works
+    whenever the app is open, not only with test.command. On a thread of its
+    own: a checkout's first import builds the Rust crate. The thread then
+    serves the extension's chat for the app's life (_serve_extension_chats)."""
     try:
         from AutoCua.browser.agent import idle_bridge_start
         idle_bridge_start()
     except Exception:
         debug_exception("idle bridge start")
+        return
+    _serve_extension_chats()
+
+
+def _serve_extension_chats() -> None:
+    """The extension's chat panel (AutoCuaBridge/sidepanel.js): each request
+    the app's line took (browser/connector/bridge.rs idle_bridge_requests) is
+    answered here (idle_bridge_answer). `models`: the panel's provider and
+    model menus (_extension_models). `chat`: a task, run as the extension's
+    own session (_run_extension_chat), never as an app chat. `key`: an API
+    key typed in at the panel's Insert key, or deleted with its bin
+    (_extension_key). `status`: the panel's look at its task while it runs
+    and once it ended, and its History: the extension's saved chats, and one
+    of them to show again (_extension_status). `stop`: the panel's Stop
+    (_extension_stop). A look every quarter second."""
+    from AutoCua.browser.agent import idle_bridge_requests, idle_bridge_answer
+    while True:
+        try:
+            for req in idle_bridge_requests():
+                kind = req.get("type")
+                if kind == "models":
+                    idle_bridge_answer(req.get("id"), result=_extension_models())
+                elif kind == "key":
+                    try:
+                        idle_bridge_answer(req.get("id"), result=_extension_key(req))
+                    except ValueError as e:
+                        idle_bridge_answer(req.get("id"), error=str(e))
+                    except Exception:
+                        debug_exception("extension key")
+                        idle_bridge_answer(req.get("id"), error="the app could not save the key")
+                elif kind == "status":
+                    try:
+                        idle_bridge_answer(req.get("id"), result=_extension_status(req))
+                    except ValueError as e:
+                        idle_bridge_answer(req.get("id"), error=str(e))
+                elif kind == "stop":
+                    idle_bridge_answer(req.get("id"), result=_extension_stop(req))
+                elif kind == "chat":
+                    _run_extension_chat(req, idle_bridge_answer)
+                else:
+                    idle_bridge_answer(req.get("id"), error="unknown request")
+        except Exception:
+            debug_exception("extension chat")
+        time.sleep(0.25)
+
+
+def _extension_models():
+    """The panel's menus: every provider as the app's own picker lists it
+    (get_llm_providers), `ready` when it can run (its key saved; Ollama needs
+    none), `has_key` when a key is saved (the panel's bin), Ollama's
+    `online` (the panel's green dot) or not (orange), and the app's current
+    pick, which the panel starts on."""
+    keys = read_api_keys()
+    try:
+        from AutoCua.llm_provider.ollama import service as ollama
+        online = bool(ollama.reachable())
+    except Exception:
+        online = False
+    providers = []
+    for p in get_llm_providers():
+        pid = p.get('id')
+        has_key = bool(keys.get(PROVIDER_KEY_MAP.get(pid, ''), ''))
+        entry = dict(p, ready=pid in KEYLESS_PROVIDERS or has_key, has_key=has_key)
+        if pid == 'ollama':
+            entry['online'] = online
+        providers.append(entry)
+    sel = read_settings()
+    return {"providers": providers, "current": {"provider": sel.get('provider'), "model": sel.get('model')}}
+
+
+def _extension_key(req):
+    """The panel's Insert key: that provider's API key into the .env, one
+    line, as the Settings panel's Save does (save_api_key); with `delete`,
+    the panel's bin: the key out of it, as the Settings bin does
+    (delete_api_key). ValueError says what is wrong with the request."""
+    env_name = PROVIDER_KEY_MAP.get(req.get("provider"))
+    if not env_name:
+        raise ValueError("unknown provider")
+    if req.get("delete") is True:
+        set_env({env_name: ''})
+        return {"status": "deleted"}
+    key = str(req.get("key") or "").strip()
+    if not key:
+        raise ValueError("the key is empty")
+    set_env({env_name: key})
+    return {"status": "saved"}
+
+
+# The extension's chat (AutoCuaBridge side panel) has sessions of its own,
+# never the app's chats: nothing of them shows in the app window or goes into
+# its chat list (owner, 2026-12-09: "a different session, don't mix it up").
+# Each is saved in the app's chat store (conversation), as an app chat is,
+# marked as the extension's (_EXT_MODE, its agent_mode): the app's chat list
+# leaves them out (list_chats), and the panel's History lists them alone
+# (_extension_status). Titled with its first message, as the store titles a
+# chat. The panel sends its session's id with each message, starts a new one
+# with its New chat, and goes back to one from its History.
+_EXT_MODE = "extension"
+# Their tasks, by session, for as long as the app is open: {"run": the last
+# task's}. The last few used are kept (_EXT_SESSIONS_KEPT): only a panel's
+# current task is looked at.
+_ext_sessions = {}
+_EXT_SESSIONS_KEPT = 10
+_ext_lock = threading.Lock()
+# The extension's task running now, if one is.
+_ext_thread = None
+# The app's tasks between their check for an extension task and their
+# _run_thread (_start_agent_run), under _ext_lock.
+_app_starting = 0
+# The extension's tasks, numbered as they start: a session's task carries its
+# number in its "run" ({seq, running, task, stop, stopped, outcome, tools,
+# tool_n, memory, compressing}), and the panel takes only its own task's
+# ending. _ext_current is the session of the task running now, or of the last
+# one.
+_ext_seq = 0
+_ext_current = None
+
+
+def _ext_running() -> bool:
+    return _ext_thread is not None and _ext_thread.is_alive()
+
+
+def _ext_chat(sid):
+    """The extension's saved chat with this id, as the store gives a chat
+    (conversation.get_session), or None: no such chat, or one of the app's,
+    which the panel never goes on in nor shows."""
+    if not isinstance(sid, str) or not sid:
+        return None
+    data = conversation.get_session(sid)
+    return data if data and data.get("agent_mode") == _EXT_MODE else None
+
+
+def _run_extension_chat(req, answer) -> None:
+    """One task from the extension's chat panel: run in the extension's own
+    session (_ext_session_run), the saved chat its `session_id` names or a new
+    one, on the provider and model picked in the panel (the app's own pick
+    when the panel has none) and the speed picked in its strip. Answered with
+    the session's id, which the panel's next message sends back, and the
+    task's number, which its `status` answers carry. One task at a time with
+    the app (they would share Chrome): refused while either runs."""
+    global _ext_thread, _ext_seq, _ext_current
+    rid = req.get("id")
+    task = str(req.get("text") or "").strip()
+    pick = req if req.get("provider") and req.get("model") else read_settings()
+    if not task:
+        answer(rid, error="the message is empty")
+        return
+    if not pick.get('provider') or not pick.get('model'):
+        answer(rid, error="pick a provider and a model first")
+        return
+    with _ext_lock:
+        if _ext_running() or _app_starting or (_run_thread is not None and _run_thread.is_alive()):
+            answer(rid, error="a task is running now: try again when it ends")
+            return
+        # The chat it goes on in, with the agent's memory and tabs from there,
+        # or a new one, in the store at once (titled with this message), so
+        # History has it while it runs.
+        try:
+            saved = _ext_chat(req.get("session_id"))
+            sid, prior = conversation.start_or_resume(
+                saved["id"] if saved else None, task, agent_mode=_EXT_MODE)
+        except Exception:
+            debug_exception("extension chat store")
+            answer(rid, error="the app could not open its chats")
+            return
+        _ext_sessions.pop(sid, None)
+        _ext_sessions[sid] = {}   # the last used goes last
+        while len(_ext_sessions) > _EXT_SESSIONS_KEPT:
+            _ext_sessions.pop(next(iter(_ext_sessions)))
+        _ext_seq += 1
+        # `turn`: the chat's saved turns before this task, whose own is saved at its end.
+        run = {"seq": _ext_seq, "running": True, "task": task,
+               "stop": threading.Event(), "stopped": False, "outcome": None,
+               "tools": [], "tool_n": 0, "memory": None, "compressing": False,
+               "turn": len((saved or {}).get("exchanges") or [])}
+        _ext_sessions[sid]["run"] = run
+        _ext_current = sid
+        _ext_thread = threading.Thread(
+            target=_ext_session_run, daemon=True,
+            args=(sid, pick['provider'], pick['model'], task,
+                  "fast" if req.get("speed") == "fast" else "quality", run,
+                  prior, (saved or {}).get("context_tokens") or 0))
+        _ext_thread.start()
+    answer(rid, result={"status": "started", "session_id": sid, "seq": run["seq"]})
+
+
+def _ext_reply(status, message):
+    """What the panel shows when its task ends, in the words the app's reply
+    has (run_agent's end): the answer, else "Done."; the question a task left
+    waiting (its user_choice or ask_user), whose answer is the next message;
+    or why it ended short."""
+    if status == "success":
+        return message or "Done."
+    if status == "waiting":
+        return message
+    return ("Error: " if status == "error" else "Stopped without completing: ") + message
+
+
+def _extension_status(req):
+    """The panel's look at its task (sidepanel.js, about once a second while
+    it runs): whether it runs, with the tools it called last (`tools`, each
+    numbered, with "thinking" at each step's start, for the panel's
+    rectangle), and, once it ended, how: the reply
+    in HTML, rendered as the app renders its reply (ui/markdown.py), and its
+    status; a task that ended waiting on a question also has the question and
+    its options apart (`ask`). With no session (the panel just opened): the
+    extension's task running now, if one is, with its session, its request
+    and its tools, so the panel shows it and can stop it, and whether it is
+    stopping already (`stopping`: a Stop or New chat came first, and the
+    panel shows nothing of it), and how many of the chat's saved turns came
+    before it (`turn`: the panel shows those above it). A task's answers have
+    its token meter too,
+    for the ring under the panel's chat box (`memory`: {used, cap}, the size
+    of the context its model calls sent, against the fixed budget, and
+    `compressing` while a memory compression runs).
+
+    And the panel's History: with `history`, the extension's saved chats
+    (_ext_chats); with `open`, the one its session_id names, to show again
+    (_ext_open); with `download`, that one written to the Downloads folder
+    (_ext_download). A store that cannot be read is a ValueError, said to the
+    panel."""
+    if req.get("download"):
+        return _ext_download(req.get("session_id"))
+    if req.get("history") or req.get("open"):
+        try:
+            if req.get("history"):
+                return {"chats": _ext_chats()}
+            return {"chat": _ext_open(req.get("session_id"))}
+        except Exception:
+            debug_exception("extension history")
+            raise ValueError("the app could not read its chats")
+    sid = req.get("session_id")
+    with _ext_lock:
+        if not isinstance(sid, str) or not sid:
+            run = (_ext_sessions.get(_ext_current) or {}).get("run") if _ext_current else None
+            if not run or not run["running"] or not _ext_running():
+                return {"running": False}
+            return {"running": True, "session_id": _ext_current, "seq": run["seq"],
+                    "task": run["task"], "stopping": run["stopped"], "tools": run["tools"],
+                    "memory": run["memory"], "compressing": run["compressing"],
+                    "turn": run["turn"]}
+        run = (_ext_sessions.get(sid) or {}).get("run")
+        if not run:
+            return {"running": False, "seq": 0, "outcome": None}
+        # Its thread gone without an ending (it cannot, short of a crash in its
+        # own finally): ended all the same, so the panel is never left locked.
+        alive = run["running"] and sid == _ext_current and _ext_running()
+        if alive:
+            return {"running": True, "seq": run["seq"], "outcome": None, "tools": run["tools"],
+                    "memory": run["memory"], "compressing": run["compressing"]}
+        outcome = run["outcome"] or {"status": "error",
+                                     "html": md_render("Error: the task ended with no answer")}
+        return {"running": False, "seq": run["seq"], "outcome": outcome, "memory": run["memory"]}
+
+
+def _ext_chats():
+    """The panel's History: the extension's saved chats, the last used first
+    (as the store lists chats), each with its title (its first message, as
+    the store titles a chat) and when it was last used, in seconds since the
+    epoch. The app's own chats are not in it."""
+    return [{"id": c.get("id"), "title": c.get("name") or "New chat", "at": c.get("updated_at") or 0}
+            for c in conversation.list_sessions() if c.get("agent_mode") == _EXT_MODE]
+
+
+def _ext_download(sid):
+    """The panel's Download conversation (a chat's ⋯ in its History): the
+    agent's memory of one of the extension's saved chats written to the
+    Downloads folder, as the app's own Download conversation writes one of
+    its chats (download_chat): memory_log.txt, what the model was sent. The
+    path, or a ValueError said to the panel: no such chat (or one of the
+    app's), nothing saved for it yet, or a store or file that failed."""
+    try:
+        data = _ext_chat(sid)
+        path = conversation.export_to_downloads(sid) if data else None
+    except Exception:
+        debug_exception("extension download")
+        raise ValueError("the app could not save the conversation")
+    if not data:
+        raise ValueError("the chat is gone")
+    if not path:
+        raise ValueError("nothing is saved for this chat yet")
+    return {"path": path}
+
+
+def _ext_said(done):
+    """What a saved task's agent said: its done message without the words the
+    store puts in front of it (_DONE_PREFIX), which end with no colon when
+    nothing came after them."""
+    done = str(done or "")
+    said = _DONE_PREFIX.sub("", done, count=1)
+    if said == done and _DONE_PREFIX.fullmatch(done + ": "):
+        return ""
+    return said
+
+
+def _ext_open(sid):
+    """One of the extension's saved chats, shown again in the panel (its
+    History): its title, each of its requests with the reply the panel showed
+    at that task's end (`html`, as its status gives it: _ext_reply rendered
+    by ui/markdown.py) and how it ended (`running`: its task running now, no
+    reply yet), and its token meter as it was left. None for no such chat,
+    or one of the app's."""
+    data = _ext_chat(sid)
+    if not data:
+        return None
+    exchanges = data.get("exchanges") or []
+    turns = []
+    for x in exchanges:
+        if not isinstance(x, dict):
+            continue
+        status = str(x.get("status") or "success")
+        turns.append({"task": str(x.get("task") or ""), "status": status,
+                      "html": md_render(_ext_reply(status, _ext_said(x.get("done_message"))))})
+    # Its task running now, not saved yet (a task is saved at its end): its request
+    # last, with no reply, as when the panel's New chat let go of it and the chat was
+    # opened again before it had ended.
+    with _ext_lock:
+        run = (_ext_sessions.get(sid) or {}).get("run")
+        if (run and run["running"] and sid == _ext_current and _ext_running()
+                and len(exchanges) == run["turn"]):
+            turns.append({"task": run["task"], "status": "running", "html": ""})
+    # The meter as the app's reopen gives it (get_chat): 0 for a cap never
+    # saved, which the ring takes as its fixed budget.
+    return {"id": data["id"], "title": data.get("name") or "New chat", "turns": turns,
+            "memory": {"used": data.get("context_tokens") or 0, "cap": data.get("context_cap") or 0}}
+
+
+def _extension_stop(req):
+    """The panel's Stop: its task stops at once, as the app's Stop stops a
+    run (/api/stop-agent); a model call under way is let go, its answer
+    thrown away. Another task can start only once it has ended: after
+    a Stop the panel keeps its box locked till `status` says so, and shows
+    its reply; its New chat (and a chat opened from its History) lets go of
+    the task at once and sends a next message once it has ended."""
+    sid = req.get("session_id")
+    with _ext_lock:
+        run = (_ext_sessions.get(sid) or {}).get("run") if isinstance(sid, str) else None
+        if not run or not run["running"]:
+            return {"status": "not_running"}
+        run["stopped"] = True
+        run["stop"].set()
+    return {"status": "stopping"}
+
+
+def _ext_session_run(sid, provider, model, task, speed, run, prior, context) -> None:
+    """The extension's task: the app's Browser agent, with the tools of the
+    app's Browser mode (user_choice and ask_user too), in Chrome through the
+    extension, and nothing of it in the app window: no chat, no screenshots,
+    no tool chain, no window brought up, and the app's Stop and New chat are
+    not its own: the panel's are (`run`'s stop, _extension_stop). Its
+    scratchpad is a folder of its own (session_id). It goes on from `prior`,
+    the chat's saved memory and tabs (conversation.start_or_resume), its token
+    meter from `context`, the size the chat's context was left at. At the end
+    its reply goes to `run` (the panel's `status`), and the run is saved in
+    the chat, as an app chat's run is (save_run), marked as the extension's."""
+    left = []
+    asked = []
+    tracker = None
+
+    def tokens(usage):
+        # The token meter under the panel's chat box (its ring), as the app's
+        # gets its own (_make_token_sender): the size of the context each model
+        # call sent, against the fixed budget, and whether a memory compression
+        # runs (its start and its end ride on the same callback).
+        try:
+            mc = (usage or {}).get("memory_compression")
+            if mc:
+                run["compressing"] = mc == "start"
+                return
+            p = tracker.record(usage)
+            run["memory"] = {"used": p["used"], "cap": p["cap"]}
+        except Exception:
+            debug_exception("extension token meter")
+
+    def ask(tool, question, options):
+        # The run pauses here, saved as waiting with the question, as a
+        # question left in the app is (ask_in_page), and the panel's next
+        # message is the answer. The panel's rectangle asks it (its question
+        # and options, kept apart for it).
+        listed = "".join(f"\n{n}. {o}" for n, o in enumerate(options, 1))
+        left.append(question + ("\n" + listed if listed else ""))
+        asked.append({"question": question, "options": [str(o) for o in options]})
+        return "paused"
+
+    def tools(event, payload=None):
+        # The tool chain's events, as the app's chain gets them (its
+        # tool_callback): each tool the agent calls goes into `run`, numbered,
+        # the last few kept, for the panel's rectangle beside its head (the
+        # tool's logo and a line), and "thinking" at each step's start (its
+        # `turn`: the agent reads the page and its model thinks). A question is
+        # not one of them: the rectangle itself asks it once the run has ended
+        # waiting.
+        if event == "turn":
+            names = ["thinking"]
+        elif event == "received" and isinstance(payload, dict):
+            names = [t.get("name") if isinstance(t, dict) else None for t in payload.get("tools") or []]
+        else:
+            return
+        for name in names:
+            if not isinstance(name, str) or not name or name in ("user_choice", "ask_user"):
+                continue
+            run["tool_n"] += 1
+            run["tools"] = (run["tools"] + [{"n": run["tool_n"], "name": name}])[-8:]
+
+    agent = None
+    # The panel's ending when the task gives none of its own (a panic in the
+    # agent is no Exception, below): an error, never a "Done.".
+    outcome = {"status": "error", "message": "the task ended with no answer"}
+    try:
+        from AutoCua.memory_compression.memory_tracker import MemoryTracker
+        tracker = MemoryTracker(initial_context=context)
+        run["memory"] = {"used": tracker.current, "cap": tracker.cap}
+        from AutoCua.utils.chrome import MISSING as CHROME_MISSING, ensure_chrome
+        if ensure_chrome() is None:
+            raise RuntimeError(CHROME_MISSING)
+        from AutoCua.browser.agent import AgentService
+        agent = AgentService(
+            provider=provider,
+            model=model,
+            api_key=get_provider_api_key(provider),
+            stop_event=run["stop"],
+            prior_history=prior,
+            speed=speed,
+            session_id=sid,
+            ask_callback=ask,
+            tool_callback=tools,
+            token_callback=tokens,
+        )
+        data_extraction.chat_id = sid
+        outcome = agent.process_request(task)
+        if not isinstance(outcome, dict):
+            outcome = {"status": "success", "message": ""}
+        if left:
+            outcome = {"status": "waiting", "message": left[-1]}
+    except Exception as exc:
+        debug_exception("extension run")
+        outcome = {"status": "error", "message": str(exc)}
+    finally:
+        data_extraction.chat_id = None
+        run["compressing"] = False
+        # Saved for every ending (a Stop and a New chat too), as an app chat's
+        # run is (run_agent's end). A run that made no steps of its own saves
+        # the chat's earlier ones back; one that reports no tabs keeps the
+        # chat's (save_run).
+        steps = getattr(agent, "assistant_messages", None)
+        results = getattr(agent, "tool_responses", None)
+        if not steps and isinstance(prior, dict):
+            steps = prior.get("assistant_messages")
+            results = prior.get("tool_responses")
+        try:
+            conversation.save_run(
+                sid,
+                steps,
+                results,
+                outcome.get("status", "success"),
+                outcome.get("message", "") or "",
+                task,
+                getattr(agent, "last_messages", None),
+                context_tokens=tracker.current if tracker else context,
+                context_cap=tracker.cap if tracker else None,
+                agent_mode=_EXT_MODE,
+                tabs=getattr(agent, "tabs", None),
+            )
+        except Exception:
+            debug_exception("extension chat save")
+        # The panel's ending: the reply, then the task is over. The agent goes
+        # first, and its line to Chrome with it (the run lock the extension's
+        # next task needs free), before the panel is told.
+        try:
+            status = outcome.get("status", "success")
+            reply = {"status": status,
+                     "html": md_render(_ext_reply(status, outcome.get("message", "") or ""))}
+            if status == "waiting" and asked:
+                reply["ask"] = {"question": md_render(asked[-1]["question"]),
+                                "options": [md_render_inline(o) for o in asked[-1]["options"]]}
+            run["outcome"] = reply
+        except Exception:
+            debug_exception("extension reply")
+        agent = None
+        run["running"] = False
 
 
 # In AutoCua_data once the person said no to adb at a start: not asked again
@@ -3837,15 +4401,79 @@ def stop_agent():
     return jsonify({'status': 'no_agent_running'})
 
 
+# The question a Browser run is waiting on (its user_choice / ask_user, see
+# ask_in_page in _start_agent_run), while one is up.
+_question = None
+_question_lock = threading.Lock()
+
+
+@app.route('/api/user-answer', methods=['POST'])
+def user_answer():
+    """The user's answer from the question box (chat_input/user_choice): {pick,
+    text}, the row picked and its words. The waiting run goes on with it."""
+    from flask import request
+    data = request.get_json() or {}
+    with _question_lock:
+        waiting = _question
+    if waiting is None:
+        return jsonify({'status': 'no_question'})
+    try:
+        pick = int(data.get('pick') or 0)
+    except (TypeError, ValueError):
+        pick = 0
+    waiting["answer"] = (pick, str(data.get('text') or '').strip())
+    waiting["event"].set()
+    return jsonify({'status': 'ok'})
+
+
+def _pause_question(wait=0.0):
+    """The run waiting on a question (ask_in_page) ends saved as waiting with
+    it, not as stopped by the user: the user left it (New chat, another chat,
+    a new task, the app closing). Retired first, so nothing it still sends
+    reaches the page. With wait, until its save is done (at most that many
+    seconds). Returns whether a question was waiting."""
+    global active_agent_session_id
+    with _question_lock:
+        waiting = _question
+    if waiting is None:
+        return False
+    waiting["paused"] = True
+    active_agent_session_id = None
+    waiting["stop"].set()
+    run = _run_thread
+    if wait and run is not None and run is not threading.current_thread():
+        run.join(wait)
+    return True
+
+
+def _pause_question_on_quit():
+    """The window's closing hook: a question still waiting ends saved as
+    waiting (_pause_question), as quitting skips the run's own save. Returns
+    None, so the close is never cancelled."""
+    try:
+        _pause_question(wait=5.0)
+    except Exception:
+        debug_exception("pause question on quit")
+
+
+@app.route('/api/leave-question', methods=['POST'])
+def leave_question():
+    """Another chat opened while this one's question waits (chat.js openChat):
+    the run ends saved as waiting, and this chat asks it again when opened."""
+    return jsonify({'status': 'paused' if _pause_question(wait=5.0) else 'no_question'})
+
+
 @app.route('/api/new-chat', methods=['POST'])
 def new_chat():
     """The user abandoned the live view (New chat). Stop any running agent and
     invalidate its run id so late pushes — the todo/milestone watchers' final
     reads and the run-end agentComplete/Agent-Notes — can't repaint the freshly
     reset UI. The run's memory is still persisted: save_run executes before the
-    session-id push guard in run_agent's finally."""
+    session-id push guard in run_agent's finally. A run waiting on a question
+    is saved as waiting with it (_pause_question)."""
     global active_agent_stop_event, active_agent_session_id
     _stop_run_recording(active_agent_session_id)
+    _pause_question()
     active_agent_session_id = None
     if active_agent_stop_event:
         active_agent_stop_event.set()
@@ -3951,6 +4579,28 @@ def open_github():
     except Exception:
         debug_exception("open_github")
         return jsonify({'error': 'failed'}), 500
+
+
+@app.route('/api/ai-browser', methods=['POST'])
+def make_ai_browser():
+    """The left bar's AI Browser button (ui/ai_browser/ai_browser.tsx): makes
+    the AI Browser app (AutoCua/ai_browser) for this Python, with this app's
+    data folder, .env and working folder, and keeps it in the dock (macOS,
+    GNOME). Opening it runs this module with no window (--ai-browser,
+    _run_ai_browser) behind Chrome with the extension. Made again on each
+    press. Not in a packaged build: there is no Python to start it with."""
+    if IS_COMPILED:
+        return jsonify({'error': 'not in this build'}), 400
+    try:
+        import AutoCua
+        from AutoCua import env_file
+        from AutoCua.ai_browser import create_app
+        made = create_app(sys.executable, os.getcwd(), str(data_root()), str(env_file()),
+                          str(Path(AutoCua.__file__).resolve().parent.parent))
+        return jsonify({'status': 'ok', **made})
+    except Exception as e:
+        debug_exception("ai_browser")
+        return jsonify({'error': str(e)}), 500
 
 
 # =============================================================================
@@ -4254,9 +4904,11 @@ def delete_skill(name):
 # =============================================================================
 @app.route('/api/chats', methods=['GET'])
 def list_chats():
-    """List saved chat sessions (newest-first) for the left-bar history list."""
+    """List saved chat sessions (newest-first) for the left-bar history list.
+    The extension's chats are not the app's: its panel's History lists them
+    (_ext_chats)."""
     try:
-        return jsonify(conversation.list_sessions())
+        return jsonify([c for c in conversation.list_sessions() if c.get("agent_mode") != _EXT_MODE])
     except Exception:
         debug_exception("list_chats")
         return jsonify([])
@@ -4851,6 +5503,106 @@ def _opt_out_of_app_nap():
 
 
 # =============================================================================
+# The AI Browser app (AutoCua/ai_browser): this module with no window
+# =============================================================================
+def _run_ai_browser():
+    """--ai-browser: the AI Browser app the left bar's button makes
+    (/api/ai-browser), started from its icon. This process with no window,
+    the way a terminal runs it: the person's own Chrome with the AutoCua
+    extension, taken as a run takes it (Bridge.take_chrome), and the app's
+    line that answers the extension's side panel (_start_idle_bridge), for
+    as long as that Chrome is open. No Flask, no Telegram. A second start
+    while one runs brings Chrome forward and ends; so does a click on its
+    Dock icon on macOS (a reopen). What it prints goes to its log
+    (ai_browser.log beside launch.py). `--profile DIR`: Chrome on that user
+    data folder in place of the person's own (tests)."""
+    from AutoCua.ai_browser import (bring_chrome_forward, chrome_running, hold_instance,
+                                    log_file, show_error)
+    profile = None
+    if "--profile" in sys.argv[:-1]:
+        profile = sys.argv[sys.argv.index("--profile") + 1]
+    if not hold_instance():
+        if chrome_running(profile):
+            bring_chrome_forward(profile)
+        return
+    _ai_browser_log(log_file())
+    _opt_out_of_app_nap()
+    try:
+        from AutoCua.browser.agent import Bridge
+        bridge = Bridge()
+        # The line only after Bridge(): both stage the extension, and two stagings at
+        # once in one process share their temp folder (stage_bridge.rs names it by pid),
+        # so after an extension edit one of them failed. Staged now, the line's is a no-op.
+        threading.Thread(target=_start_idle_bridge, daemon=True).start()
+        bridge.take_chrome(profile)
+        # Its line and the run lock go with it: the panel's chats come in.
+        del bridge
+    except Exception as e:
+        print(f"AI Browser: Chrome could not open with the extension: {e}", flush=True)
+        show_error("AI Browser", f"Chrome could not open with the AutoCua extension.\n\n{e}")
+        _stop_idle_bridge()
+        return
+    print("AI Browser: Chrome is open with the AutoCua extension.", flush=True)
+
+    def until_chrome_closes():
+        # Gone at three looks in a row, 2 s apart: a run that quits Chrome and
+        # starts it again (take_chrome) has not closed it. Then the extension's
+        # task stops (its chat is saved) and the line goes.
+        gone = 0
+        while gone < 3:
+            time.sleep(2)
+            gone = 0 if chrome_running(profile) else gone + 1
+        print("AI Browser: Chrome closed.", flush=True)
+        _extension_stop({"session_id": _ext_current})
+        task = _ext_thread
+        if task is not None:
+            task.join(10)
+        _stop_idle_bridge()
+        os._exit(0)
+
+    if not IS_MAC:
+        until_chrome_closes()
+        return
+    threading.Thread(target=until_chrome_closes, daemon=True).start()
+    from AppKit import NSApplication, NSObject
+
+    class AIBrowserReopen(NSObject):
+        # A click on the Dock icon while this runs.
+        def applicationShouldHandleReopen_hasVisibleWindows_(self, ns_app, visible):
+            try:
+                if chrome_running(profile):
+                    bring_chrome_forward(profile)
+            except Exception as e:
+                print(f"AI Browser: Chrome could not come forward: {e}", flush=True)
+            return False
+
+    ns_app = NSApplication.sharedApplication()
+    ns_app.setActivationPolicy_(1)      # NSApplicationActivationPolicyAccessory
+    reopen = AIBrowserReopen.alloc().init()     # the app holds its delegate weakly
+    ns_app.setDelegate_(reopen)
+    ns_app.run()
+
+
+def _ai_browser_log(path):
+    """What the AI Browser prints, into its log, a terminal's place: its
+    streams' files are pointed at the log (its Rust's prints with them on
+    macOS and Linux), never wrapped again (the stream setup at the top), and
+    written line by line, as the process ends with os._exit."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    except OSError:
+        return
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+            os.dup2(fd, stream.fileno())
+            stream.reconfigure(line_buffering=True)
+        except (AttributeError, OSError, ValueError):
+            pass
+    os.close(fd)
+
+
+# =============================================================================
 # main()
 # =============================================================================
 def main():
@@ -4865,6 +5617,11 @@ def main():
             _run_subprocess_banner()
         except Exception:
             debug_exception("Banner mode")
+        return
+
+    # The AI Browser app, started from its icon: no window, nothing below.
+    if "--ai-browser" in sys.argv:
+        _run_ai_browser()
         return
 
 
@@ -4934,8 +5691,8 @@ def main():
     # Clear orphaned macOS TCC "ghost" entries from a previous build (once per
     # build identity; no-op on Windows / dev).
     repair_stale_tcc_entries()
-    # The extension's line while no run is on, for its Test button (the browser
-    # agent it imports was built before any window, _prepare_native).
+    # The app's line to the extension, for its chat panel and its Scan button
+    # (the browser agent it imports was built before any window, _prepare_native).
     threading.Thread(target=_start_idle_bridge, daemon=True).start()
     # macOS permissions are now driven one-by-one by the setup wizard (served at
     # /setup and gated via the initial window URL below), which also auto-repairs
@@ -5018,6 +5775,13 @@ def main():
             win.events.closing += run_recorder.finalize_all
         except Exception:
             debug_exception("recording_close_hook")
+
+    # A question still waiting when the app closes: saved as waiting, so the
+    # chat asks it again on the next start. First, while its browser is there.
+    try:
+        win.events.closing += _pause_question_on_quit
+    except Exception:
+        debug_exception("question_close_hook")
 
     # A browser agent still at work when the app closes: it acts on websites
     # and calls the model, so it must not go on with nobody left to report to.

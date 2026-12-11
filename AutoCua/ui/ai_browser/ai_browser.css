@@ -1,0 +1,40 @@
+/* AI Browser button (ai_browser.tsx): in the left bar footer, beside the
+   Settings cog and the GitHub button. Flat like them: their height, the same
+   thin outline and corner, no fill. It takes the rest of the row, so its
+   right edge lines up with New chat above; its name sits in the middle in
+   New chat's text. On hover the line and the name go darker, as the cog's
+   and GitHub's do; nothing moves. */
+.ai-browser-btn {
+    flex: 1 1 0;
+    min-width: 0;                      /* never pushes the cog or GitHub */
+    box-sizing: border-box;
+    height: clamp(30px, 3vw, 36px);    /* the cog's size (settings.css) */
+    padding: 0 clamp(8px, 1vw, 10px);
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    border-radius: clamp(8px, 1vw, 10px);
+    background: transparent;
+    color: rgba(80, 80, 80, 0.9);
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: clamp(11px, 1.1vw, 13px);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    -webkit-user-select: none;
+    user-select: none;
+}
+.ai-browser-btn:hover {
+    border-color: rgba(0, 0, 0, 0.2);
+    color: rgba(60, 60, 60, 0.95);
+}
+
+/* The collapsed rail is one icon wide: the button hides there like the
+   GitHub button, and fades back in with the rows when the bar opens
+   (left_bar.css has the fade). */
+body.left-bar-collapsed .left-bar .ai-browser-btn {
+    display: none;
+}
+body.left-bar-animating:not(.left-bar-collapsed) .left-bar .ai-browser-btn {
+    animation: left-bar-fade-in 0.25s ease 0.12s both;
+}

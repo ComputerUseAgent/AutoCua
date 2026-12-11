@@ -11,8 +11,11 @@
 // string id: {type: "notice", text} when the browser did something behind the agent's
 // back (a dialog answered, a page crashed), {type: "dialog", tabId, params} when a popup
 // opens or closes, {type: "reopened", from, to} when a frozen or crashed tab was opened
-// again, {type: "keepalive"}, and {id: "x<n>", type: "save", ...} from the Test button
-// (below), answered the same way.
+// again, {type: "keepalive"}, {id: "x<n>", type: "save", ...} from the panel's Scan,
+// and from the side panel (below) {id: "x<n>", type: "chat", text, provider, model, speed,
+// session_id}, {id: "x<n>", type: "models"}, {id: "x<n>", type: "key", provider,
+// key | delete}, {id: "x<n>", type: "status", session_id, history, open, download} and
+// {id: "x<n>", type: "stop", session_id}, answered the same way.
 importScripts("element.js", "tools.js");
 
 elementTrackRequests();
@@ -22,8 +25,11 @@ elementTrackRequests();
 // it out when that bridge goes), and every half second the worker dials each listed port
 // it has no line to, so an agent that starts while others are on (the parallel runner's
 // children) is on the line within a second. The hand test writes one entry the old way
-// ({port, token}), which reads as a list of one.
-const lines = new Map(); // port -> {port, token, ws, pending, next, opened}
+// ({port, token}), which reads as a list of one. The desktop app's own line is listed
+// with `app: true` (bridge.rs idle_serve): on for as long as the app is open, runs or no
+// runs, it takes the side panel's requests and drives no tab, so it is no agent here:
+// left out of who is last (toolsLastLine), of a new run's reset and of letting go.
+const lines = new Map(); // port -> {port, token, app, ws, pending, next, opened}
 let lastToken = null;
 
 /// The line of the agent that drives a tab (tools.js toolsOurs), or null for a tab nobody
@@ -55,9 +61,10 @@ toolsOnDialog = (tabId, params) => send(lineOf(tabId), { type: "dialog", tabId, 
 // tab (tools.js toolsReopen): that agent drives the new one from now on.
 toolsOnReopened = (from, to) => send(lineOf(from), { type: "reopened", from, to });
 
-// Whether `line` is the only one open (tools.js toolsLetGo: the last agent to go takes the
-// glow and the debugger off everything; one among others, off its own tabs only).
-toolsLastLine = (line) => [...lines.values()].every((l) => l === line || !l.opened);
+// Whether `line` is the only agent open, the app's own line not counted (tools.js
+// toolsLetGo: the last agent to go takes the glow and the debugger off everything; one
+// among others, off its own tabs only).
+toolsLastLine = (line) => [...lines.values()].every((l) => l === line || !l.opened || l.app);
 
 async function connect() {
   let cfg = null;
@@ -68,18 +75,20 @@ async function connect() {
   }
   const listed = !cfg ? [] : Array.isArray(cfg.bridges) ? cfg.bridges : [cfg];
   for (const entry of listed) {
-    if (typeof entry.port === "number" && !lines.has(entry.port)) dial(entry.port, String(entry.token || ""));
+    if (typeof entry.port === "number" && !lines.has(entry.port)) dial(entry.port, String(entry.token || ""), entry.app === true);
   }
   setTimeout(connect, 500);
 }
 
-function dial(port, token) {
-  const line = { port, token, ws: null, pending: new Map(), next: 0, opened: false };
+function dial(port, token, app) {
+  const line = { port, token, app, ws: null, pending: new Map(), next: 0, opened: false };
   lines.set(port, line);
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/bridge?token=${encodeURIComponent(token)}`);
+  // The app's line takes only a dial that says it is one (bridge.rs try_accept).
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/bridge?token=${encodeURIComponent(token)}${app ? "&line=app" : ""}`);
   line.ws = ws;
   ws.onopen = () => {
     line.opened = true;
+    if (app) return; // the app's own line: no run
     // A new run (no other agent on the line, and a token this worker has not seen):
     // whatever the person stopped in the last one is theirs to start again (tools.js
     // toolsStoppedByPerson). An agent joining a run already on resets nothing.
@@ -98,8 +107,8 @@ function dial(port, token) {
     // (the system closes its socket in every case). Let its tabs go, the way Chrome drops
     // what a debugging-port client set up when its socket closes; the last agent to go
     // lets the whole browser go. The person's Cancel holds until a new token. A port
-    // still listed is dialled again on the next pass.
-    if (line.opened) toolsLetGo(line, toolsLastLine(line)).catch(() => {});
+    // still listed is dialled again on the next pass. The app's own line drove nothing.
+    if (line.opened && !app) toolsLetGo(line, toolsLastLine(line)).catch(() => {});
   };
 }
 
@@ -113,13 +122,22 @@ async function targetTab(tabId) {
 
 // Requests this extension makes to the agent side, answered with {id, result} or
 // {id, error}; string ids keep them apart from the agent's own numbered requests.
-function bridgeRequest(payload, timeoutMs = 10000) {
+// `toApp`: to the desktop app's own line only (the side panel's); otherwise to a run's
+// line when one is on, else the app's. With no line open yet it waits up to `waitMs`
+// for one: a worker that has just woken dials within half a second (connect).
+async function bridgeRequest(payload, timeoutMs = 10000, waitMs = 0, toApp = false) {
+  const open = () => {
+    const on = [...lines.values()].filter((l) => l.opened && l.ws && l.ws.readyState === WebSocket.OPEN);
+    return toApp ? on.find((l) => l.app) : on.find((l) => !l.app) || on[0];
+  };
+  const until = Date.now() + waitMs;
+  let line = open();
+  while (!line && Date.now() < until) {
+    await new Promise((r) => setTimeout(r, 100));
+    line = open();
+  }
+  if (!line) throw new Error(toApp ? "the AutoCua app is not open" : "the bridge is not connected: open the AutoCua app, or run test.command");
   return new Promise((resolve, reject) => {
-    const line = [...lines.values()].find((l) => l.opened && l.ws && l.ws.readyState === WebSocket.OPEN);
-    if (!line) {
-      reject(new Error("the bridge is not connected: open the AutoCua app, or run test.command"));
-      return;
-    }
     const id = `x${++line.next}`;
     const timer = setTimeout(() => {
       line.pending.delete(id);
@@ -191,11 +209,20 @@ async function handle(msg, line) {
             // was answered at its deadline.
             if (tab.active || toolsStoppedByPerson || stage.late ||
                 !/^screenshot failed/.test(String((e && e.message) || e))) throw e;
-            stage.at = "the tab to come to the front";
-            await chrome.tabs.update(tab.id, { active: true });
-            await new Promise((r) => setTimeout(r, 300));
-            result = await toolsScanLoaded(tab.id, (now) =>
-              elementScan({ ...now, active: true }, { ...msg, fallback: toolsScanFallback, watch, stage }), stage);
+            if (await toolsPersonElsewhere(tab)) {
+              // The person works in a tab of their own there (tools.js
+              // toolsPersonElsewhere): the tab stays behind, and the page is read without
+              // a picture, as when neither capture gives one (element.js elementScan).
+              stage.at = "the read of the page without a picture";
+              result = await toolsScanLoaded(tab.id, (now) =>
+                elementScan(now, { ...msg, screenshot: false, fallback: toolsScanFallback, watch, stage }), stage);
+            } else {
+              stage.at = "the tab to come to the front";
+              await chrome.tabs.update(tab.id, { active: true });
+              await new Promise((r) => setTimeout(r, 300));
+              result = await toolsScanLoaded(tab.id, (now) =>
+                elementScan({ ...now, active: true }, { ...msg, fallback: toolsScanFallback, watch, stage }), stage);
+            }
           }
         } catch (e) {
           // The tab moved on during the read to a page no extension may read (a redirect
@@ -225,7 +252,7 @@ async function handle(msg, line) {
         break;
       }
       case "tabs":
-        result = await chrome.tabs.query({});
+        result = await toolsAgentTabs();
         break;
       default:
         result = await toolsHandle(msg, line);
@@ -262,22 +289,58 @@ setInterval(() => {
 
 connect();
 
-// ============================================================ the Test button (test.html)
+// ============================================================ the chat (sidepanel.js)
 
-// The popup's Test button: scan the page it was opened on with the extension's own
-// scanner, hand the result to the agent side over the bridge (the app's own line, a
-// run's, or the hand test's), which writes it under debug/iteration_N/ the way
-// element.rs writes its DEBUG output (bridge.rs stash, bridge_test.rs), and give the
-// popup the result with the timings and where it went.
+// The toolbar icon opens the chat (sidepanel.html) in Chrome's side panel, on the
+// window's right: the extension has no popup. A Chrome before 116 has no such setting:
+// there the panel opens from Chrome's own side panel menu.
+if (chrome.sidePanel && chrome.sidePanel.setPanelBehavior) {
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
+    .catch((e) => console.warn("AutoCuaBridge: the icon cannot open the chat panel:", e));
+}
+
+// The side panel's Send (a task, with the panel's session), its provider and model
+// menus, a key typed in at Insert key or deleted with the bin, its look at its task
+// (status), its History (a status with `history`: its saved chats; with `open`: one of
+// them, to show again; with `download`: one of them written to the Downloads folder) and
+// its Stop go to the app over its own line (bridge.rs idle_bridge_requests), runs or no
+// runs, and to no other: the app answers whether the task started (in which session,
+// and its number), every provider with its models, whether the key was saved or
+// deleted, whether the task runs or how it ended (its reply), the chats, where the file
+// went, or that it stops. Only this extension's own pages may send them.
+// The panel asks as it opens, so up to 2 s is given for the line to come up.
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || msg.type !== "test") return false;
-  testScan().then(sendResponse, (e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
+  if (!msg || !["chat", "models", "key", "status", "stop"].includes(msg.type)) return false;
+  if (sender.id !== chrome.runtime.id || !String(sender.url || "").startsWith(chrome.runtime.getURL(""))) return false;
+  const session_id = typeof msg.session_id === "string" ? msg.session_id : null;
+  const payload = msg.type === "models" ? { type: "models" }
+    : msg.type === "key" ? { type: "key", provider: String(msg.provider || ""), key: String(msg.key || ""), delete: msg.delete === true }
+    : msg.type === "status" ? { type: "status", session_id, history: msg.history === true, open: msg.open === true, download: msg.download === true }
+    : msg.type === "stop" ? { type: "stop", session_id }
+    : { type: "chat", text: String(msg.text || ""), provider: msg.provider || null, model: msg.model || null,
+        speed: msg.speed === "fast" ? "fast" : "quality", session_id };
+  bridgeRequest(payload, 10000, 2000, true).then(
+    (result) => sendResponse({ ok: true, result }),
+    (e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
   return true; // sendResponse is called later
 });
 
-// The page to test: the active tab of the window in front or, when that is this
-// extension's own page (test.html opened as a tab), the web page used last there.
-async function testTab() {
+// ============================================================ Scan (sidepanel.js)
+
+// The side panel's Scan button: scan the page beside the panel with the extension's own
+// scanner, hand the result to the agent side over the bridge (a run's line or the hand
+// test's when one is on, else the app's own), which writes it under debug/iteration_N/ the way
+// element.rs writes its DEBUG output (bridge.rs stash, bridge_test.rs), and give the
+// panel the result with the timings and where it went.
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || msg.type !== "scan") return false;
+  panelScan().then(sendResponse, (e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
+  return true; // sendResponse is called later
+});
+
+// The page to scan: the active tab of the window in front or, when that is this
+// extension's own page (the panel opened as a tab), the web page used last there.
+async function pageToScan() {
   const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!active) throw new Error("no active tab");
   if (!active.url || !active.url.startsWith(chrome.runtime.getURL(""))) return active;
@@ -287,8 +350,8 @@ async function testTab() {
   return pages[0];
 }
 
-async function testScan() {
-  const tab = await testTab();
+async function panelScan() {
+  const tab = await pageToScan();
   // captureVisibleTab needs the page in front; put it there for the scan if it is not
   let back = null;
   if (!tab.active) {

@@ -1,6 +1,6 @@
 /* =====================================================================
-   The second screen, live (Agent screen; live_view.js). A run that works on
-   the second screen shows "LIVE" below its bot. A click on it opens the
+   The Agent screen, live (live_view.js). A run that works on
+   the Agent screen shows "LIVE" below its bot. A click on it opens the
    screen box big, in its own place in the chat: it grows down from where
    it is, to the frame's bottom at most, with that screen as a film in it
    (LIVE and Collapse on the film's top right corner), and in the room on
@@ -99,7 +99,7 @@
     display: none;
 }
 
-/* The room right of the film: what is open on the second screen, in the
+/* The room right of the film: what is open on the Agent screen, in the
    tracking progress's own look (its caption, its dot, its type). */
 .agent-container > .live-opened { display: none; }     /* over agent.css's .bl-panel, which comes later */
 .chat-turn.live.agent-screen-open > .agent-container:not(.show-reply) > .live-opened {

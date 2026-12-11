@@ -8,7 +8,6 @@
   },
   "action": {
     "default_title": "AutoCua",
-    "default_popup": "test.html",
     "default_icon": {
       "128": "icon.png"
     }
@@ -19,7 +18,8 @@
     "webNavigation",
     "webRequest",
     "debugger",
-    "sidePanel"
+    "sidePanel",
+    "tabGroups"
   ],
   "host_permissions": [
     "<all_urls>"

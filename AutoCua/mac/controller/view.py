@@ -13,7 +13,7 @@ from pathlib import Path
 from .service import ControllerService
 from .task_tracker.service import TaskTrackerService
 from .scratchpad.service import ScratchpadService
-from .tool import open_app, find_app, ShellService, AppleScriptService
+from .tool import ShellService, AppleScriptService, AgentScreenShell
 from .hotkey.service import HotkeyService
 from AutoCua.universal_tool.web import WebService
 from .tool.screenshot import ScreenshotService
@@ -105,6 +105,7 @@ class ControllerView:
         self.scratchpad_service = ScratchpadService()
         self.hotkey_service = HotkeyService(stop_event=stop_event)
         self.shell_service = ShellService()
+        self._full_shell = self.shell_service.sandbox   # what runs its commands on your screen (see `control`)
         self.applescript_service = AppleScriptService()
         self.screenshot_service = ScreenshotService(self.controller_service, sandbox_workspace=str(self.shell_service.sandbox.sandbox_root))
         self.provider = provider
@@ -140,15 +141,16 @@ class ControllerView:
         self.daisy_chain = False      # Daisy chain mode: the phone sub-agents are reachable; set by the main driver (off = This PC)
         self.speed = None             # The main agent's speed, so a browser agent runs the same way
         self.scan_on = True           # The `scan` tool's switch; the main driver reads it each step
-        self._control = 'full'        # The second screen or your own: the main driver sets `control`
+        self._control = 'full'        # The Agent screen or your own: the main driver sets `control`
 
     @property
     def control(self):
-        """Where the agent works: 'agent_screen' (the second screen, a display of
+        """Where the agent works: 'agent_screen' (the Agent screen, a display of
         its own, agent_screen/mac/service.py) or 'full' (the person's own
-        screen, the default). The main driver sets it. On the second screen a
-        screen tool does its work there by the Agent screen branch in the tool
-        itself (open_app, left_click, input and typewrite so far), and the
+        screen, the default). The main driver sets it. On the Agent screen the
+        shell tool runs its commands through AgentScreenShell (tool/shell.rs),
+        so `open -a` opens an app there, a screen tool does its work there by
+        the Agent screen branch in the tool itself (none so far), and the
         person's pointer, keys and buttons are never touched, on Stop either."""
         return self._control
 
@@ -156,50 +158,26 @@ class ControllerView:
     def control(self, value):
         self._control = 'agent_screen' if value == 'agent_screen' else 'full'
         self.controller_service.agent_screen = self._control == 'agent_screen'
+        self.shell_service.sandbox = (AgentScreenShell(self._full_shell) if self._control == 'agent_screen'
+                                      else self._full_shell)
 
     # The tools that touch the screen, the pointer or the keyboard and have no
     # Agent screen branch yet. One leaves this list when its branch is written.
-    _NOT_ON_SECOND_SCREEN = ("right_click", "scroll", "hotkey", "drag_drop", "screenshot", "applescript")
-
-    def _open_on_agent_screen(self, app_name):
-        """open_app in an Agent screen run: a new copy of the app is started on the
-        second screen, by its name or the path of its .app. A browser built
-        on Chromium (Brave, Chrome, Edge) runs there on a profile folder of
-        its own, and a second open_app of it gives the copy that runs there.
-        The Agent screen says in words why an app cannot run there (an Electron
-        app, one that keeps to a single copy and runs already, a name it does
-        not know).
-
-        The name is matched to an installed app the way open_app matches it
-        on the person's own screen (`find_app`: "brave" is Brave Browser), and
-        the Agent screen gets the path of that .app: by itself it only knows an
-        app by its exact name. A name that matches no app goes to it as it
-        is, and it says the app is not there."""
-        from ...agent_screen.mac.service import agent_screen, AgentScreenError
-        name = str(app_name or "").strip()
-        try:
-            agent_screen().launch(find_app(name)[1] or name)
-        except AgentScreenError as e:
-            return {"status": "error", "action": "tool", "tool": "open_app", "app": app_name,
-                    "message": f"{app_name} could not be opened on the second screen: {e}"}
-        return {"status": "success", "action": "tool", "tool": "open_app", "app": app_name}
+    _NOT_ON_AGENT_SCREEN = ("left_click", "input", "typewrite", "right_click", "scroll", "hotkey", "drag_drop",
+                             "screenshot", "applescript")
 
     def _not_on_agent_screen(self, action_item):
         """An Agent screen run: the refusal for a tool that does not work on the
-        second screen yet, or None for one that does. Such a tool never falls
-        back to the person's screen, pointer or keys. What the shell starts
-        opens on the person's screen, and so do the coder's shell and the
-        browser agent's browser."""
+        Agent screen yet, or None for one that does. Such a tool never falls
+        back to the person's screen, pointer or keys. What the coder's shell
+        starts opens on the person's screen, and so does the browser agent's
+        browser."""
         kind = action_item.get("type")
-        if kind in self._NOT_ON_SECOND_SCREEN:
-            message = (f"{kind} does not work on the second screen yet. open_app, left_click, input and "
-                       "typewrite work there so far.")
-        elif kind == "shell":
-            message = ("shell does not work on the second screen yet: what it starts would open on the "
-                       "person's own screen.")
+        if kind in self._NOT_ON_AGENT_SCREEN:
+            message = f"{kind} does not work on the Agent screen yet. shell works there so far."
         elif kind == "sub_agent" and action_item.get("agent_type", "coder_agent") in ("coder_agent", "browser_agent"):
             message = (f"The {action_item.get('agent_type', 'coder_agent')} sub-agent does not work on the "
-                       "second screen yet: it would work on the person's own screen.")
+                       "Agent screen yet: it would work on the person's own screen.")
         else:
             return None
         return {"status": "error", "action": kind, "message": message}
@@ -708,9 +686,9 @@ class ControllerView:
                     logger.warning(f"Action item missing 'type' field: {action_item}")
                     continue
 
-                # An Agent screen run: a tool that does not work on the second
-                # screen yet says so. The ones that do (open_app, left_click,
-                # input, typewrite) have their Agent screen branch where the tool is.
+                # An Agent screen run: a tool that does not work on the Agent
+                # screen yet says so. The ones that do (shell so far) have
+                # their Agent screen branch where the tool is.
                 if self._control == 'agent_screen':
                     refused = self._not_on_agent_screen(action_item)
                     if refused:
@@ -814,35 +792,6 @@ class ControllerView:
                     if result.get("status") == "error":
                         return result
 
-                elif action_type == "open_app":
-                    app_name = action_item.get("value")
-                    logger.info(f"Opening application: {app_name}")
-
-                    # An Agent screen run: a new copy of the app starts on the second
-                    # screen, and nothing opens on the person's own.
-                    if self._control == 'agent_screen':
-                        result = self._open_on_agent_screen(app_name)
-                        results.append(result)
-                        if result.get("status") == "error":
-                            return result
-                        continue
-
-                    success = open_app(app_name)
-                    
-                    if success:
-                        logger.info(f"Successfully opened {app_name}")
-                        result = {"status": "success", "action": "tool", "tool": "open_app", "app": app_name}
-                        results.append(result)
-                    else:
-                        logger.error(f"Failed to open {app_name}")
-                        return {
-                            "status": "error",
-                            "action": "tool",
-                            "tool": "open_app",
-                            "app": app_name,
-                            "message": "No application found. Verify by typing the application name in the taskbar search. If still not visible then download it or find an alternative."
-                        }
-                
                 elif action_type == "wait":
                     wait_time = float(action_item.get("value", "1"))
                     logger.info(f"Waiting for {wait_time} seconds...")

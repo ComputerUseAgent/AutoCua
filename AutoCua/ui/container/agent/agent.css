@@ -17,7 +17,7 @@
 }
 .agent-container {
     grid-column: 1 / -1;     /* the bottom row, the screen inside it on the right */
-    grid-row: 5;             /* main grid: message | gap | - | - | tools */
+    grid-row: 5;             /* main grid: message | gap | questions | - | tools */
     min-width: 0;
     min-height: 0;
     margin-right: var(--bl-cut);

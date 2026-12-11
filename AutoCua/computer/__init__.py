@@ -84,7 +84,7 @@ def _bind_service():
                        decode_results, encode_results, wire_calls_from,
                        snapshot_turn, compression_dump, compression_entry,
                        _looks_native, SKIPPED_THINKING, REASONING_RESULT)
-    # AgentScreenScanner is the second screen's scanner: init picks it when the run's control is 'agent_screen'
+    # AgentScreenScanner is the Agent screen's scanner: init picks it when the run's control is 'agent_screen'
     from ..mac.tree.element import UIElementScanner, ELEMENT_CONFIG, get_screen, AgentScreenScanner
     from ..mac.controller import ControllerView
     from ..mac.controller.view import PHONE_AGENTS

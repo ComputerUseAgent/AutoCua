@@ -14,6 +14,7 @@ import { createRoot } from 'react-dom/client';
 import { IntroAnimation } from './intro_animation.tsx';
 import { BigCenterContainer } from './container/big_center_container/big_center_container.tsx';
 import { UserContainer } from './container/user/user.tsx';
+import { AskContainer } from './container/ask/ask.tsx';
 import { ScreenContainer, LiveButton } from './container/screen/screen.tsx';
 import { AgentContainer } from './container/agent/agent.tsx';
 import { ChatInput } from './chat_input/chat_input.tsx';
@@ -306,12 +307,11 @@ function App() {
             {/* Main content: the chat, inside big_center's frame. #chatScroll scrolls
                 it like a chat (container/chat_scroll): the chat's earlier turns
                 (#chatPast), then the live one (#liveTurn), each top to bottom: the
-                user's message (right), the screen (the run's video once it ends),
+                user's message (right), the agent's questions if it asked any (the
+                ask container), the screen (the run's video once it ends),
                 then one container: tool-response chain (left half) | tracking
                 progress (right half), swapped for the run's reply once it ends. The
-                live turn's zones are injected by their components. (The old
-                bottom-right todo list and the Agent Notes stage are parked in
-                container/dead/.) */}
+                live turn's zones are injected by their components. */}
             {/* Transient top-center notification (driven by window.showToast) */}
             <div id="appToast" className="app-toast" role="status" aria-live="polite"></div>
 
@@ -329,6 +329,7 @@ function App() {
                     {/* The live turn's zones, top to bottom. */}
                     <div className="chat-turn live" id="liveTurn">
                         <UserContainer />
+                        <AskContainer />
                         <ScreenContainer />
                         <AgentContainer />
                         {/* Agent screen: LIVE, below the run's bot (live_view.js) */}
