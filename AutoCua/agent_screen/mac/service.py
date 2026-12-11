@@ -638,6 +638,11 @@ class AgentScreen:
             self._apps.append((Path(str(app)).name.removesuffix(".app") or str(app), pid))
         return pid
 
+    def pids(self):
+        """The process ids of the apps started on the Agent screen: the only
+        processes the scan of it reads (mac/tree/element.py)."""
+        return {pid for _, pid in list(self._apps)}
+
     def opened(self):
         """What is open on the Agent screen: the names of the apps started
         on it that still run, in the order they were started, each once."""
