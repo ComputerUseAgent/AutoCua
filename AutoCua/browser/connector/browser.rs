@@ -2560,6 +2560,13 @@ pub struct ScannerInner {
     /// id, url), and which of them it was driving: what `revive` reopens.
     saved_tabs: Vec<(String, String)>,
     saved_current: usize,
+    /// The tabs this agent opened or took over (blank), by id: the ones
+    /// `keep_tabs` opens again when they were closed. Anyone else's closed
+    /// tab just drops off the list.
+    own_tabs: HashSet<String>,
+    /// A follow-up request in the same chat: the first `start` brings back
+    /// the chat's tabs (set_session_tabs, keep_tabs).
+    restore: bool,
     /// Where the agent last sent each tab (new_tab, update_tab), by target
     /// id: a tab still blank because that page was loading is reopened there.
     sent: HashMap<String, String>,
@@ -2637,6 +2644,8 @@ impl ScannerInner {
             fullscreen: false,
             saved_tabs: Vec::new(),
             saved_current: 0,
+            own_tabs: HashSet::new(),
+            restore: false,
             sent: HashMap::new(),
             reopened_urls: HashSet::new(),
             reopened_tabs: HashSet::new(),
@@ -2789,29 +2798,35 @@ impl ScannerInner {
     }
 
     /// A fresh blank tab in the background, by id (create_tab_impl, either mode).
+    /// This agent's own from now on (keep_tabs).
     fn create_tab_raw(&mut self) -> SResult<String> {
-        if self.bridged() {
+        let id = if self.bridged() {
             let r = self.bridge_request(json!({"type": "new_tab", "fullscreen": self.fullscreen}))?;
-            return r
-                .get("id")
+            r.get("id")
                 .and_then(Value::as_i64)
                 .map(|i| i.to_string())
-                .ok_or_else(|| ScanErr::s("the extension did not return the new tab's id"));
-        }
-        create_tab_impl(self.port)
+                .ok_or_else(|| ScanErr::s("the extension did not return the new tab's id"))?
+        } else {
+            create_tab_impl(self.port)?
+        };
+        self.own_tabs.insert(id.clone());
+        Ok(id)
     }
 
     /// A fresh tab on `url` in the background, by id (open_tab_impl, either mode).
+    /// This agent's own from now on (keep_tabs).
     pub fn open_tab_raw(&mut self, url: &str) -> SResult<String> {
-        if self.bridged() {
+        let id = if self.bridged() {
             let r = self.bridge_request(json!({"type": "new_tab", "url": url, "fullscreen": self.fullscreen}))?;
-            return r
-                .get("id")
+            r.get("id")
                 .and_then(Value::as_i64)
                 .map(|i| i.to_string())
-                .ok_or_else(|| ScanErr::s("the extension did not return the new tab's id"));
-        }
-        open_tab_impl(self.port, url)
+                .ok_or_else(|| ScanErr::s("the extension did not return the new tab's id"))?
+        } else {
+            open_tab_impl(self.port, url)?
+        };
+        self.own_tabs.insert(id.clone());
+        Ok(id)
     }
 
     /// Extension mode: tabs the extension closed and opened again because their page
@@ -2839,6 +2854,9 @@ impl ScannerInner {
             }
             if let Some(to) = self.sent.remove(&old) {
                 self.sent.insert(new.clone(), to);
+            }
+            if self.own_tabs.remove(&old) {
+                self.own_tabs.insert(new.clone());
             }
             if self.tab_id.as_deref() == Some(old.as_str()) {
                 self.tab_id = Some(new);
@@ -2972,6 +2990,13 @@ impl ScannerInner {
                 self.browser = now;
             }
         }
+        // A follow-up request in the same chat: its tabs back as the last
+        // request left them, and the tab it was driving driven again.
+        if !alive && std::mem::take(&mut self.restore) {
+            let _ = self.keep_tabs();
+            targets = self.targets_checked()?;
+            alive = tab_in(&targets, self.tab_id.as_deref());
+        }
         if !alive {
             self.tab_id = if self.single_tab {
                 // Parallel mode: this agent drives ONE tab of its own. Create
@@ -2981,7 +3006,9 @@ impl ScannerInner {
             } else {
                 // Shared with the human: take over a BLANK surface if there is
                 // one — that is the tab Chrome opens on, and nobody's work —
-                // and otherwise open our own.
+                // and otherwise open our own. In extension mode the listing
+                // has the agent's tabs only (tools.js toolsAgentTabs): a blank
+                // tab of the person's outside the AutoCua group is never taken.
                 //
                 // This used to be `page_targets().first()`, which is Chrome's
                 // most-recently-USED head: whatever the human was last looking
@@ -2996,7 +3023,10 @@ impl ScannerInner {
                     .map(|t| target_id_of(t).to_string())
                     .filter(|id| !id.is_empty())
                 {
-                    Some(id) => Some(id),
+                    Some(id) => {
+                        self.own_tabs.insert(id.clone());
+                        Some(id)
+                    }
                     None => Some(self.create_tab_raw()?),
                 }
             };
@@ -3842,6 +3872,87 @@ impl ScannerInner {
             .filter_map(|id| pages.iter().find(|(p, _)| p == id).cloned())
             .collect();
         self.save_tabs(&tabs);
+    }
+
+    /// The chat's tabs, saved with it at the end of a request (agent_conversation
+    /// save_run `tabs`): left to right as `<all_tabs>` showed them, each with its
+    /// page, whether this agent opened it, and the one it was driving.
+    pub fn session_tabs(&self) -> Value {
+        if self.single_tab {
+            return Value::Null;
+        }
+        let current = self.tab_id.clone().unwrap_or_default();
+        let tabs = self.saved_tabs.iter().map(|(id, url)| {
+            json!({"id": id, "url": url, "mine": self.own_tabs.contains(id), "current": *id == current})
+        });
+        Value::Array(tabs.collect())
+    }
+
+    /// `session_tabs` of the chat's last request, for the first `start` of this
+    /// one to bring back (keep_tabs). A scanner on a tab already keeps its own.
+    pub fn set_session_tabs(&mut self, tabs: &Value) {
+        if self.single_tab || self.tab_id.is_some() {
+            return;
+        }
+        self.saved_tabs.clear();
+        self.saved_current = 0;
+        for t in tabs.as_array().into_iter().flatten() {
+            let text = |k: &str| t.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            let id = text("id");
+            if id.is_empty() {
+                continue;
+            }
+            if t.get("current").and_then(Value::as_bool) == Some(true) {
+                self.saved_current = self.saved_tabs.len();
+            }
+            if t.get("mine").and_then(Value::as_bool) == Some(true) {
+                self.own_tabs.insert(id.clone());
+            }
+            self.saved_tabs.push((id, text("url")));
+        }
+        self.restore = !self.saved_tabs.is_empty();
+    }
+
+    /// The tabs as the last listing had them, at the start of a follow-up request
+    /// in the same chat and after the user answers ask_user or user_choice: a tab
+    /// still open stays, one of this agent's own that was closed opens again on
+    /// its page in the same place, and anyone else's closed tab, or a blank one,
+    /// drops off. The
+    /// numbers in `<all_tabs>` stay as they were, and the tab it was driving is
+    /// driven again.
+    pub fn keep_tabs(&mut self) -> SResult<()> {
+        if self.single_tab || self.saved_tabs.is_empty() {
+            return Ok(());
+        }
+        let live = self.targets_checked()?;
+        let current = self.saved_tabs.get(self.saved_current).map(|(id, _)| id.clone());
+        let mut kept = Vec::new();
+        let mut driving = None;
+        for (id, url) in self.saved_tabs.clone() {
+            let now = if live.iter().any(|t| target_id_of(t) == id) {
+                id.clone()
+            } else if self.own_tabs.contains(&id) && !blank_url(&url) {
+                match self.open_tab_raw(&url) {
+                    Ok(new) => new,
+                    Err(_) => continue,
+                }
+            } else {
+                continue;
+            };
+            if current.as_deref() == Some(id.as_str()) {
+                driving = Some((now.clone(), now != id));
+            }
+            kept.push((now, url));
+        }
+        self.tab_order = kept.iter().map(|(id, _)| id.clone()).collect();
+        self.save_tabs(&kept);
+        if let Some((id, fresh)) = driving {
+            if self.tab_id.as_deref() != Some(id.as_str()) {
+                self.bind(&id, fresh)?;
+                self.save_tabs(&kept);
+            }
+        }
+        Ok(())
     }
 
     pub fn read_tabs(&mut self) -> String {

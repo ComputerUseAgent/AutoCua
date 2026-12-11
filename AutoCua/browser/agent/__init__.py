@@ -23,6 +23,8 @@ from AutoCua.agent_native.browser import (   # noqa: E402
     Bridge,
     idle_bridge_start,
     idle_bridge_stop,
+    idle_bridge_requests,
+    idle_bridge_answer,
     ScannerError,
     CHROME_PORT,
 )
@@ -35,6 +37,8 @@ __all__ = [
     "Bridge",
     "idle_bridge_start",
     "idle_bridge_stop",
+    "idle_bridge_requests",
+    "idle_bridge_answer",
     "ScannerError",
     "CHROME_PORT",
 ]

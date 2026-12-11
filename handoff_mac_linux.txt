@@ -120,7 +120,7 @@ Mac and Linux, to build:
   - Windows Agent screen: shell, switch_app, left_click, right_click, input, typewrite, hotkey.
   - Mac Agent screen:     open_app, left_click, input, typewrite.
     right_click and hotkey are still refused on the Mac (mac/controller/view.py,
-    _NOT_ON_SECOND_SCREEN).
+    _NOT_ON_AGENT_SCREEN).
   - Port right_click and hotkey to the Mac's Agent screen when you are on the Mac.
 
 

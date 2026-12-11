@@ -1570,7 +1570,7 @@
         // Built with the main agent's todo classes (.todo-list / .todo-item / .todo-check /
         // .todo-spinner / .todo-text, styled at the end of coder_card.css): the animated tick
         // colour and the spinner on the current task. Row states mirror renderTodo() of the
-        // main agent's todo list, now parked in container/dead/bottom_right/.
+        // main agent's old todo list (container/bottom_right/, gone now; git history has it).
         var todoEl = el.querySelector('.cc-todo');
         function setTodo(payload) {
             if (!header || !todoEl) return;

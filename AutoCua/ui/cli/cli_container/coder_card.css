@@ -942,7 +942,7 @@ body:not(.cli-coder) .coder-card.has-head .cc-out-text { display: none; }
 /* ---- todo rows (.todo-list / .todo-item / .todo-check / .todo-spinner / .todo-text) ----
    The rows setTodo() builds in the Coder todo column, and tw-tickGlow for their
    tick. They came from the main agent's todo list
-   (container/bottom_right/), which is parked in container/dead/ now. */
+   (container/bottom_right/), which is gone now (git history has it). */
 .todo-list {
     width: 100%;
     max-height: 100%;              /* fill the cell — compact rows; scrolls beyond */

@@ -124,7 +124,8 @@
     display: none;
 }
 
-/* Footer — settings cog pinned bottom-left, GitHub button beside it. */
+/* Footer — settings cog pinned bottom-left, GitHub button beside it, then
+   the AI Browser button (ai_browser/ai_browser.css). */
 .left-bar .left-bar-footer {
     flex: 0 0 auto;
     display: flex;
@@ -136,7 +137,8 @@
 
 /* GitHub button: a rounded square beside the settings cog, flat like it:
    the cog's size and the same thin outline, no fill, the GitHub mark in the
-   middle, and a slight grow on hover. Click opens the repo in the system
+   middle. On hover the line and the mark go darker, as the cog's do
+   (settings.css); nothing moves. Click opens the repo in the system
    browser via /api/open-github (left_bar.js). */
 .gh-link {
     flex-shrink: 0;                    /* never squeeze — it clips the GitHub mark */
@@ -152,12 +154,12 @@
     background: transparent;
     color: rgba(80, 80, 80, 0.9);
     cursor: pointer;
-    transition: transform 0.15s ease;
     -webkit-user-select: none;
     user-select: none;
 }
 .gh-link:hover {
-    transform: scale(1.05);
+    border-color: rgba(0, 0, 0, 0.2);
+    color: rgba(60, 60, 60, 0.95);
 }
 .gh-mark { width: clamp(15px, 1.6vw, 18px); height: clamp(15px, 1.6vw, 18px); flex-shrink: 0; }
 

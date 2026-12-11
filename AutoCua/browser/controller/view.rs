@@ -50,6 +50,11 @@ pub struct ControllerView {
     /// tab-lifecycle tools (new_tab/switch_tab/close_tab) are refused here as
     /// a backstop for providers that don't enforce the tool registry.
     single_tab: bool,
+    /// The app's way to ask the user (user_choice, ask_user): called with
+    /// (tool, question, options), it holds until they answer and returns
+    /// (row picked, text), or None once the run is stopped. None here: nobody
+    /// can answer (a terminal run, a sub-agent), and the tools are not offered.
+    ask: Option<Py<PyAny>>,
     pub controller_service: ControllerService,
     pub todo_tracker: todo_tracker::service::TodoTrackerService,
     pub scratchpad_service: scratchpad::service::ScratchpadService,
@@ -72,6 +77,7 @@ impl ControllerView {
         single_tab: bool,
         scanner: Arc<Mutex<ScannerInner>>,
         stop_event: Option<Py<PyAny>>,
+        ask: Option<Py<PyAny>>,
     ) -> std::io::Result<Self> {
         let scratchpad_base = match session_id {
             Some(sid) => browser_dir.join("scratchpad").join(sid),
@@ -81,6 +87,7 @@ impl ControllerView {
             scanner,
             stop_event,
             single_tab,
+            ask,
             controller_service: ControllerService,
             todo_tracker: todo_tracker::service::TodoTrackerService::new(&scratchpad_base)?,
             scratchpad_service: scratchpad::service::ScratchpadService::new(&scratchpad_base)?,
@@ -556,6 +563,8 @@ impl ControllerView {
                     })
                 }
             }
+            // ------------------------------------------------------ the user
+            "user_choice" | "ask_user" => self.ask_user(py, &kind, action),
             // --------------------------------------------------- completion
             "done" => {
                 // The agent is letting go of the browser, so the pointer that
@@ -581,6 +590,57 @@ impl ControllerView {
             })),
             Err(ActErr::Py(e)) => Err(e),
         }
+    }
+
+    /// user_choice and ask_user: the question goes to the user in the app
+    /// (the strip above the chat box, ui/chat_input/user_choice) and the run
+    /// holds there, with no time limit, until they answer. Their answer comes
+    /// back as one line. Stop ends the wait.
+    fn ask_user(&self, py: Python<'_>, kind: &str, action: &Value) -> Result<Value, ActErr> {
+        // Never offered where nobody can answer (tool_registry USER_TOOLS);
+        // a model that calls one anyway is told so, not left waiting.
+        let Some(ask) = &self.ask else {
+            return Err(ActErr::Msg(format!(
+                "`{kind}` is not available in this run: nobody is here to answer"
+            )));
+        };
+        let field = |k: &str| py_str_of_or_empty(action.get(k).unwrap_or(&Value::Null)).trim().to_string();
+        let question = field("value");
+        if question.is_empty() {
+            return Err(ActErr::Msg("empty question: write it in `value`".to_string()));
+        }
+        // The options in the order the user sees them; an empty one is left out.
+        let options: Vec<String> = if kind == "user_choice" {
+            ["option_1", "option_2", "option_3"].iter().map(|k| field(k)).filter(|o| !o.is_empty()).collect()
+        } else {
+            Vec::new()
+        };
+        if kind == "user_choice" && options.is_empty() {
+            return Err(ActErr::Msg("no option: `option_1` is the one you recommend most".to_string()));
+        }
+        let answer = ask.bind(py).call1((kind, &question, options.clone())).map_err(ActErr::Py)?;
+        if answer.is_none() {
+            return Ok(json!({"status": "stopped", "tool": kind, "message": "stopped by user"}));
+        }
+        // "paused": the user left the question waiting (New chat, another chat,
+        // the app closing; ui/service.py ask_in_page). The run ends here, saved
+        // as waiting with it, and their answer comes as the chat's next request.
+        if answer.is_instance_of::<pyo3::types::PyString>() {
+            return Ok(json!({"status": "stopped", "tool": kind, "message":
+                "the user has not answered yet: the run paused here, and their answer comes as the next request"}));
+        }
+        // While they answered, tabs may have closed: this agent's own open again in
+        // the same place, so the next input lists them as before (browser.rs keep_tabs).
+        let _ = super::service::scan_op(py, &self.scanner, |s| s.keep_tabs());
+        // The row they picked (1 to 3: an option; the one after: their own words).
+        let (pick, text): (i64, String) = answer.extract().map_err(ActErr::Py)?;
+        let picked = usize::try_from(pick).ok().and_then(|n| n.checked_sub(1)).and_then(|i| options.get(i));
+        let line = match picked {
+            Some(option) => format!("User selected: \"{option}\". Keep this answer in mind."),
+            None if kind == "ask_user" => format!("User replied: \"{}\". Keep this answer in mind.", text.trim()),
+            None => format!("User wrote their own answer: \"{}\". Keep this answer in mind.", text.trim()),
+        };
+        Ok(json!({"status": "success", "tool": kind, "message": line}))
     }
 }
 
@@ -610,7 +670,7 @@ pub fn _route_action_debug<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let browser_dir = crate::browser::browser_dir(py)?.clone();
     let inner = scanner.get().inner.clone();
-    let view = ControllerView::new(&browser_dir, None, false, inner.clone(), None)
+    let view = ControllerView::new(&browser_dir, None, false, inner.clone(), None, None)
         .map_err(|e| pyo3::exceptions::PyIOError::new_err(e.to_string()))?;
     let mapping = {
         let guard = inner

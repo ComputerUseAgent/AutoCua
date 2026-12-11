@@ -301,7 +301,13 @@ chrome.debugger.onDetach.addListener((source, reason) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   toolsAttached.delete(tabId);
   toolsOurs.delete(tabId);
+  toolsRingHrefs.delete(tabId);
+  toolsRingShown.delete(tabId);
+  for (const [l, id] of [...toolsRinged]) if (id === tabId) toolsRinged.delete(l);
+  toolsRingBlink();
   toolsReopenedTabs.delete(tabId);
+  toolsOpenedBy.delete(tabId);
+  toolsFreshTabs.delete(tabId);
   for (const done of [...(toolsLoadWaiters.get(tabId) || [])]) done(false);
   toolsLoadWaiters.delete(tabId);
   toolsDialogGone(tabId);
@@ -1086,27 +1092,448 @@ async function toolsWindowBack() {
   await chrome.windows.update(id, { state: "normal" }).catch(() => {});
 }
 
+/// The agent's tabs in a tab group of their own, purple and named "AutoCua", one in each
+/// window, so the person sees which tabs the agent works in and leaves them be (owner,
+/// 2026-12-10). Every tab of the agent's (toolsOurs: opened, put on show, opened again)
+/// joins its window's group, made with the first one. The group stays when the run lets
+/// go, and the next run's tabs join it again. A tab already in a group (one of the
+/// person's) is left where it is, and so is a pinned tab. Decoration: never waited on by
+/// a tool and never failing one, one tab at a time (toolsGrouping), so two tabs at once
+/// make one group, not two.
+///
+/// The group sits on the left of its window, first after the pinned tabs, with the
+/// person's tabs on its right, where Chrome's "+" opens their new ones (owner,
+/// 2026-12-10):
+///   [pinned] [AutoCua: tab1 tab2] | [the person's tabs] [their new tab] +
+/// An agent's new tab goes in at the group's right end (toolsGroupEnd), a window with no
+/// group gets one on the left, and a group the person dragged elsewhere goes back to the
+/// left when a tab of the agent's next joins it (toolsGroupLeft). A new tab of the
+/// person's that Chrome put in the group goes back out to their side (toolsGuard).
+const TOOLS_GROUP_TITLE = "AutoCua";
+const TOOLS_GROUP_COLOR = "purple";
+let toolsGrouping = Promise.resolve();
+
+function toolsGroup(tabId) {
+  toolsGrouping = toolsGrouping.then(() => toolsTabEdit(() => toolsGroupOnce(tabId))).catch(() => {});
+}
+
+/// Chrome takes no tab edits while the person drags a tab: tried again a moment later.
+async function toolsTabEdit(edit) {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await edit();
+    } catch (e) {
+      if (tries >= 5 || !/dragging/i.test(String((e && e.message) || e))) throw e;
+      await toolsSleep(500);
+    }
+  }
+}
+
+async function toolsGroupOnce(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  if (tab.pinned || tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE) return;
+  const [group] = await chrome.tabGroups.query({ windowId: tab.windowId, title: TOOLS_GROUP_TITLE });
+  let id = group && group.id;
+  if (group) {
+    await chrome.tabs.group({ groupId: group.id, tabIds: [tabId] });
+  } else {
+    id = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } });
+    await chrome.tabGroups.update(id, { title: TOOLS_GROUP_TITLE, color: TOOLS_GROUP_COLOR });
+  }
+  await toolsGroupLeft(id, tab.windowId);
+}
+
+/// Where an agent's new tab goes in its window: right after the AutoCua group's last tab,
+/// or first after the pinned tabs in a window with no group (the tab makes one there).
+async function toolsGroupEnd(windowId) {
+  const [tabs, [group]] = await Promise.all([
+    chrome.tabs.query({ windowId }),
+    chrome.tabGroups.query({ windowId, title: TOOLS_GROUP_TITLE }).catch(() => []),
+  ]);
+  const ends = group ? tabs.filter((t) => t.groupId === group.id).map((t) => t.index + 1) : [];
+  return ends.length ? Math.max(...ends) : tabs.filter((t) => t.pinned).length;
+}
+
+/// The group back on the left of its window, first after the pinned tabs.
+async function toolsGroupLeft(groupId, windowId) {
+  const tabs = await chrome.tabs.query({ windowId });
+  const first = Math.min(...tabs.filter((t) => t.groupId === groupId).map((t) => t.index));
+  const pinned = tabs.filter((t) => t.pinned).length;
+  if (Number.isFinite(first) && first !== pinned) await chrome.tabGroups.move(groupId, { index: pinned });
+}
+
+/// The guard: the person's new tabs stay on their side. Chrome's "+" (and Ctrl+T) puts a
+/// new tab in the group of the tab on show, so with the agent's tab on show it joined the
+/// AutoCua group. Such a tab (toolsPersonsNewTab) is taken out of the group at once and
+/// goes to the end of the strip, right of the group. Only a tab made a moment ago
+/// (TOOLS_FRESH_MS): one the person drags into the group later stays there.
+const TOOLS_FRESH_MS = 3000;
+const toolsFreshTabs = new Set();
+
+/// A tab made a moment ago on the New Tab page, by no agent and by no page
+/// (toolsOpenedBy).
+function toolsPersonsNewTab(tab) {
+  return toolsFreshTabs.has(tab.id) && toolsNewTabPage(tab.pendingUrl || tab.url) &&
+    !toolsOurs.has(tab.id) && !toolsOpenedBy.has(tab.id);
+}
+
+async function toolsGuard(tab) {
+  if (tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE || !toolsPersonsNewTab(tab)) return;
+  const group = await chrome.tabGroups.get(tab.groupId).catch(() => null);
+  if (!group || group.title !== TOOLS_GROUP_TITLE) return;
+  await toolsTabEdit(async () => {
+    await chrome.tabs.ungroup(tab.id);
+    await chrome.tabs.move(tab.id, { index: -1 });
+  });
+}
+
+chrome.tabs.onCreated.addListener((tab) => {
+  toolsFreshTabs.add(tab.id);
+  setTimeout(() => toolsFreshTabs.delete(tab.id), TOOLS_FRESH_MS);
+  toolsGuard(tab).catch(() => {});
+});
+
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+  if (change.groupId !== undefined) toolsGuard(tab).catch(() => {});
+});
+
+/// The tab each agent works in now wears a lavender ring round its icon in the tab strip,
+/// so the person can find it (owner, 2026-12-10). It moves with the agent (toolsNewTab,
+/// toolsActivate, toolsReopen), goes back on every page loaded in that tab (the listener
+/// below), and comes off when the run lets go. The ring is an icon drawn here round the
+/// page's own (toolsRingIcon) and put in as the page's last <link rel=icon>, which Chrome
+/// shows over the page's own (measured, Chrome 159). Web pages only, one tab at a time
+/// (toolsRinging); decoration, never waited on by a tool and never failing one. Measured
+/// limits: a page whose CSP allows no data: image keeps its own icon, and Chrome keeps the
+/// ringed icon in the profile's history icons for every page the ring was on until that
+/// page is visited again.
+///
+/// The ring blinks, a second on and a second off, in every ringed tab at once (owner,
+/// 2026-12-10: "not fancy, just blink, less hardware intensive"). Chrome animates no tab
+/// icon, so each beat swaps the ring link between the two icons drawn once per page icon:
+/// `on` with the ring, `off` the same picture without it. One small call per ringed tab a
+/// second, from a timer that runs only while a ring is on (toolsRingBlink); none to a
+/// tab whose last swap has not come back (a frozen page) or that a popup holds, and none
+/// to a tab where Chrome does not show the ring (a CSP that blocks it would be hit again
+/// on every beat: measured, a violation event in the page each second).
+const TOOLS_RING_COLOR = "#8f7bc9";
+const TOOLS_RING_MARK = "ring";
+const TOOLS_RING_FETCH_MS = 3000;
+const TOOLS_RING_BLINK_MS = 1000;
+const toolsRinged = new Map(); // line -> the tab it works in now
+const toolsRingHrefs = new Map(); // tab -> {on, off}: the two icons its page was given
+const toolsRingIcons = new Map(); // the page's icon -> its {on, off}, the last few
+const toolsRingSwapping = new Set(); // tabs whose last beat has not come back
+const toolsRingShown = new Set(); // tabs whose icon Chrome last said is the ring
+let toolsRinging = Promise.resolve();
+let toolsRingBlinker = null;
+let toolsRingLit = true;
+
+function toolsRingedTab(tabId) {
+  for (const id of toolsRinged.values()) if (id === tabId) return true;
+  return false;
+}
+
+function toolsRingOurs(tabId, url) {
+  const icons = toolsRingHrefs.get(tabId);
+  return !!icons && (url === icons.on || url === icons.off);
+}
+
+/// The agent on `line` works in this tab now: the ring goes on it and off the one before.
+function toolsRing(line, tabId) {
+  const was = toolsRinged.get(line);
+  if (was === tabId) return;
+  toolsRinged.set(line, tabId);
+  if (was !== undefined) toolsRingQueue(was);
+  toolsRingQueue(tabId);
+  toolsRingBlink();
+}
+
+/// The run lets go (one agent, or every one when `last`): its rings come off.
+function toolsUnring(line, last) {
+  const tabs = [];
+  for (const [l, id] of [...toolsRinged]) {
+    if (l !== line && !last) continue;
+    toolsRinged.delete(l);
+    tabs.push(id);
+  }
+  toolsRingBlink();
+  for (const id of tabs) toolsRingQueue(id);
+  return toolsRinging;
+}
+
+/// The blink's timer: on while any ring is, gone with the last one.
+function toolsRingBlink() {
+  if (toolsRinged.size && toolsRingBlinker === null) {
+    toolsRingLit = true;
+    toolsRingBlinker = setInterval(toolsRingBeat, TOOLS_RING_BLINK_MS);
+  } else if (!toolsRinged.size && toolsRingBlinker !== null) {
+    clearInterval(toolsRingBlinker);
+    toolsRingBlinker = null;
+  }
+}
+
+function toolsRingBeat() {
+  toolsRingLit = !toolsRingLit;
+  for (const tabId of new Set(toolsRinged.values())) {
+    const icons = toolsRingHrefs.get(tabId);
+    if (!icons || !toolsRingShown.has(tabId) || toolsDialogs.has(tabId) || toolsRingSwapping.has(tabId)) continue;
+    toolsRingSwapping.add(tabId);
+    chrome.scripting.executeScript({
+      target: { tabId }, func: toolsRingPage, injectImmediately: true,
+      args: [TOOLS_RING_MARK, "blink", toolsRingLit ? icons.on : icons.off],
+    }).catch(() => {}).finally(() => toolsRingSwapping.delete(tabId));
+  }
+}
+
+/// Put the tab's ring as it should be now: on while an agent works in it, off otherwise.
+function toolsRingQueue(tabId) {
+  toolsRinging = toolsRinging.then(() => toolsRingNow(tabId)).catch(() => {});
+}
+
+async function toolsRingNow(tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || !/^https?:/i.test(tab.url || "")) return;
+  const run = (mode, href) => chrome.scripting.executeScript({
+    target: { tabId }, func: toolsRingPage, args: [TOOLS_RING_MARK, mode, href || ""], injectImmediately: true,
+  }).then((r) => r && r[0] && r[0].result);
+  if (!toolsRingedTab(tabId)) {
+    if (toolsRingHrefs.delete(tabId)) await run("off");
+    return;
+  }
+  const page = await run("read");
+  if (!page) return;
+  const icons = await toolsRingIcon(toolsRingSource(page.own, tab.url));
+  if (!toolsRingedTab(tabId)) return; // moved on while the icon was drawn: the next call takes it off
+  toolsRingHrefs.set(tabId, icons);
+  if (!toolsRingOurs(tabId, page.ring) || !page.last) await run("on", toolsRingLit ? icons.on : icons.off);
+}
+
+/// The page's icon the ring goes round: its last one Chrome would take that is not an SVG
+/// (the worker cannot draw one), else the site's /favicon.ico.
+function toolsRingSource(own, url) {
+  const raster = own.filter((l) => !/svg/i.test(l.type) && !/\.svg([?#]|$)/i.test(l.href));
+  if (raster.length) return raster[raster.length - 1].href;
+  try {
+    return new URL("/favicon.ico", url).href;
+  } catch (e) {
+    return "";
+  }
+}
+
+/// The ring round this icon, {on, off}: each an ICO of a 16 and a 32 pixel picture, `off`
+/// the same picture without the ring. Chrome keeps the first icon it finds with both of
+/// its sizes (favicon_handler.cc), so it keeps ours. An icon that does not load or cannot
+/// be drawn gets the ring round a dot.
+async function toolsRingIcon(src) {
+  if (toolsRingIcons.has(src)) return toolsRingIcons.get(src);
+  let pic = null;
+  let keep = true;
+  if (src) {
+    try {
+      const res = await fetch(src, { signal: AbortSignal.timeout(TOOLS_RING_FETCH_MS) });
+      if (res.ok) pic = await createImageBitmap(await res.blob()).catch(() => null);
+    } catch (e) {
+      keep = false; // the network failed this time: asked again on the next page
+    }
+  }
+  const on = [];
+  const off = [];
+  const png = async (canvas) => new Uint8Array(await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer());
+  for (const size of [16, 32]) {
+    const canvas = new OffscreenCanvas(size, size);
+    const g = canvas.getContext("2d");
+    const w = size / 8;
+    const r = size / 2;
+    g.fillStyle = g.strokeStyle = TOOLS_RING_COLOR;
+    if (pic) {
+      g.save();
+      g.beginPath();
+      g.arc(r, r, r - w, 0, 2 * Math.PI);
+      g.clip();
+      g.drawImage(pic, w, w, size - 2 * w, size - 2 * w);
+      g.restore();
+    } else {
+      g.beginPath();
+      g.arc(r, r, size * 0.1875, 0, 2 * Math.PI);
+      g.fill();
+    }
+    off.push(await png(canvas));
+    g.beginPath();
+    g.arc(r, r, r - w / 2, 0, 2 * Math.PI);
+    g.lineWidth = w;
+    g.stroke();
+    on.push(await png(canvas));
+  }
+  if (pic) pic.close();
+  const icons = { on: toolsIco(on), off: toolsIco(off) };
+  if (keep) toolsRingIcons.set(src, icons);
+  if (toolsRingIcons.size > 32) toolsRingIcons.delete(toolsRingIcons.keys().next().value);
+  return icons;
+}
+
+/// An ICO of these PNG pictures (16 then 32 pixels) as a data URL: its header, an entry
+/// for each picture, then the pictures themselves.
+function toolsIco(frames) {
+  const head = 6 + 16 * frames.length;
+  const ico = new Uint8Array(head + frames.reduce((n, f) => n + f.length, 0));
+  const view = new DataView(ico.buffer);
+  view.setUint16(2, 1, true);
+  view.setUint16(4, frames.length, true);
+  let at = head;
+  frames.forEach((png, i) => {
+    const entry = 6 + 16 * i;
+    ico[entry] = ico[entry + 1] = 16 * (i + 1);
+    view.setUint16(entry + 4, 1, true);
+    view.setUint16(entry + 6, 32, true);
+    view.setUint32(entry + 8, png.length, true);
+    view.setUint32(entry + 12, at, true);
+    ico.set(png, at);
+    at += png.length;
+  });
+  let text = "";
+  for (let k = 0; k < ico.length; k += 0x8000) text += String.fromCharCode.apply(null, ico.subarray(k, k + 0x8000));
+  return `data:image/x-icon;base64,${btoa(text)}`;
+}
+
+/// In the page: "read" answers the page's own icons and the ring it has, "on" puts the
+/// ring in as the last icon of <head>, "blink" swaps the icon of the ring already there,
+/// "off" takes it out.
+function toolsRingPage(mark, mode, href) {
+  var head = document.head;
+  if (!head) return null;
+  // Chrome takes the icons among <head>'s own children, the last one first.
+  var ring = null;
+  var last = null;
+  var own = [];
+  for (var i = 0; i < head.children.length; i++) {
+    var el = head.children[i];
+    if (el.localName !== "link" || !/(^|\s)icon(\s|$)/i.test(el.rel)) continue;
+    last = el;
+    if (el.getAttribute("data-autocua") === mark) ring = el;
+    else own.push({ href: el.href, type: el.type || "" });
+  }
+  if (mode === "read") return { own: own, ring: ring ? ring.href : null, last: !!ring && last === ring };
+  if (mode === "blink") {
+    if (ring) ring.href = href;
+    return true;
+  }
+  if (mode === "on") {
+    if (!ring) {
+      ring = document.createElement("link");
+      ring.rel = "icon";
+      ring.setAttribute("sizes", "16x16 32x32");
+      ring.setAttribute("data-autocua", mark);
+    }
+    ring.href = href;
+    head.appendChild(ring);
+    return true;
+  }
+  if (!ring) return true;
+  ring.remove();
+  // Chrome hears of an icon put in, not of one taken out: a copy of the page's own last
+  // icon goes in and straight out again, so Chrome goes back to that icon.
+  var back = document.createElement("link");
+  back.rel = "icon";
+  back.href = own.length ? own[own.length - 1].href : location.origin + "/favicon.ico";
+  head.appendChild(back);
+  back.remove();
+  return true;
+}
+
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (typeof change.favIconUrl === "string") {
+    if (toolsRingOurs(tabId, change.favIconUrl)) toolsRingShown.add(tabId);
+    else toolsRingShown.delete(tabId);
+  }
+  if (!toolsRingedTab(tabId)) return;
+  // A page loaded in the agent's tab, or the page changed its icon over the ring (the
+  // blink's own swaps come here too, every beat, and are let be).
+  if (change.status === "complete" ||
+      (typeof change.favIconUrl === "string" && !toolsRingOurs(tabId, change.favIconUrl))) {
+    toolsRingQueue(tabId);
+  }
+});
+
+/// Whether the person is at work in a tab of their own in this tab's window: the window
+/// shows a tab outside the AutoCua group that no agent works in. The agent's tab is then
+/// not brought over it (toolsActivate, background.js's scan): the agent works on in the
+/// background, where the ring shows where it is. A window showing a tab of the group, or
+/// one of the agent's, follows the agent as before (owner, 2026-12-10).
+async function toolsPersonElsewhere(tab) {
+  const [shown] = await chrome.tabs.query({ active: true, windowId: tab.windowId }).catch(() => []);
+  if (!shown || shown.id === tab.id || toolsOurs.has(shown.id)) return false;
+  // a new tab of the person's still in the group, on its way out (toolsGuard), is theirs
+  if (shown.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE || toolsPersonsNewTab(shown)) return true;
+  const group = await chrome.tabGroups.get(shown.groupId).catch(() => null);
+  return !group || group.title !== TOOLS_GROUP_TITLE;
+}
+
+/// Tabs a page opened (a link to a new tab, a popup), each with the tab of that page, for
+/// toolsAgentTabs. Chrome's own openerTabId is not used there: a tab the person opens
+/// with "+" can carry the tab on show, the agent's, as its opener.
+const toolsOpenedBy = new Map();
+chrome.webNavigation.onCreatedNavigationTarget.addListener((d) => {
+  if (d.sourceTabId >= 0) toolsOpenedBy.set(d.tabId, d.sourceTabId);
+});
+
+/// The tabs an agent may see and act on: background.js's answer to browser.rs's `tabs`,
+/// behind `<all_tabs>`, the tab a run starts in, switch_tab and close_tab. The agents'
+/// own (toolsOurs), the tabs of an AutoCua group, and the tabs one of those opened (a
+/// link to a new tab, a popup). A tab of the person's outside the group is not listed,
+/// so no agent takes it over, switches to it or closes it, and a run with no tab of its
+/// own opens one, which joins the group (owner, 2026-12-10). Nor is the person's new tab
+/// in the group on its way out (toolsGuard).
+async function toolsAgentTabs() {
+  const [tabs, groups] = await Promise.all([
+    chrome.tabs.query({}),
+    chrome.tabGroups.query({ title: TOOLS_GROUP_TITLE }).catch(() => []),
+  ]);
+  const grouped = new Set(groups.map((g) => g.id));
+  const mine = new Set(tabs.filter((t) => toolsOurs.has(t.id) ||
+    (grouped.has(t.groupId) && !toolsPersonsNewTab(t))).map((t) => t.id));
+  for (let more = true; more;) {
+    more = false;
+    for (const t of tabs) {
+      if (!mine.has(t.id) && mine.has(toolsOpenedBy.get(t.id))) {
+        mine.add(t.id);
+        more = true;
+      }
+    }
+  }
+  return tabs.filter((t) => mine.has(t.id));
+}
+
 /// browser.rs open_tab_impl(): a tab in the background, so the browser stays where the
 /// person left it. The caller shows it (activate) and navigates it. In a browser with no
 /// window, the tab is the one its new window comes with (toolsWindow).
 async function toolsNewTab(url, line, full) {
   const win = await toolsWindow(url, full);
-  const tab = win.tab || await chrome.tabs.create({ url: url || "about:blank", active: false, windowId: win.id });
+  const tab = win.tab || await chrome.tabs.create({
+    url: url || "about:blank", active: false, windowId: win.id, index: await toolsGroupEnd(win.id),
+  });
   toolsOurs.set(tab.id, line || null);
+  toolsGroup(tab.id);
+  toolsRing(line || null, tab.id);
   if (!toolsUnreachable(tab.url || tab.pendingUrl || url)) await toolsAttach(tab.id).catch(() => {});
   return { id: tab.id, windowId: tab.windowId, index: tab.index };
 }
 
 /// browser.rs show_tab(): put the tab on show in its window, without bringing the window
-/// forward; the debugger goes on it now, so dialogs are heard from the start.
+/// forward; the debugger goes on it now, so dialogs are heard from the start. Not while
+/// the person works in a tab of their own there (toolsPersonElsewhere): the tab stays
+/// behind and is the agent's all the same.
 async function toolsActivate(tabId, waitLoad, line, full) {
-  const tab = await chrome.tabs.update(tabId, { active: true });
+  const was = await chrome.tabs.get(tabId);
+  const tab = (await toolsPersonElsewhere(was)) ? was : await chrome.tabs.update(tabId, { active: true });
   // run_agent(fullscreen=True): a blank tab taken over never passed new_tab, so the tab
   // put on show asks too (toolsNotWholeScreen). Without the flag nothing is asked here.
   if (full === true) {
     await toolsNotWholeScreen(await chrome.windows.get(tab.windowId).catch(() => null), true);
   }
   toolsOurs.set(tabId, line || toolsOurs.get(tabId) || null);
+  toolsGroup(tabId);
+  toolsRing(toolsOurs.get(tabId), tabId);
   if (!toolsUnreachable(tab.url || tab.pendingUrl)) await toolsAttach(tabId).catch(() => {});
   if (waitLoad && tab.status === "loading") await toolsWaitStatus(tabId);
   return { id: tab.id, url: tab.url, status: tab.status };
@@ -1217,7 +1644,8 @@ const toolsScanFallback = {
 /// controller/service.rs settle_after_action(), the page side: one animation frame, then
 /// ACTION_QUIET_MS with no DOM mutation outside the overlay and no finite animation or
 /// transition running, capped at ACTION_SETTLE_CAP_MS; answers "quiet 96ms" / "cap 600ms".
-function toolsSettlePage(QUIET, CAP) {
+/// The ring's blink (its icon link, marked RING) is not the page changing.
+function toolsSettlePage(QUIET, CAP, RING) {
   return new Promise(function (done) {
     var t0 = performance.now(), last = t0, timer = null, mo = null, over = false;
     var layer = document.querySelector('[data-AutoCua="overlay"]');
@@ -1231,7 +1659,11 @@ function toolsSettlePage(QUIET, CAP) {
     try {
       mo = new MutationObserver(function (records) {
         for (var i = 0; i < records.length; i++) {
-          if (!layer || !layer.contains(records[i].target)) { last = performance.now(); return; }
+          var r = records[i];
+          if (layer && layer.contains(r.target)) continue;
+          if (r.type === "attributes" && r.target.getAttribute && r.target.getAttribute("data-autocua") === RING) continue;
+          last = performance.now();
+          return;
         }
       });
       mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
@@ -1271,7 +1703,7 @@ async function toolsSettle(tabId) {
   // a page that navigates away mid-wait ends the wait at once (its context is gone),
   // where a script injected into it was left waiting out the timer (measured: +1.3 s on
   // every click that loads a page). Any failure is "not settled", as there.
-  const expression = `(${toolsSettlePage.toString()})(${TOOLS_ACTION_QUIET_MS}, ${TOOLS_ACTION_SETTLE_CAP_MS})`;
+  const expression = `(${toolsSettlePage.toString()})(${TOOLS_ACTION_QUIET_MS}, ${TOOLS_ACTION_SETTLE_CAP_MS}, ${JSON.stringify(TOOLS_RING_MARK)})`;
   try {
     const r = await toolsCdp(tabId, "Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true },
       TOOLS_ACTION_SETTLE_CAP_MS + 900);
@@ -1380,6 +1812,8 @@ function toolsReopen(tabId, why) {
       url: reopen ? url : "about:blank", index: tab.index + 1, windowId: tab.windowId, active: tab.active,
     });
     toolsOurs.set(fresh.id, toolsOurs.get(tabId) || null);
+    toolsGroup(fresh.id);
+    for (const [l, id] of [...toolsRinged]) if (id === tabId) toolsRing(l, fresh.id);
     if (reopen) toolsReopenedTabs.add(fresh.id);
     // Told before the old tab goes, so the agent side knows where to look by the time a
     // call cut short by the close comes back.
@@ -1727,7 +2161,8 @@ async function toolsLetGoNow(line, last) {
   const tabs = last
     ? (await chrome.tabs.query({}).catch(() => [])).filter(toolsScriptable).map((t) => t.id)
     : mine;
-  await Promise.all(tabs.map((id) => toolsStripGlow(id)));
+  await Promise.all([...tabs.map((id) => toolsStripGlow(id)),
+    Promise.race([toolsUnring(line, last), toolsSleep(TOOLS_STRIP_MS)])]);
   if (last) {
     const targets = await chrome.debugger.getTargets().catch(() => []);
     const on = targets.filter((t) => t.attached && typeof t.tabId === "number").map((t) => t.tabId);
@@ -1818,10 +2253,11 @@ function toolsCursorCall(op, x, y, text) {
 /// browser.rs cursor_to / cursor_press / cursor_sync / cursor_say / cursor_hide, and the
 /// scraping-mode look (scrape_glow_on / _sync / _off) with the data its card streams
 /// (scrape_feed, in `text`). `to` addresses the driven tab and answers whether the arrow
-/// moved; the others reach every tab and wait for none of them, since a click can navigate
-/// and a run can span tabs. The scraping look comes addressed (`only`) to the one tab being
-/// read.
-async function toolsCursor(msg) {
+/// moved; the others reach every tab of this agent's (`line`) and wait for none of them,
+/// since a click can navigate and a run can span tabs. Never the person's other tabs and
+/// windows: the arrow is drawn only where the agent works (owner, 2026-12-10). The
+/// scraping look comes addressed (`only`) to the one tab being read.
+async function toolsCursor(msg, line) {
   const op = String(msg.op || "");
   const x = typeof msg.x === "number" ? Math.round(msg.x * 10) / 10 : null;
   const y = typeof msg.y === "number" ? Math.round(msg.y * 10) / 10 : null;
@@ -1834,7 +2270,7 @@ async function toolsCursor(msg) {
   // single-tab mode: this agent's tab only (browser.rs reaches its own sessions only)
   const tabs = msg.only && typeof msg.tabId === "number"
     ? [await chrome.tabs.get(msg.tabId)]
-    : await chrome.tabs.query({});
+    : (await chrome.tabs.query({})).filter((t) => toolsOurs.get(t.id) === line);
   for (const t of tabs.filter(toolsScriptable)) {
     toolsRunInPage(t.id, toolsCursorCall, [op, x, y, text]).catch(() => {});
   }
@@ -1959,7 +2395,7 @@ async function toolsHandle(msg, line) {
       return { settled: await toolsSettle(tab.id) };
     }
     case "cursor":
-      return toolsCursor(msg);
+      return toolsCursor(msg, line);
     case "frame": {
       // browser.rs scrape_frame: the page as it is, for the app's picture on a step of
       // scraping mode, when no scan runs. Photographed the way a scan photographs it

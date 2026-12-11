@@ -48,6 +48,112 @@
         window.addEventListener('resize', adjustHeight);
         adjustHeight();
 
+        // ask_user's question (user_choice.tsx showUserChoice): the box opens as
+        // when the run is done, and what is sent is the answer to the waiting
+        // run (window.sendUserAnswer), then the box locks again: 'live'. A
+        // question its run left waiting, asked again in a reopened chat
+        // (chatAskSaved): what is sent is the chat's next request: 'saved'.
+        let answering = false;
+
+        // Meanwhile the box's inner glow breathes, as an iPhone's pairing breathes
+        // its own (ios_session.js): the rest frame is the steady Browser glow
+        // (agent_mode.css; ask_user is only in Browser mode), and a stop lets the
+        // breath in flight end on it, so the glow settles with no snap.
+        const ASK_BREATHE_MS = 1800;
+        const ASK_GLOW_REST = '0 2px 10px rgba(0,0,0,0.05), ' +
+            'inset 0 14px 28px -16px rgba(176,240,92,0.34), ' +
+            'inset 14px 0 28px -16px rgba(176,240,92,0.20), ' +
+            'inset 0 -14px 28px -16px rgba(106,204,74,0.30), ' +
+            'inset -14px 0 28px -16px rgba(106,204,74,0.20)';
+        const ASK_GLOW_PEAK = '0 2px 10px rgba(0,0,0,0.05), ' +
+            'inset 0 16px 32px -12px rgba(176,240,92,0.58), ' +
+            'inset 16px 0 32px -12px rgba(176,240,92,0.34), ' +
+            'inset 0 -16px 32px -12px rgba(106,204,74,0.51), ' +
+            'inset -16px 0 32px -12px rgba(106,204,74,0.34)';
+        let askGlow = null;
+        function askGlowStart() {
+            const box = chatInput.closest('.input-area-wrapper');
+            if (!box || !box.animate || askGlow) return;
+            askGlow = box.animate(
+                [{ boxShadow: ASK_GLOW_REST }, { boxShadow: ASK_GLOW_PEAK }, { boxShadow: ASK_GLOW_REST }],
+                { duration: ASK_BREATHE_MS, iterations: Infinity, easing: 'ease-in-out' }
+            );
+        }
+        function askGlowStop(graceful) {
+            const anim = askGlow;
+            askGlow = null;
+            if (!anim) return;
+            if (!graceful) { anim.cancel(); return; }
+            try {
+                const cycles = Math.max(1, Math.ceil((anim.currentTime || 1) / ASK_BREATHE_MS));
+                anim.effect.updateTiming({ iterations: cycles });
+                anim.onfinish = () => anim.cancel();
+            } catch (e) {
+                anim.cancel();
+            }
+        }
+
+        // The live turn meanwhile (run_reply.css .ask-wait): its screen and tool
+        // chain go and a bubble beside the bot says it waits for the reply; the
+        // chat goes down to it (chat_scroll.js keepAsk).
+        function askWait(on) {
+            const live = document.getElementById('liveTurn');
+            if (live) live.classList.toggle('ask-wait', on);
+        }
+
+        window.chatAnswerOpen = (saved) => {
+            answering = saved ? 'saved' : 'live';
+            askGlowStart();
+            askWait(true);
+            chatInput.disabled = false;
+            chatInput.classList.remove('agent-active');
+            const sendBtnFrame = getSendFrame();
+            const stopBtnFrame = getStopFrame();
+            if (sendBtnFrame) sendBtnFrame.contentWindow.postMessage('sendbtn:show', '*');
+            if (stopBtnFrame) {
+                stopBtnFrame.contentWindow.postMessage('pcbtn:vanish', '*');
+                stopBtnFrame.classList.remove('active');
+            }
+            const agentStrip = document.getElementById('agentResponseStrip');
+            if (agentStrip) agentStrip.classList.remove('active');
+            adjustHeight();
+            chatInput.focus();
+        };
+        // A chat reopened on a question its run left waiting (chat.js): it asks
+        // again as it did live, the bot with the waiting bubble beside it and
+        // the box open and glowing; the answer is the chat's next request.
+        window.chatAskSaved = (html, bot) => {
+            if (bot && window.chainBot) {
+                window.chainBot.reserve();
+                window.chainBot.enter(bot);
+            }
+            if (window.showUserChoice) window.showUserChoice({ question: html, options: [], saved: true });
+        };
+        function sendAnswer() {
+            const text = chatInput.value.trim();
+            if (!text || !window.sendUserAnswer) return;
+            answering = false;
+            askGlowStop(true);
+            askWait(false);
+            window.sendUserAnswer(text);
+            chatInput.value = '';
+            chatInput.disabled = true;
+            chatInput.classList.add('agent-active');
+            adjustHeight();
+            const sendBtnFrame = getSendFrame();
+            const stopBtnFrame = getStopFrame();
+            if (sendBtnFrame) sendBtnFrame.contentWindow.postMessage('sendbtn:hide', '*');
+            if (stopBtnFrame) {
+                stopBtnFrame.classList.add('active');
+                stopBtnFrame.contentWindow.postMessage('pcbtn:show', '*');
+            }
+            const agentStrip = document.getElementById('agentResponseStrip');
+            if (agentStrip) agentStrip.classList.add('active');
+            // The screen and the chain are back, taller than the bubble, and the
+            // answer slides in above them: the chat keeps them in view meanwhile.
+            if (window.chatScroll && window.chatScroll.keepEnd) window.chatScroll.keepEnd(700);
+        }
+
         // The agent strip's thinking orb (thinking_orb/thinking_orb.js): it moves
         // only while the strip shows, and holds still (no frame loop) while hidden.
         const strip = (root || document).querySelector('#agentResponseStrip');
@@ -64,6 +170,11 @@
         // Start the agent. Shared by Enter and the send orb's 'sendbtn:clicked' message.
         // Guard mirrors the old Enter behaviour: needs a message + a live provider/model.
         function startAgent() {
+            // The run is waiting on ask_user: this message is its answer.
+            if (answering === 'live') {
+                sendAnswer();
+                return;
+            }
             // A phone pairing, or not paired yet, holds the box read only
             // (ios_session.js, android_session.js): nothing is sent till it is.
             if (chatInput.readOnly) return;
@@ -82,6 +193,14 @@
             if (agentMode === 'mobile' && !agentSub) return;
             // Coder on Manual: the terminal is the input, not this box (agent_mode.js).
             if (agentMode === 'coder' && modeWrap.dataset.shellInput === 'manual') return;
+
+            // A question its run left waiting (chatAskSaved): this message is
+            // the chat's next request, and the turn with the question stays above.
+            if (answering === 'saved') {
+                answering = false;
+                askGlowStop(true);
+                askWait(false);
+            }
 
             const run = beginRun(message, agentMode, agentSub, '');
 
@@ -131,8 +250,16 @@
                 } else if (data.error) {
                     const agentText = document.getElementById('agentText');
                     agentText.textContent = `Error: ${data.error}`;
-                    // Coder: the strip hides at once, the terminal says why
-                    if (agentMode === 'coder' && window.cliCoderNote) window.cliCoderNote(`Error: ${data.error}`);
+                    // The strip hides at once (restoreIdle), so the turn says why:
+                    // Coder in its terminal, any other mode in its reply line, like
+                    // Stop's "Stopped." (run_reply.js takes html: this goes in as text).
+                    if (agentMode === 'coder') {
+                        if (window.cliCoderNote) window.cliCoderNote(`Error: ${data.error}`);
+                    } else if (window.showRunReply) {
+                        const line = document.createElement('span');
+                        line.textContent = `Error: ${data.error}`;
+                        window.showRunReply(line.outerHTML, 'error');
+                    }
                     restoreIdle();          // roll the orb morph + box back
                 }
             })
@@ -257,7 +384,7 @@
             // Not when Stop came first (its reply is already up).
             if (runBot && !document.querySelector('#agentContainer.show-reply')) {
                 if (window.screenStageStart) window.screenStageStart();
-                // On the second screen (Agent screen, the backend says so): the
+                // On the Agent screen (the backend says so): the
                 // tool box is marked LIVE, and a click on that shows that
                 // screen big (live_view.js).
                 if (window.screenLive) window.screenLive(data.control === 'agent_screen');
@@ -305,6 +432,9 @@
             const stopBtnFrame = getStopFrame();
             const agentStrip = document.getElementById('agentResponseStrip');
 
+            answering = false;
+            askGlowStop(false);
+            askWait(false);
             chatInput.disabled = false;
             chatInput.classList.remove('agent-active');   // CSS: box re-expands + orbs crossfade back
 
@@ -314,6 +444,8 @@
             if (stopBtnFrame) stopBtnFrame.classList.remove('active');
 
             if (agentStrip) agentStrip.classList.remove('active');
+            // A question the run was waiting on goes with it (user_choice/user_choice.tsx).
+            if (window.hideUserChoice) window.hideUserChoice();
 
             const welcomeEl = document.getElementById('welcomeOverlay');
             if (welcomeEl) welcomeEl.classList.remove('eyes-hidden');
@@ -343,6 +475,11 @@
             if (window.hideRunReply) window.hideRunReply();
             // ...and the sub-agents' boxes under it, at once (sub_agents.js).
             if (window.subAgents) window.subAgents.clear();
+            // ...and the agent's questions above it (container/ask/ask.tsx).
+            if (window.clearAsks) window.clearAsks();
+            answering = false;
+            askGlowStop(false);
+            askWait(false);
             // The live turn shows no run or saved recording any more, and has
             // its screen box again.
             if (window.chatScroll) {

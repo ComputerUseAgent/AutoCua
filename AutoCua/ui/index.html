@@ -17,15 +17,19 @@
     <link rel="stylesheet" href="left_bar/left_bar.css">
     <!-- Settings button component (settings/settings.tsx, in the left bar footer) -->
     <link rel="stylesheet" href="settings/settings.css">
+    <!-- AI Browser button (ai_browser/ai_browser.tsx, in the left bar footer) -->
+    <link rel="stylesheet" href="ai_browser/ai_browser.css">
     <!-- New Chat button component (chat/chat.tsx, in the left bar body) -->
     <link rel="stylesheet" href="chat/chat.css">
     <!-- Main content T-grid zone components (container/ holds all three) -->
     <link rel="stylesheet" href="container/screen/screen.css">
     <link rel="stylesheet" href="container/screen/globe_shell.css">
     <link rel="stylesheet" href="container/screen/run_bot.css">
-    <!-- Agent screen: LIVE below the run's bot, and the screen box opened big with the second screen as a film -->
+    <!-- Agent screen: LIVE below the run's bot, and the screen box opened big with the Agent screen as a film -->
     <link rel="stylesheet" href="container/screen/live_view.css">
     <link rel="stylesheet" href="container/user/user.css">
+    <!-- The agent's questions in a run, above the tool box -->
+    <link rel="stylesheet" href="container/ask/ask.css">
     <link rel="stylesheet" href="container/agent/agent.css">
     <link rel="stylesheet" href="container/agent/tracking_progress.css">
     <link rel="stylesheet" href="container/agent/run_reply.css">
@@ -42,6 +46,8 @@
     <!-- Chat input (bottom text box) component -->
     <link rel="stylesheet" href="chat_input/chat_input.css">
     <link rel="stylesheet" href="chat_input/mode_bot.css">
+    <!-- The question box of the agent's user_choice tool, inside the strip -->
+    <link rel="stylesheet" href="chat_input/user_choice/user_choice.css">
     <!-- Agent mode — pill + floating menu at the composer's bottom-left -->
     <link rel="stylesheet" href="agent_mode/agent_mode.css">
     <!-- Skills — scroll icon just right of the Computer/Mobile use picker -->
@@ -77,7 +83,7 @@
     <script src="container/screen/globe_shell.js"></script>
     <!-- The run's screen stage: the moving background behind its screenshots -->
     <script src="container/screen/run_bot.js"></script>
-    <!-- Agent screen: LIVE below the run's bot, and the screen box opened big with the second screen as a film -->
+    <!-- Agent screen: LIVE below the run's bot, and the screen box opened big with the Agent screen as a film -->
     <script src="container/screen/live_view.js"></script>
     <script src="container/user/user.js"></script>
     <script src="container/agent/agent.js"></script>

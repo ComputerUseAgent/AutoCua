@@ -7,7 +7,7 @@
 //! otherwise do over a debugging port: the scan (element.js) and the browser half of
 //! every tool (tools.js). One request is in flight at a time, answered with
 //! `{id, result}` or `{id, error}`; what the extension sends on its own in between
-//! (a `notice` about a dialog it answered or a page that crashed, the Test button's
+//! (a `notice` about a dialog it answered or a page that crashed, the Scan button's
 //! `save`) is kept aside for whoever reads it.
 //!
 //! `ScannerInner` holds one of these in extension mode (`BrowserScanner.over_bridge`),
@@ -19,11 +19,18 @@
 //! (browser.rs find_chrome) and starts it itself, on macOS, Windows and Linux;
 //! `take_chrome` is how a run gets the person's own Chrome on the line.
 //!
-//! While no run is on, the desktop app keeps a line of its own open
-//! (`idle_bridge_start`, ui/service.py): it asks the browser nothing and only
-//! answers what the extension sends by itself, the Test button's `save` above
-//! all, so a scan can be saved under debug/ without the hand test. It knows a
-//! run is on by the run lock (`hold_run_lock`) and steps aside for it.
+//! The desktop app keeps a line of its own open for as long as it is open, runs
+//! or no runs (`idle_bridge_start`, ui/service.py), listed in config.json as the
+//! app's (`"app": true`): the line the extension's chat panel always reaches the
+//! app on. It asks the browser nothing and only answers what the extension sends
+//! by itself: the side panel's `chat` (a task for the app to run, in the
+//! extension's own session), `models` (its provider and model menus), `key`
+//! (an API key to save or delete), `status` (how its task goes) and `stop` (its
+//! Stop), which the app answers (`idle_bridge_requests`),
+//! and the Scan button's `save`, so a scan can be saved under debug/ without the
+//! hand test. The extension leaves it out of its runs (background.js). A `chat`
+//! is turned away while a run holds the run lock (`hold_run_lock`): one task at
+//! a time.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -133,6 +140,17 @@ fn config_write(staged: &Path, own: u16, edit: impl FnOnce(&mut Vec<Value>)) -> 
     written
 }
 
+/// A bridge's entry in config.json: its port and token, and for the app's own line
+/// (`idle_serve`) `"app": true`, which the extension sends the side panel's requests
+/// to and leaves out of its runs (background.js).
+fn config_entry(port: u16, token: &str, app: bool) -> Value {
+    if app {
+        json!({ "port": port, "token": token, "app": true })
+    } else {
+        json!({ "port": port, "token": token })
+    }
+}
+
 /// 24 random bytes as hex: the per-launch token the extension must present.
 pub fn token() -> io::Result<String> {
     use ring::rand::SecureRandom;
@@ -223,7 +241,7 @@ pub fn launch_chrome(
 
 /// The .app bundle the browser binary `binary` lives in (its `Contents/MacOS/...`
 /// executable), or None for a bare binary.
-fn app_bundle(binary: &Path) -> Option<PathBuf> {
+pub(crate) fn app_bundle(binary: &Path) -> Option<PathBuf> {
     binary
         .ancestors()
         .find(|p| p.extension().is_some_and(|e| e == "app"))
@@ -403,7 +421,8 @@ pub fn open_on_chrome(src: &Path, user_data_dir: Option<PathBuf>) -> SResult<Arc
 
 /// The websocket handshake with the extension, or nothing: refused without this
 /// launch's token in the path or from any origin but the extension's own, and a
-/// plain TCP connection that is not a websocket is dropped the same way.
+/// plain TCP connection that is not a websocket is dropped the same way. `token`: all
+/// the path's `token=` must say (the app's line adds `&line=app`, `try_accept`).
 pub fn accept_extension(stream: TcpStream, token: &str, origin: &str) -> Option<WebSocket<TcpStream>> {
     stream.set_nonblocking(false).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
@@ -442,12 +461,15 @@ pub struct Bridge {
     /// (tools.js toolsReopen): old tab id -> the tab that took its place.
     reopened: HashMap<i64, i64>,
     /// Requests the extension made (string ids) that nothing here answers, for
-    /// whoever reads them: none today, the Test button's `save` being answered
+    /// whoever reads them: none today, the Scan button's `save` being answered
     /// in `stash`.
     inbox: VecDeque<Value>,
     /// The run lock (`hold_run_lock`), held for as long as this bridge lives and
-    /// never read: a run's has one, the app's idle line none.
+    /// never read: a run's has one, the app's line none.
     _run_lock: Option<File>,
+    /// The app's own line (`idle_serve`): the one that takes the side panel's
+    /// requests, for the app to answer.
+    idle: bool,
     /// How Chrome was started from here (`launch_chrome`): its user data folder (None:
     /// the person's own), --restore-last-session, and the extra switches. What
     /// `relaunch` starts again when Chrome goes away mid-run; None when Chrome was not
@@ -465,13 +487,14 @@ impl Drop for Bridge {
 impl Bridge {
     /// Stage the extension from `src` into `dest`, open the server on a free port
     /// and write the extension's config.json. Chrome is not started here. The run
-    /// lock is held for as long as the bridge lives: the app's idle line steps aside.
+    /// lock is held for as long as the bridge lives: the app's line takes no new task
+    /// from the side panel meanwhile.
     pub fn open(src: &Path, dest: &Path) -> io::Result<Bridge> {
         Self::open_with(src, dest, true)
     }
 
-    /// `open`, holding the run lock or not: the app's idle line (`idle_serve`) holds
-    /// none, being what the lock tells to step aside.
+    /// `open`, holding the run lock or not: the app's line (`idle_serve`) holds none,
+    /// and is listed as the app's (`config_entry`).
     fn open_with(src: &Path, dest: &Path, run: bool) -> io::Result<Bridge> {
         let _run_lock = if run { hold_run_lock() } else { None };
         let staged = stage_bridge::stage(src, dest)?;
@@ -480,7 +503,8 @@ impl Bridge {
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         let token = token()?;
-        config_write(&staged, port, |entries| entries.push(json!({ "port": port, "token": token })))?;
+        let entry = config_entry(port, &token, !run);
+        config_write(&staged, port, |entries| entries.push(entry))?;
         Ok(Bridge {
             listener,
             port,
@@ -495,6 +519,7 @@ impl Bridge {
             reopened: HashMap::new(),
             inbox: VecDeque::new(),
             _run_lock,
+            idle: !run,
             launched: None,
         })
     }
@@ -516,19 +541,22 @@ impl Bridge {
     }
 
     /// Take a connection waiting on the listener, if there is one. A new worker
-    /// (Chrome restarted the extension) replaces the connection held so far.
+    /// (Chrome restarted the extension) replaces the connection held so far. All
+    /// that wait are tried, oldest first: other bridges' port checks (config_write's
+    /// port_live) wait there too, each refused at once. The app's line takes only a
+    /// worker that dials it as the app's (`&line=app`, background.js dial): an older
+    /// worker, in a Chrome open since before this line stayed on through runs, would
+    /// count it as an agent and never let a run go.
     fn try_accept(&mut self) -> bool {
-        match self.listener.accept() {
-            Ok((stream, _)) => match accept_extension(stream, &self.token, &self.origin) {
-                Some(ws) => {
-                    self.conn = Some(ws);
-                    self.dialogs.clear();
-                    true
-                }
-                None => false,
-            },
-            Err(_) => false,
+        let key = if self.idle { format!("{}&line=app", self.token) } else { self.token.clone() };
+        while let Ok((stream, _)) = self.listener.accept() {
+            if let Some(ws) = accept_extension(stream, &key, &self.origin) {
+                self.conn = Some(ws);
+                self.dialogs.clear();
+                return true;
+            }
         }
+        false
     }
 
     /// Note how Chrome was started, for `relaunch`.
@@ -709,7 +737,7 @@ impl Bridge {
         self.poll_inner(wait, true)
     }
 
-    /// `poll`, looking for Ctrl-C between reads or not: the app's idle line
+    /// `poll`, looking for Ctrl-C between reads or not: the app's line
     /// (`idle_serve`) runs on a thread of its own and must not touch Python.
     fn poll_inner(&mut self, wait: Duration, signals: bool) -> SResult<()> {
         if !self.connected() {
@@ -779,15 +807,34 @@ impl Bridge {
                 }
             }
             Some("keepalive") | None => {}
-            // The Test button (AutoCuaBridge/test.html): the extension's own scan of
-            // a page, written under debug/iteration_N/ the way the hand test writes it
-            // (bridge_test.rs save_next) and answered with where it went. Whichever
-            // bridge is on the line does it: a run's, or the app's idle one.
+            // The side panel's Scan button (AutoCuaBridge/sidepanel.js): the extension's
+            // own scan of a page, written under debug/iteration_N/ the way the hand test
+            // writes it (bridge_test.rs save_next) and answered with where it went.
+            // Whichever bridge it goes to does it: a run's, or the app's own.
             Some("save") if m.get("id").is_some_and(Value::is_string) => {
                 let id = m["id"].clone();
                 let outcome = crate::browser::bridge_test::save_next(&m)
                     .map(|(dir, n)| json!({ "dir": dir.display().to_string(), "iteration": n }));
                 self.reply(&id, outcome);
+            }
+            // The side panel (AutoCuaBridge/sidepanel.js): `chat`, a task for the app
+            // to run, `models`, its provider and model menus, `key`, an API key
+            // for the app to save (Insert key) or delete (the bin), and `status` and
+            // `stop`, its look at its task and its Stop. Only the app can answer
+            // them, so only its line takes them (`idle_bridge_requests`); the
+            // extension sends them to no other. A `chat` while a run holds the run
+            // lock (the app's, the extension's own, or one from a terminal) is turned
+            // away: one task at a time. The rest go through runs or no runs.
+            Some("chat" | "models" | "key" | "status" | "stop") if m.get("id").is_some_and(Value::is_string) => {
+                let chat = m.get("type").and_then(Value::as_str) == Some("chat");
+                if self.idle && !(chat && run_on()) {
+                    if let Ok(mut requests) = APP_REQUESTS.lock() {
+                        requests.push_back(m);
+                    }
+                } else {
+                    let id = m["id"].clone();
+                    self.reply(&id, Err("a task is running now: try again when it ends".to_string()));
+                }
             }
             Some(_) => {
                 if m.get("id").is_some_and(Value::is_string) {
@@ -889,6 +936,25 @@ impl Bridge {
         self.inbox.drain(..).collect()
     }
 
+    /// Back on config.json if it is not there: a new staged copy (stage_bridge::stage,
+    /// the extension's files changed) starts with no config.json, and the app's line
+    /// (`idle_serve`), on for the app's life, would be off the list for good. Not while
+    /// the staged folder is gone: config_write would wait on it for good.
+    fn list_again(&self) {
+        if !self.staged.is_dir() {
+            return;
+        }
+        let listed = fs::read(self.staged.join("config.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| v.get("bridges").and_then(Value::as_array).cloned())
+            .is_some_and(|list| list.iter().any(|e| e.get("port").and_then(Value::as_u64) == Some(self.port as u64)));
+        if !listed {
+            let entry = config_entry(self.port, &self.token, self.idle);
+            let _ = config_write(&self.staged, self.port, |entries| entries.push(entry));
+        }
+    }
+
     /// Answer a request from the inbox. False when the extension is gone.
     pub fn reply(&mut self, id: &Value, outcome: Result<Value, String>) -> bool {
         let msg = match outcome {
@@ -903,13 +969,13 @@ impl Bridge {
 }
 
 // ---------------------------------------------------------------------------
-// The run lock, and the app's idle line.
+// The run lock, and the app's own line.
 // ---------------------------------------------------------------------------
 
 /// The file every bridge of a run holds a shared lock on while it lives, beside
-/// the staged copy (~/.AutoCua/AutoCuaBridge.lock). How the app's idle line knows
-/// a run is on (`run_on`), from any process, a crashed one included: the system
-/// drops its lock with it.
+/// the staged copy (~/.AutoCua/AutoCuaBridge.lock). How the app's line knows a run
+/// is on (`run_on`), to take no new task from the side panel meanwhile, from any
+/// process, a crashed one included: the system drops its lock with it.
 fn run_lock_file() -> io::Result<File> {
     let dest = stage_bridge::default_dest();
     let dir = dest.parent().map(Path::to_path_buf).unwrap_or_else(|| dest.clone());
@@ -922,13 +988,13 @@ fn run_lock_file() -> io::Result<File> {
 }
 
 /// Hold the run lock, shared with every other run: Some for as long as the file
-/// lives, None when it could not be taken (the idle line then stays on, harmless).
+/// lives, None when it could not be taken (the app's line then cannot tell it is on).
 pub(crate) fn hold_run_lock() -> Option<File> {
     let file = run_lock_file().ok()?;
     for _ in 0..50 {
         match file.try_lock_shared() {
             Ok(()) => return Some(file),
-            // The idle line's own check holds it exclusively for an instant.
+            // The app's line's check (`run_on`) holds it exclusively for an instant.
             Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
             Err(std::fs::TryLockError::Error(_)) => return None,
         }
@@ -949,12 +1015,27 @@ fn run_on() -> bool {
     }
 }
 
-/// How often the idle line looks for a run, and how long each of its reads waits.
-const IDLE_CHECK: Duration = Duration::from_millis(500);
+/// How often the app's line makes sure config.json still lists it (a new staged copy,
+/// stage_bridge::stage, starts with none), and how long each of its reads waits.
+const IDLE_CHECK: Duration = Duration::from_secs(2);
 const IDLE_SLICE: Duration = Duration::from_millis(200);
 
-/// The idle line's thread, with the flag that ends it (`idle_bridge_stop`).
+/// The app's line's thread, with the flag that ends it (`idle_bridge_stop`).
 static IDLE: Mutex<Option<(Arc<AtomicBool>, JoinHandle<()>)>> = Mutex::new(None);
+
+/// The side panel's requests the app's line took, for the app to answer
+/// (`idle_bridge_requests`), and the app's answers (`idle_bridge_answer`),
+/// which the app's line sends on its next pass.
+static APP_REQUESTS: Mutex<VecDeque<Value>> = Mutex::new(VecDeque::new());
+static APP_ANSWERS: Mutex<VecDeque<(Value, Result<Value, String>)>> = Mutex::new(VecDeque::new());
+
+/// Send the app's answers to the side panel's requests on the app's line.
+fn send_answers(b: &mut Bridge) {
+    let answers: Vec<_> = APP_ANSWERS.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
+    for (id, outcome) in answers {
+        b.reply(&id, outcome);
+    }
+}
 
 /// Sleep `wait`, in slices, unless stopped.
 fn nap(stop: &AtomicBool, wait: Duration) {
@@ -964,55 +1045,105 @@ fn nap(stop: &AtomicBool, wait: Duration) {
     }
 }
 
-/// The app's line to the extension while no run is on: a bridge that asks the
-/// browser nothing and answers what the extension sends by itself (`stash`: the
-/// Test button's save). Open whenever no run holds the lock, and dropped (off
-/// config.json, its line closed) within IDLE_CHECK of one taking it. Never
-/// touches Python: the app may be on its way out.
-fn idle_serve(src: PathBuf, dest: PathBuf, stop: Arc<AtomicBool>) {
-    let mut bridge: Option<Bridge> = None;
-    let mut checked: Option<Instant> = None;
-    let mut failed = false;
-    while !stop.load(Ordering::Relaxed) {
-        if checked.is_none_or(|t| t.elapsed() >= IDLE_CHECK) {
-            checked = Some(Instant::now());
-            if run_on() {
-                bridge = None;
-                nap(&stop, IDLE_CHECK);
-                continue;
-            }
-            if bridge.is_none() {
-                match Bridge::open_with(&src, &dest, false) {
-                    Ok(b) => {
-                        bridge = Some(b);
-                        failed = false;
-                    }
-                    Err(e) => {
-                        if !failed {
-                            println!("The app's line to AutoCuaBridge could not open: {e}");
-                            failed = true;
-                        }
-                        nap(&stop, Duration::from_secs(2));
-                        continue;
-                    }
-                }
-            }
-        }
-        match bridge.as_mut() {
-            Some(b) => {
-                if b.connected() {
-                    let _ = b.poll_inner(IDLE_SLICE, false);
-                } else {
-                    nap(&stop, IDLE_SLICE);
-                }
-            }
-            None => nap(&stop, IDLE_SLICE),
-        }
+/// Who has the app's line (`take_app_line`).
+enum AppLine {
+    /// This process: the lock is held for as long as this lives (held, never read).
+    Ours(#[allow(dead_code)] File),
+    /// Another process.
+    Other,
+    /// No lock could be had at all (the folder cannot be written): the line opens
+    /// as it did before there was one.
+    NoLock,
+}
+
+/// Take the app's line, one process's at a time (~/.AutoCua/AutoCuaBridge.app.lock):
+/// the desktop app's or the AI Browser's (AutoCua/ai_browser), which run apart. The
+/// side panel talks to the first app's line open, and each process knows only its
+/// own tasks, so two lines would answer one panel by turns.
+fn take_app_line() -> AppLine {
+    let dest = stage_bridge::default_dest();
+    let dir = dest.parent().map(Path::to_path_buf).unwrap_or_else(|| dest.clone());
+    let file = fs::create_dir_all(&dir).and_then(|_| {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("AutoCuaBridge.app.lock"))
+    });
+    let Ok(file) = file else { return AppLine::NoLock };
+    match file.try_lock() {
+        Ok(()) => AppLine::Ours(file),
+        Err(std::fs::TryLockError::WouldBlock) => AppLine::Other,
+        Err(std::fs::TryLockError::Error(_)) => AppLine::NoLock,
     }
 }
 
-/// Keep a line to the extension open while no run is on (`idle_serve`), from the
-/// desktop app's process (ui/service.py). A second call while one is on does nothing.
+/// The app's own line to the extension, for as long as the app is open, runs or no
+/// runs: a bridge that asks the browser nothing and answers what the extension sends
+/// by itself (`stash`: the side panel's requests, its Scan button's save). Opened again
+/// when it could not open, and listed again when config.json lost it. Opened only
+/// once this process has the app's line (`take_app_line`): while another has it, this
+/// one waits, and takes it over when that one closes. Never touches Python: the app
+/// may be on its way out.
+fn idle_serve(src: PathBuf, dest: PathBuf, stop: Arc<AtomicBool>) {
+    // Before the bridge, so it goes after it: the line is off config.json before
+    // another process can take it.
+    let mut owner: Option<AppLine> = None;
+    let mut bridge: Option<Bridge> = None;
+    let mut checked = Instant::now();
+    let mut failed = false;
+    let mut waited = false;
+    while !stop.load(Ordering::Relaxed) {
+        if owner.is_none() {
+            match take_app_line() {
+                AppLine::Other => {
+                    if !waited {
+                        println!(
+                            "Another AutoCua has the extension's chat line (the app or AI Browser): \
+                             this one takes it when that one closes."
+                        );
+                        waited = true;
+                    }
+                    nap(&stop, Duration::from_secs(2));
+                    continue;
+                }
+                line => owner = Some(line),
+            }
+        }
+        let b = match bridge.as_mut() {
+            Some(b) => b,
+            None => match Bridge::open_with(&src, &dest, false) {
+                Ok(b) => {
+                    failed = false;
+                    checked = Instant::now();
+                    bridge.insert(b)
+                }
+                Err(e) => {
+                    if !failed {
+                        println!("The app's line to AutoCuaBridge could not open: {e}");
+                        failed = true;
+                    }
+                    nap(&stop, Duration::from_secs(2));
+                    continue;
+                }
+            },
+        };
+        if checked.elapsed() >= IDLE_CHECK {
+            checked = Instant::now();
+            b.list_again();
+        }
+        if b.connected() {
+            let _ = b.poll_inner(IDLE_SLICE, false);
+        } else {
+            nap(&stop, IDLE_SLICE);
+        }
+        send_answers(b);
+    }
+}
+
+/// Keep the app's own line to the extension open (`idle_serve`), from the desktop
+/// app's process (ui/service.py). A second call while one is on does nothing.
 #[pyfunction]
 #[pyo3(signature = (src=None))]
 pub fn idle_bridge_start(py: Python<'_>, src: Option<String>) -> PyResult<()> {
@@ -1036,7 +1167,7 @@ pub fn idle_bridge_start(py: Python<'_>, src: Option<String>) -> PyResult<()> {
     Ok(())
 }
 
-/// End the idle line: its bridge is dropped (off config.json, its line closed)
+/// End the app's line: its bridge is dropped (off config.json, its line closed)
 /// and the thread joined. Nothing to do when none is on.
 #[pyfunction]
 pub fn idle_bridge_stop(py: Python<'_>) -> PyResult<()> {
@@ -1049,6 +1180,40 @@ pub fn idle_bridge_stop(py: Python<'_>) -> PyResult<()> {
         py.detach(move || {
             let _ = thread.join();
         });
+    }
+    Ok(())
+}
+
+/// The side panel's requests the app's line took since the last call, for the
+/// app to answer (ui/service.py _serve_extension_chats): {"id", "type": "chat",
+/// "text", "provider"?, "model"?, "speed"?, "session_id"?}, {"id", "type": "models"}, {"id", "type":
+/// "key", "provider", "key", "delete"?}, and {"id", "type": "status" | "stop",
+/// "session_id"?}. Empty when there are none.
+#[pyfunction]
+pub fn idle_bridge_requests(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let requests: Vec<Value> = APP_REQUESTS.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
+    Ok(pythonize::pythonize(py, &requests)?.unbind())
+}
+
+/// The app's answer to a request (`id` as idle_bridge_requests gave it):
+/// `result`, or `error` when it could not do it. The app's line sends it.
+#[pyfunction]
+#[pyo3(signature = (id, result=None, error=None))]
+pub fn idle_bridge_answer(
+    id: Bound<'_, PyAny>,
+    result: Option<Bound<'_, PyAny>>,
+    error: Option<String>,
+) -> PyResult<()> {
+    let id: Value = pythonize::depythonize(&id)?;
+    let outcome = match error {
+        Some(e) => Err(e),
+        None => Ok(match result {
+            Some(r) => pythonize::depythonize(&r)?,
+            None => Value::Null,
+        }),
+    };
+    if let Ok(mut answers) = APP_ANSWERS.lock() {
+        answers.push_back((id, outcome));
     }
     Ok(())
 }

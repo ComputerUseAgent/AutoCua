@@ -20,7 +20,6 @@ import sys
 import os
 import re
 import io
-import json
 import time
 import base64
 import threading
@@ -928,13 +927,16 @@ def _build_full_occluder_stack(screen):
     return stack
 
 
-def _apply_window_occlusion(results, screen):
+def _apply_window_occlusion(results, screen, stack=None):
     """Recompute per-element visibility against the real on-screen window
     z-order. Drops elements whose visible area is effectively zero.
 
     Elements without a known owning window (e.g. menu-bar walk results that
-    lack `_window_frame`) are left untouched."""
-    full_stack = _build_full_occluder_stack(screen)
+    lack `_window_frame`) are left untouched.
+
+    `stack` is the window list to use when the caller has its own (the scan
+    of the Agent screen: _agent_screen_cover); else it is read here."""
+    full_stack = _build_full_occluder_stack(screen) if stack is None else stack
     if not full_stack:
         return results
 
@@ -2666,72 +2668,364 @@ class UIElementScanner:
 
 # ---------------------------------------------------------------- an Agent screen run
 
-# Seconds the scan of the second display may take before it counts as lost.
-_AGENT_SCREEN_SCAN_WAIT = 30
+
+def _agent_screen_same_frame(a, b):
+    """True when two frames are the same window's: each side within 20 points,
+    the scanner's own measure for a window of macOS's list and an app's window."""
+    return all(abs(a[side] - b[side]) < 20 for side in ("x", "y", "width", "height"))
+
+
+def _agent_screen_is_browser(pid):
+    """_is_browser for an app the Agent screen started. That one looks in
+    macOS's list of running apps, and the list is renewed only while the main
+    thread's run loop runs: in a terminal run an app started after the first
+    look never came into it (measured, 5 s), and a browser was read as a plain
+    app. Asked for by its process id, the app is there at once."""
+    from Cocoa import NSRunningApplication
+    app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    return app is not None and str(app.bundleIdentifier()) in BROWSER_BUNDLES
+
+
+def _agent_screen_prepare(screen, pids):
+    """Scan phase 1 on the Agent screen, as prepare_scan is for the person's
+    screen: what can change the picture runs before the picture is taken. Gives
+    the agent's app in front there, in a list: empty when none has a window on
+    show.
+
+    One app is read, as prepare_scan reads the app on top: the words the OCR
+    reads may come from an app behind, an element never. It is an app the Agent
+    screen started (`pids`), the one whose window is in front of theirs in
+    macOS's window list: the elements of a window of the person's that lies
+    there for a moment are never read. No app is brought in front: prepare_scan
+    activates the top app, and that would take the person's keyboard."""
+    _, stack = _find_topmost_app_on_screen(screen)
+    apps = []
+    for window in stack:                    # the windows there, front to back
+        pid = window["pid"]
+        if pid in pids:                     # the agent's app in front: the one that is read
+            app_ax = AXUIElementCreateApplication(pid)
+            # Hang guard, as prepare_scan's: scan_elements lifts it.
+            AXUIElementSetMessagingTimeout(app_ax, 1.0)
+            apps.append({"pid": pid, "name": window["name"], "frame": window["frame"], "app_ax": app_ax,
+                         "is_browser": _agent_screen_is_browser(pid), "windows": None, "matched": []})
+            break
+
+    # A browser publishes its whole tree only with this switch. prepare_scan
+    # sets it on every app; here it is set on a browser only: it changes how
+    # AppKit animates an app's windows, and the Agent screen moves the windows
+    # of its apps. It sticks per app, so the wait is paid when it flips.
+    woke = False
+    for app in apps:
+        if app["is_browser"] and not ax_attr(app["app_ax"], "AXEnhancedUserInterface"):
+            if AXUIElementSetAttributeValue(app["app_ax"], "AXEnhancedUserInterface", True) == kAXErrorSuccess:
+                woke = True
+    if woke:
+        time.sleep(0.3)
+
+    for app in apps:
+        app["windows"] = ax_attr(app["app_ax"], "AXWindows")
+        for win in app["windows"] or ():
+            wf = get_frame(win)
+            if wf and _agent_screen_same_frame(wf, app["frame"]):
+                app["matched"].append((win, wf))
+
+    front = apps[0] if apps else None
+    if front and front["is_browser"] and front["matched"]:
+        t0 = time.time()
+        _wait_for_ax_web_content(front["app_ax"], front["matched"][0][0])
+        if time.time() - t0 > 0.5:
+            time.sleep(0.2)                 # a page was loading: one beat to finish drawing
+    return apps
+
+
+def _agent_screen_shows_nothing(system, stack, at, screen, read):
+    """True when window `at` of the stack shows nothing: asked what is on top
+    at points of it, macOS names a window of the agent's below each time. A
+    window takes no click where it shows nothing, so macOS finds the one below.
+
+    macOS passes the question to the app whose window takes the click there. A
+    point is asked only where that is the window itself or an app of the
+    agent's (`read`: the process ids the scan read), and where the answer is
+    sure:
+    - on the Agent screen, with a window of theirs right below it;
+    - 12 points clear of the edges of that window and of every window above:
+      a window takes the pointer a little outside its frame too, to be
+      resized (a point 2.5 off Notes' edge was Notes', measured);
+    - not in a corner of the window itself: a corner is round, and nothing
+      shows in its tip.
+    Up to three points are asked. No such point, an answer in the window
+    itself, the answer of a process that is not the agent's, or no answer:
+    False, the window counts as a cover. A process that is not the agent's is
+    asked nothing more: when the window is the person's and shows, its app got
+    that one question from macOS, and no other."""
+    from ApplicationServices import AXUIElementCopyElementAtPosition, AXUIElementGetPid
+    window = stack[at]
+    frame = window["frame"]
+    others = stack[:at] + stack[at + 1:]
+
+    def holds(other, x, y, grown):
+        f = other["frame"]
+        return (f["x"] - grown <= x <= f["x"] + f["width"] + grown
+                and f["y"] - grown <= y <= f["y"] + f["height"] + grown)
+
+    def middles(low, high, side, size):
+        # The other windows' edges, 12 points to each side, cut low..high into
+        # stretches: all along one stretch a point is near the same edges, so
+        # its middle stands for it.
+        marks = {low, high}
+        for other in others:
+            start, length = other["frame"][side], other["frame"][size]
+            marks.update(edge for edge in (start - 12, start + 12, start + length - 12, start + length + 12)
+                         if low < edge < high)
+        marks = sorted(marks)
+        return [(a + b) / 2 for a, b in zip(marks, marks[1:])]
+
+    asked = 0
+    ys = middles(max(frame["y"], screen["y"]),
+                 min(frame["y"] + frame["height"], screen["y"] + screen["height"]), "y", "height")
+    for x in middles(max(frame["x"], screen["x"]),
+                     min(frame["x"] + frame["width"], screen["x"] + screen["width"]), "x", "width"):
+        for y in ys:
+            if (min(x - frame["x"], frame["x"] + frame["width"] - x) < 24
+                    and min(y - frame["y"], frame["y"] + frame["height"] - y) < 24):
+                continue
+            if any(holds(above, x, y, 12) for above in stack[:at]):
+                continue
+            below = next((other for other in stack[at + 1:] if holds(other, x, y, 12)), None)
+            if below is None or below["pid"] not in read or not holds(below, x, y, -12):
+                continue
+            err, hit = AXUIElementCopyElementAtPosition(system, x, y, None)
+            if err != kAXErrorSuccess or hit is None:
+                return False
+            err, pid = AXUIElementGetPid(hit, None)
+            if err != kAXErrorSuccess or pid not in read:
+                return False
+            if pid == window["pid"]:
+                # The same app: the window (or sheet) the answer lies in, by its frame.
+                own = ax_attr(hit, "AXTopLevelUIElement") or ax_attr(hit, "AXWindow")
+                own_frame = get_frame(own) if own is not None else None
+                if own_frame is None or _agent_screen_same_frame(own_frame, frame):
+                    return False
+            asked += 1
+            if asked == 3:
+                return True
+    return asked > 0
+
+
+def _agent_screen_cover(results, screen, stack):
+    """The scanner's cover pass (_apply_window_occlusion) on the Agent screen,
+    without the windows that show nothing. `stack` is
+    _build_full_occluder_stack's. Gives (the elements, the windows that show).
+
+    The pass counts every window of macOS's list as a cover, by its frame. A
+    window that shows nothing is in that list too: TextEdit keeps one, 280 x
+    168, with one button ("Siri Waveform Orb"). It lay over Calculator's keys,
+    and the pass dropped 8, 9 and the multiply and divide keys (measured)."""
+    system = AXUIElementCreateSystemWide()
+    read = {e["_pid"] for e in results}
+    # Hang guard. On this element the limit is the whole process's, so it is
+    # lifted again.
+    AXUIElementSetMessagingTimeout(system, 1.0)
+    try:
+        nothing = {at for at in range(len(stack))
+                   if _agent_screen_shows_nothing(system, stack, at, screen, read)}
+    finally:
+        AXUIElementSetMessagingTimeout(system, 0)
+    shown = [window for at, window in enumerate(stack) if at not in nothing]
+    results = _apply_window_occlusion(results, screen, shown)
+
+    # That left such a window's own elements (the button) as they were: the
+    # pass does not know their window. The windows above it cover them too.
+    for at in nothing:
+        window = stack[at]
+        own = [e for e in results
+               if e["_pid"] == window["pid"] and _agent_screen_same_frame(window["frame"], e["_window_frame"])]
+        with_it = [other for i, other in enumerate(stack) if i == at or i not in nothing]
+        gone = {id(e) for e in own} - {id(e) for e in _apply_window_occlusion(own, screen, with_it)}
+        results = [e for e in results if id(e) not in gone]
+    return results, shown
+
+
+def _agent_screen_collect(screen, apps):
+    """Scan phase 2 on the Agent screen, as collect_elements is for the person's
+    screen: it only reads, so it runs beside the OCR. Gives (the elements, the
+    windows that show there front to back, as _build_full_occluder_stack's).
+
+    The agent's app in front is read (`apps` holds that one), by the rules
+    collect_elements has for the app it reads: the window in front by its own
+    frame and then the app's other windows, or all of them by the screen when
+    macOS's front window is none of the app's own (a sheet). The person's
+    menu bar, status items, desktop and Dock are not read: they are not the
+    agent's."""
+    if not apps:
+        return [], []
+    results = []
+    screen_clip = {"x": screen["x"], "y": screen["y"], "width": screen["width"], "height": screen["height"]}
+    for app in apps:
+        pid, is_browser, windows = app["pid"], app["is_browser"], app["windows"]
+        if not windows:
+            continue
+        if app["matched"]:
+            walked = set()
+            for win, wf in app["matched"]:
+                walk(win, results, 0, screen, clip=wf, is_browser=is_browser, window_clip=wf, pid=pid)
+                walked.add(id(win))
+            for win in windows:
+                if id(win) in walked or ax_attr(win, "AXMinimized"):
+                    continue
+                wf = get_frame(win)
+                if wf and _on_screen(wf, screen):
+                    walk(win, results, 0, screen, clip=wf, is_browser=is_browser, window_clip=wf, pid=pid)
+        else:
+            for win in windows:
+                walk(win, results, 0, screen, clip=screen_clip, is_browser=is_browser,
+                     window_clip=screen_clip, pid=pid)
+
+    results, stack = _agent_screen_cover(results, screen, _build_full_occluder_stack(screen))
+
+    # One element per name, kind and place, and the helper keys taken off: as collect_elements.
+    seen, unique = set(), []
+    for e in results:
+        key = (e["label"], e["type"], round(e["x"]), round(e["y"]))
+        if key not in seen:
+            seen.add(key)
+            unique.append(e)
+    for e in unique:
+        e.pop("_window_frame", None)
+        e.pop("_pid", None)
+    return unique, stack
+
+
+def _agent_screen_cg_image(picture):
+    """The Agent screen's picture as a CGImage: the OCR reads one.
+
+    The bytes go in an NSData made with alloc and init: one made by the class
+    (dataWithBytes) is freed only when the thread's pool is, and the run's
+    thread has none that is: every scan kept a copy of the picture, 5.4 MB,
+    until the run ended (measured, 231 MB after 40 scans)."""
+    from Foundation import NSData
+    from Quartz import (CGColorSpaceCreateDeviceRGB, CGDataProviderCreateWithCFData, CGImageCreate,
+                        kCGImageAlphaNoneSkipLast, kCGRenderingIntentDefault)
+    rgba = picture.convert("RGBA")
+    data = rgba.tobytes()
+    provider = CGDataProviderCreateWithCFData(NSData.alloc().initWithBytes_length_(data, len(data)))
+    return CGImageCreate(rgba.width, rgba.height, 8, 32, rgba.width * 4, CGColorSpaceCreateDeviceRGB(),
+                         kCGImageAlphaNoneSkipLast, provider, None, False, kCGRenderingIntentDefault)
 
 
 class AgentScreenScanner(UIElementScanner):
-    """The agent loop's scanner in an Agent screen run: what can be clicked or typed
-    in on the second display, and its picture, in the form the Mac scan
-    (mac/tree/element.py) gives for the person's screen. The tree text and the
-    numbered boxes come from that scanner's own code, unchanged.
+    """The agent loop's scanner in an Agent screen run: what can be clicked or
+    typed in on the Agent screen, and its picture, in the form the Mac scan
+    above gives for the person's screen. The elements, their names, the tree,
+    the OCR, the numbered boxes and the JPEG for the model all come from that
+    scanner's own code, unchanged: scan_elements here runs its steps on the
+    Agent screen's place and picture.
 
-    The elements are those the Agent screen program finds in the apps it started:
-    nothing of the person's session is asked, and no app is brought in front.
-    An element holds no `ax_element`: a click on it goes by its place.
+    One app is read, as on the person's screen: the app in front there, of
+    those the Agent screen started (_agent_screen_prepare). The words the OCR
+    reads may come from an app behind it, an element never. No app is brought
+    in front, and the person's menu bar, desktop and Dock are not read.
 
-    The app's screen box does not get the scan's picture: it gets the second
-    display live (`AgentScreen.watch`), from the moment the scanner is made."""
+    The app's screen box does not get the scan's picture: it gets the Agent
+    screen live (`AgentScreen.watch`), from the moment the scanner is made."""
 
     def __init__(self, config=None, frontend_callback=None):
         super().__init__(config or ELEMENT_CONFIG, frontend_callback=None)
-        from ...agent_screen.mac.service import agent_screen   # only an Agent screen run makes the second display
+        from ...agent_screen.mac.service import agent_screen   # only an Agent screen run makes the Agent screen
         self.agent_screen = agent_screen()
         self.agent_screen.watch(frontend_callback)
 
     def scan_elements(self):
-        """Read the second display: its elements, then its picture."""
-        # The "scan" order of the controller's tools (mac/controller/tool/agent_screen_tools.rs):
-        # {"windows": [...], "elements": [...]}, every box [x, y, width, height] in the
-        # points all screens share.
-        found = json.loads(self.agent_screen.ask("scan", _AGENT_SCREEN_SCAN_WAIT))
-        x0, y0, wide, high = self.agent_screen.place
+        """Read the Agent screen: the elements of the agent's app in front on
+        it, and its picture with their boxes. The steps and their order are
+        those of UIElementScanner.scan_elements."""
         self.element_tree, self.menu_bar_tree, self.second_layer_tree = [], [], []
         self.elements_mapping, self.elements_to_draw, self.found_elements = {}, [], {}
         self.element_index = 0
-        # The window in front, of the agent's own apps: the scan's top layer.
-        top = next((window for window in found["windows"] if window["ours"] and not window["popup"]), None)
-        self.top_layer_info = {"name": top["app"], "type": "app"} if top else None
-        self.application_name = top["app"] if top else "Desktop"
-        for element in found["elements"]:
-            left, top_y, width, height = element["box"]
-            rect = Rect(int(left), int(top_y), int(left + width), int(top_y + height))
-            number = element["n"]
-            self.element_tree.append({"index": number, "name": element["name"], "type": element["kind"],
-                                      "active": "True", "visibility": "full", "children": [],
-                                      "rect": rect, "visible_rect": rect})
-            self.elements_mapping[str(number)] = {
-                "element": None, "rect": rect, "visible_rect": rect, "name": element["name"],
-                "aria_role": "", "type": element["kind"], "value": None, "visibility": "full",
-                "clipped_by": None, "ax_element": None}
-            self.elements_to_draw.append({"rect": rect, "index": number, "depth": 0, "visibility": "full",
-                                          "source": ""})
-            self.element_index = max(self.element_index, number)
-
-        # The picture: the second display's own, with the numbered boxes drawn
-        # on it by the Mac scanner's code. A picture has `scale` pixels a point.
-        self._screenshot = self.agent_screen.picture()
-        self._annotate_prep = self._annotate_thread = None
+        self.application_name = "Desktop"
+        self.app_rect = None
+        self.top_layer_info = {"name": "Desktop", "type": "app"}
+        self.second_layer_info = None
+        self._screenshot = None
+        self.ocr_words, self.ocr_scanner, self.ocr_thread = [], None, None
+        self._annotate_prep = self._annotate_thread = self._annotate_canvas = None
         self._annotated_image_base64 = None
-        if self._screenshot is None:
-            return
-        self._scale = self._screenshot.width / wide if wide else 1.0
+
+        x0, y0, wide, high = self.agent_screen.place
+        screen = {"x": x0, "y": y0, "width": wide, "height": high, "scale": 1.0}
         self._screen_size = (wide, high)
-        screen = {"x": x0, "y": y0, "width": wide, "height": high, "scale": self._scale}
-        self._annotate_canvas = self._make_annotation_canvas(screen)
-        if self._annotate_canvas:
-            self._draw_boxes(0)
-            self._encode_annotation()
+        pids = self.agent_screen.pids()
+        _seen_roles.clear()
+
+        # Phase 1: what can change the picture. Without the Accessibility
+        # permission no app is read: the scan gives the picture alone.
+        apps = _agent_screen_prepare(screen, pids) if AXIsProcessTrusted() else []
+        stack = []
+        try:
+            # The picture: the Agent screen's own, one for the OCR, the boxes
+            # and the model. A picture has `scale` pixels a point.
+            if SCREENSHOT or OCR:
+                self._screenshot = self.agent_screen.picture()
+            if self._screenshot is not None:
+                self._scale = screen["scale"] = self._screenshot.width / wide if wide else 1.0
+                if OCR and apps:
+                    self.ocr_scanner = OCRScanner(
+                        _agent_screen_cg_image(self._screenshot), self._scale, (x0, y0),
+                        recognition_level=OCR_RECOGNITION_LEVEL,
+                        downscale_to_points=OCR_LOGICAL_RESOLUTION,
+                    )
+                    self.ocr_thread = threading.Thread(target=self.ocr_scanner.scan)
+                    self.ocr_thread.start()
+                if SCREENSHOT:
+                    self._annotate_thread = threading.Thread(target=self._prepare_annotate_base)
+                    self._annotate_thread.start()
+
+            # Phase 2: the elements and their tree, beside the OCR.
+            try:
+                elements, stack = _agent_screen_collect(screen, apps)
+                elements.sort(key=lambda e: (e["y"], e["x"]))
+                if apps:
+                    front = apps[0]             # the app of the window in front
+                    self.application_name = front["name"]
+                    self.top_layer_info = {"name": front["name"], "type": "app"}
+                    f = front["frame"]
+                    self.app_rect = Rect(int(f["x"]), int(f["y"]),
+                                         int(f["x"] + f["width"]), int(f["y"] + f["height"]))
+                self.element_tree = self._build_hierarchical_tree(elements)
+                if SCREENSHOT and self._screenshot is not None and self.elements_to_draw:
+                    self._begin_annotation(screen)
+            finally:
+                if self.ocr_thread is not None:
+                    self.ocr_thread.join()
+                    self.ocr_words = self.ocr_scanner.get_lines()
+                    self.ocr_thread = None
+                if self._annotate_thread is not None:
+                    self._annotate_thread.join()
+                    self._annotate_thread = None
+        finally:
+            for app in apps:
+                AXUIElementSetMessagingTimeout(app["app_ax"], 0)
+
+        # The OCR reads the whole picture, the menu bar along its top too. Only
+        # the words in a window of the agent's apps are elements, those of an
+        # app behind the one in front too: a line stays when the window on top
+        # at its middle is one of theirs.
+        mine = []
+        for line in self.ocr_words:
+            cx, cy = (line["left"] + line["right"]) / 2, (line["top"] + line["bottom"]) / 2
+            on_top = next((window for window in stack if _point_in_rect(cx, cy, window["frame"])), None)
+            if on_top is not None and on_top["pid"] in pids:
+                mine.append(line)
+        self.ocr_words = mine
+        drawn = len(self.elements_to_draw)
+        self._filter_and_merge_ocr()
+
+        # The picture goes to the model with no element on it too.
+        self._debug_iteration += 1
+        if SCREENSHOT and self._screenshot is not None:
+            self._capture_and_annotate(screen, start_index=drawn)
+        if DEBUG:
+            self.save_to_file()
 
 
 def main():

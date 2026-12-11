@@ -436,11 +436,6 @@ fn main_tools<'py>(
     };
     let actions = PyList::new(py, [
         // -- <Tool_Capability> ------------------------------------------------
-        tool("open_app", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
-                "Launch an installed application (.app only). No manual search required within the OS.\n",
-                "    1. Requirement: Typically call wait 3 seconds immediately after this tool to allow loading.\n",
-                "    3. Example: open_app {\"value\": \"spotify\"}",
-            ))))?,
         tool("wait", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "Pause execution to allow UI loading or to trigger a fresh screen scan.\n",
                 "    2. Example: wait {\"value\": \"2\"}",
@@ -462,7 +457,7 @@ fn main_tools<'py>(
                 "Start a sub-agent on a task. It works in parallel while you carry on. It takes the first empty slot of its type in <sub_agents>, and the result names its id. When every slot of its type is busy, nothing starts: wait for one of them to finish (agent_wait).\n",
                 "    1. `agent_type`:\n",
                 "      1. `coder_agent`: complex coding and multi-step shell work. Up to 4 at once (ids 1-4).\n",
-                "      2. `browser_agent`: acts on websites in its own Chrome browser (navigate, click, fill forms). Up to 4 at once (ids 5-8), each in a tab of its own. Its Chrome window opens in front of your screen. Check <sub_agents>: while a browser_agent reads running, never touch that window, and bring your own app forward with open_app. It runs on the agent's own Chrome profile, not the person's browser, so the person's signed-in accounts are not there: buying and anything that needs their accounts stay with you.\n",
+                "      2. `browser_agent`: acts on websites in its own Chrome browser (navigate, click, fill forms). Up to 4 at once (ids 5-8), each in a tab of its own. Its Chrome window opens in front of your screen. Check <sub_agents>: while a browser_agent reads running, never touch that window, and bring your own app forward with shell (`open -a`). It runs on the agent's own Chrome profile, not the person's browser, so the person's signed-in accounts are not there: buying and anything that needs their accounts stay with you.\n",
                 "      3. `ios_agent`: works on the person's real iPhone or iPad, plugged into this Mac by cable: opens its apps, taps, types, scrolls and reads its screen. One slot: id 9 or 10, as <sub_agents> shows it. Only while it reads empty; `connecting` means the phone is still being connected.\n",
                 "      4. `android_agent`: works on the person's Android phone, plugged into this Mac by USB: opens its apps, taps, types, scrolls and reads its screen. One slot: id 9 or 10, as <sub_agents> shows it. Only while it reads empty; `connecting` means the phone is still being checked.\n",
                 "    2. `value`: the full instruction. It is all the sub-agent gets, so make it self-contained.\n",
@@ -474,17 +469,24 @@ fn main_tools<'py>(
                 "    2. If another sub-agent finishes first, the hold ends with that report; call agent_wait again to keep holding.\n",
                 "    3. Example: agent_wait {\"agent_type\": \"coder_agent\", \"agent_id\": 1, \"value\": \"Reason\"}",
             ))))?,
-        // shell point 2, click by point with no mouse: the osascript (JXA) line
+        // shell point 5, click by point with no mouse: the osascript (JXA) line
         // converts 0-1000 to the scanner's display (as tree/element.py
         // get_screen), then System Events clicks there, pressing the element at
         // that point. click() needs the null. No drag: without the mouse there
         // is none. Tested live on Chess, 2026-11-01.
         tool("shell", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "Run a shell/zsh command for fast execution to achieve the goal.\n",
-                "    1. Example:\n",
-                "      1. shell {\"value\": \"rm -rf ~/.Trash/*\"}\n",
-                "      2. shell {\"value\": \"osascript -e 'tell application \\\"Reminders\\\"\\nset dueDate to current date\\nset year of dueDate to 2026\\nset month of dueDate to 4\\nset day of dueDate to 25\\nset hours of dueDate to 6\\nset minutes of dueDate to 0\\nset seconds of dueDate to 0\\nset newReminder to make new reminder with properties {name:\\\"Catch my flight\\\", due date:dueDate, remind me date:dueDate}\\nreturn name of newReminder\\nend tell'\"}\n",
-                "    2. Click by point at the OS level, for when the scan is wrong. AppleScript's System Events presses the element the app reports at that point, in any app or layer, without the mouse, so it does not depend on the scan and it is reliable.\n",
+                "    1. Open an app:\n",
+                "      1. Find it: `mdfind \"kMDItemContentType == 'com.apple.application-bundle'\" | grep -i spotify` lists the installed apps with that text in their name, each with its path (/Applications/Spotify.app).\n",
+                "      2. Start it by its name, the file name without .app: `open -a \"Spotify\"`\n",
+                "      3. It prints nothing when it works: wait 3 seconds for the app to load. \"Unable to find application named ...\" means the name is not exact: find it first.\n",
+                "    2. Already open, or behind another window: the same `open -a` line brings it in front. It starts no second copy.\n",
+                "    3. Finder: `open ~/Downloads` opens that folder in a Finder window.\n",
+                "    4. Example:\n",
+                "      1. shell {\"value\": \"open -a \\\"Calculator\\\"\"}\n",
+                "      2. shell {\"value\": \"rm -rf ~/.Trash/*\"}\n",
+                "      3. shell {\"value\": \"osascript -e 'tell application \\\"Reminders\\\"\\nset dueDate to current date\\nset year of dueDate to 2026\\nset month of dueDate to 4\\nset day of dueDate to 25\\nset hours of dueDate to 6\\nset minutes of dueDate to 0\\nset seconds of dueDate to 0\\nset newReminder to make new reminder with properties {name:\\\"Catch my flight\\\", due date:dueDate, remind me date:dueDate}\\nreturn name of newReminder\\nend tell'\"}\n",
+                "    5. Click by point at the OS level, for when the scan is wrong. AppleScript's System Events presses the element the app reports at that point, in any app or layer, without the mouse, so it does not depend on the scan and it is reliable.\n",
                 "      1. When: the target is visible in the image but has no [id], its [id] box is not on it, or its name in <element_tree> does not match what the image shows there (e.g., a chess square named as another square). Otherwise click by [id].\n",
                 "      2. Points: the CENTER of the target on the 0-1000 scale of the screenshot (0,0 top-left, 1000,1000 bottom-right). The line converts them to the screen itself: never pass image pixels or screen points.\n",
                 "      3. Copy the line exactly and change only the calls at its end: click(x,y) clicks once; put delay(0.5) between several clicks (e.g., a piece, then its square, to move it).\n",
@@ -750,7 +752,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     // The tools that act on the screen. While the main driver's scan is off
     // (the `scan` tool) they are taken out of the tool list sent to the model and
     // out of the names it may call, and they come back with scan on.
-    let screen_tools = PyTuple::new(py, [intern!(py, "left_click"), intern!(py, "right_click"), intern!(py, "input"), intern!(py, "typewrite"), intern!(py, "scroll"), intern!(py, "hotkey"), intern!(py, "screenshot"), intern!(py, "drag_drop"), intern!(py, "open_app"), intern!(py, "applescript")])?;
+    let screen_tools = PyTuple::new(py, [intern!(py, "left_click"), intern!(py, "right_click"), intern!(py, "input"), intern!(py, "typewrite"), intern!(py, "scroll"), intern!(py, "hotkey"), intern!(py, "screenshot"), intern!(py, "drag_drop"), intern!(py, "applescript")])?;
     store(m, "SCREEN_TOOLS", screen_tools.as_any())?;
 
     // def _main_tools(track: dict, notes: dict = None) -> list:
@@ -782,7 +784,6 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
         ("drag_drop", display(py, &[("value", &empty)])?.as_any()),
         ("applescript", display(py, &[("app", &empty), ("value", &empty)])?.as_any()),
         ("hotkey", display(py, &[("value", &empty)])?.as_any()),
-        ("open_app", display(py, &[("value", &empty)])?.as_any()),
         ("wait", display(py, &[("value", &empty)])?.as_any()),
         ("scan", display(py, &[("value", &empty)])?.as_any()),
         ("web", display(py, &[("value", &empty)])?.as_any()),
