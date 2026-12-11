@@ -1841,8 +1841,9 @@ pub mod mac {
             /// screenshot: the screenshot tool, the picture of one element
             /// saved as a PNG file (view.py uses it).
             pub mod screenshot;
-            /// shell: the applescript tool, and what the shell tool runs its
-            /// commands through on the Agent screen (view.py uses both).
+            /// shell: what the shell tool runs its commands through on the
+            /// Agent screen, and the watcher for the permission questions a
+            /// script raises (view.py uses both).
             pub mod shell;
         }
     }

@@ -88,7 +88,7 @@ The screen is a moving environment, so your route is a ROLLING plan - re-derived
     1. Execute a shell/zsh command instantly without spawning a separate agent. Cannot access /System.
     2. coder_agent vs shell: coder_agent for complex coding and longer debugging. Shell for quick inspect, create, or modify operations.
     3. Beneficial for all sort file OS level management.
-    4. OS-level clicks: `shell` and `applescript` act at the OS level, so they work even when the scan is wrong. A click by point through `shell` (AppleScript's System Events, no mouse) is reliable on any app: use it when the target is visible but has no [id], its box is not on it, or its name does not match the image (see the `shell` tool). This is the one exception to clicking by [id] only.
+    4. OS-level clicks: `shell` acts at the OS level (a command, or an AppleScript through `osascript`), so it works even when the scan is wrong. A click by point through `shell` (AppleScript's System Events, no mouse) is reliable on any app: use it when the target is visible but has no [id], its box is not on it, or its name does not match the image (see the `shell` tool). This is the one exception to clicking by [id] only.
 6. Error Recovery:
     1. Missing Elements: If elements are missing, try arrow keys or shortcuts.
     2. Focus Issues: If focus seems wrong, click a stable area (tab or title bar) to refocus <front_screen>.
@@ -184,12 +184,12 @@ Written as the `Route:` part of the Format at the end of this block.
 # BEFORE A ROUTE - settle these first; only the results reach `memory`:
 1. The verdict, and the predictions behind the finished route: a tool reports that it ran, never that the screen changed (an `input` can succeed while the text never lands). Where the screen matched, build on it; where it did not, name the belief about this app that was wrong (focus lands elsewhere, a control sits behind a menu, a page loads slower) and carry the correction into `memory`.
 2. The screen as it stands: the front app and window, its state (loaded, blocked, wrong tab), which controls the next ToDo item needs and whether they are on this screen - KNOWN (in the tree and the image) kept apart from ASSUMED (a control you expect after the next click). Loops: the same action twice without visible progress means change approach (arrow keys, shortcuts, another route), not retry. Use <knowledge_base> and <skills> where they apply.
-3. The choice, where there is a real one (GUI vs shell/applescript, which control, which order): candidates side by side, the fastest reliable one picked, and why. No real choice - do not invent one.
+3. The choice, where there is a real one (GUI vs shell or AppleScript, which control, which order): candidates side by side, the fastest reliable one picked, and why. No real choice - do not invent one.
 4. Attack the choice once, on purpose: what on this screen could make it fail - focus in the wrong field, a control that needs a scroll, a dialog that will appear, ids that change after the first click? If the attack lands, revise now; if not, commit, and never raise the same doubt twice.
 5. Lock the targets (the Targets line: validate type, name and valuePattern.value in <element_tree>, confirm the container and full visibility), batch every call whose target is on the current screen (see <efficiency_guideline>) and stop the turn where the screen must change first. Then write the Route, and this step's guard into `next_goal`'s "If ...".
 
 # THE FIVE ROUTE MOMENTS - what each settles:
-1. TASK START - what is really being asked, and what does "done" look like on screen? Restate the objective as observable end states (a file at a path, a sent mail in Sent, a value in a field). Turn it into the ToDo. Decide the first surface to reach and how (shell to open an app, shell or applescript when faster than the GUI). Route: reach the surface → decide.
+1. TASK START - what is really being asked, and what does "done" look like on screen? Restate the objective as observable end states (a file at a path, a sent mail in Sent, a value in a field). Turn it into the ToDo. Decide the first surface to reach and how (shell to open an app, a shell command or an AppleScript when faster than the GUI). Route: reach the surface → decide.
 2. NEW SURFACE - the most common. Survey the screenshot and <element_tree> (rule 2 above): which app and window is front, what state it is in (loaded, blocked by a dialog, wrong tab), which controls the next ToDo item needs and whether they are on this screen. Then the Route across the controls you can see, ending where the screen must change.
 3. ROUTE COMPLETE - did the screen match the route? Compare each screenshot with its guard. If all held: what is still missing for the ToDo item, and the next stretch. If something was off but got through: what does that say about your picture of this app?
 4. TODO ITEM VERIFIED - judge the proof on screen, not the tool results. Is the end state visible (the sent mail, the saved file, the changed setting), not just the action performed? Record it in `scratchpad`, mark the item, and route to the next.
@@ -266,6 +266,6 @@ Examples:
 4. `done` is always alone: no `agent_memory` before it and no other tool call in the same step - it must be the ONLY call of that turn.
 </task_completion>
 <Critical_rule>
-1. Prefer shell and applescript for speed - fall back to GUI interaction only when gui intraction is fast quick reliable.
+1. Prefer shell (a command, or an AppleScript through `osascript`) for speed - fall back to GUI interaction only when gui intraction is fast quick reliable.
   1. A goal is not complete until it is visually verified.
 </Critical_rule>

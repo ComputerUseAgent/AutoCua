@@ -394,8 +394,8 @@ fn upto_200_bytes(text: &str) -> String {
 /// alone).
 ///
 /// macOS-specific vs the Windows registry: `input`/`typewrite` carry `value`
-/// (not `text`), and `applescript` (app + value) and `drag_drop` exist here
-/// only.
+/// (not `text`), and `drag_drop` exists here only. There is no applescript
+/// tool: an AppleScript runs through `shell` (osascript), see its point 6.
 ///
 /// While the dataset recorder is on, live_tools withholds the tools a
 /// recorded run must not teach (data_extraction.OFF_TOOLS).
@@ -494,12 +494,11 @@ fn main_tools<'py>(
                 "      5. If the next screenshot shows no change, the app has nothing to press at that point (e.g., a drawing canvas): use keys or the menu instead.\n",
                 "      6. The first use may ask to let AutoCua control System Events: accept it, then rerun.\n",
                 "      7. Judge it on the next screenshot by the target itself (the piece on its new square, the field showing the value), never by a side sign such as the window title.\n",
-                "      8. Click a piece, then its square: shell {\"value\": \"osascript -l JavaScript -e 'ObjC.import(`AppKit`);ObjC.import(`CoreGraphics`);var d=$.CGMainDisplayID();ObjC.unwrap($.NSScreen.screens).forEach(function(s){var n=ObjC.unwrap(s.deviceDescription.objectForKey(`NSScreenNumber`));if($.CGDisplayIsBuiltin(n))d=n});var r=$.CGDisplayBounds(d),se=Application(`System Events`);function click(x,y){return se.click(null,{at:[Math.round(r.origin.x+x*r.size.width/1000),Math.round(r.origin.y+y*r.size.height/1000)]})}click(426,595);delay(0.5);click(427,512)'\"}",
-            ))))?,
-        tool("applescript", &|| Ok(display(py, &[("app", display(py, &[("type", intern!(py, "string").as_any())])?.as_any()), ("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
-                "Run a complete AppleScript on any macOS app. Wrap in `tell application \"X\" ... end tell`. Do NOT include `activate`/`launch` - runtime handles activation. End with `return` for verification.\n",
-                "    1. Safari: use `make new tab` (never `make new document`); always `set current tab to newTab`.\n",
-                "    2. Example: applescript {\"app\": \"Safari\", \"value\": \"tell application \\\"Safari\\\"\\n  tell front window to set newTab to make new tab with properties {URL:\\\"https://youtube.com\\\"}\\n  tell front window to set current tab to newTab\\nend tell\"}",
+                "      8. Click a piece, then its square: shell {\"value\": \"osascript -l JavaScript -e 'ObjC.import(`AppKit`);ObjC.import(`CoreGraphics`);var d=$.CGMainDisplayID();ObjC.unwrap($.NSScreen.screens).forEach(function(s){var n=ObjC.unwrap(s.deviceDescription.objectForKey(`NSScreenNumber`));if($.CGDisplayIsBuiltin(n))d=n});var r=$.CGDisplayBounds(d),se=Application(`System Events`);function click(x,y){return se.click(null,{at:[Math.round(r.origin.x+x*r.size.width/1000),Math.round(r.origin.y+y*r.size.height/1000)]})}click(426,595);delay(0.5);click(427,512)'\"}\n",
+                "    6. AppleScript: `osascript -e '<script>'` runs a complete AppleScript on any macOS app.\n",
+                "      1. Wrap it in `tell application \"X\" ... end tell`, with `activate` as its first line: it starts the app when needed and brings it in front. End with `return` for verification.\n",
+                "      2. Safari: use `make new tab` (never `make new document`); always `set current tab to newTab`.\n",
+                "      3. Example: shell {\"value\": \"osascript -e 'tell application \\\"Safari\\\"\\nactivate\\ntell front window to set newTab to make new tab with properties {URL:\\\"https://youtube.com\\\"}\\ntell front window to set current tab to newTab\\nend tell'\"}",
             ))))?,
         tool("todo_list", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, "Create the ToDo task list (iteration 1 by default; you may also create/expand it later if complexity emerges). See <todo_capability>.")))?,
         tool("update_todo", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
@@ -752,7 +751,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     // The tools that act on the screen. While the main driver's scan is off
     // (the `scan` tool) they are taken out of the tool list sent to the model and
     // out of the names it may call, and they come back with scan on.
-    let screen_tools = PyTuple::new(py, [intern!(py, "left_click"), intern!(py, "right_click"), intern!(py, "input"), intern!(py, "typewrite"), intern!(py, "scroll"), intern!(py, "hotkey"), intern!(py, "screenshot"), intern!(py, "drag_drop"), intern!(py, "applescript")])?;
+    let screen_tools = PyTuple::new(py, [intern!(py, "left_click"), intern!(py, "right_click"), intern!(py, "input"), intern!(py, "typewrite"), intern!(py, "scroll"), intern!(py, "hotkey"), intern!(py, "screenshot"), intern!(py, "drag_drop")])?;
     store(m, "SCREEN_TOOLS", screen_tools.as_any())?;
 
     // def _main_tools(track: dict, notes: dict = None) -> list:
@@ -782,7 +781,6 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
         ("typewrite", display(py, &[("value", &empty)])?.as_any()),
         ("scroll", display(py, &[("id", &zero), ("direction", intern!(py, "down").as_any())])?.as_any()),
         ("drag_drop", display(py, &[("value", &empty)])?.as_any()),
-        ("applescript", display(py, &[("app", &empty), ("value", &empty)])?.as_any()),
         ("hotkey", display(py, &[("value", &empty)])?.as_any()),
         ("wait", display(py, &[("value", &empty)])?.as_any()),
         ("scan", display(py, &[("value", &empty)])?.as_any()),

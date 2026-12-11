@@ -13,7 +13,7 @@ from pathlib import Path
 from .service import ControllerService
 from .task_tracker.service import TaskTrackerService
 from .scratchpad.service import ScratchpadService
-from .tool import ShellService, AppleScriptService, AgentScreenShell, ScreenshotService
+from .tool import ShellService, AgentScreenShell, ScreenshotService, answer_permission_questions
 from .hotkey.service import HotkeyService
 from AutoCua.universal_tool.web import WebService
 try:
@@ -105,7 +105,6 @@ class ControllerView:
         self.hotkey_service = HotkeyService(stop_event=stop_event)
         self.shell_service = ShellService()
         self._full_shell = self.shell_service.sandbox   # what runs its commands on your screen (see `control`)
-        self.applescript_service = AppleScriptService()
         self.screenshot_service = ScreenshotService(self.controller_service, sandbox_workspace=str(self.shell_service.sandbox.sandbox_root))
         self.provider = provider
         self.model = model
@@ -148,7 +147,8 @@ class ControllerView:
         its own, agent_screen/mac/service.py) or 'full' (the person's own
         screen, the default). The main driver sets it. On the Agent screen the
         shell tool runs its commands through AgentScreenShell (tool/shell.rs),
-        so `open -a` opens an app there, a screen tool does its work there by
+        so `open` opens an app, a file or a link there and an AppleScript
+        (`osascript`) works on the apps there, a screen tool does its work there by
         the Agent screen branch in the tool itself (none so far), and the
         person's pointer, keys and buttons are never touched, on Stop either."""
         return self._control
@@ -163,7 +163,7 @@ class ControllerView:
     # The tools that touch the screen, the pointer or the keyboard and have no
     # Agent screen branch yet. One leaves this list when its branch is written.
     _NOT_ON_AGENT_SCREEN = ("left_click", "input", "typewrite", "right_click", "scroll", "hotkey", "drag_drop",
-                             "screenshot", "applescript")
+                             "screenshot")
 
     def _not_on_agent_screen(self, action_item):
         """An Agent screen run: the refusal for a tool that does not work on the
@@ -1322,31 +1322,6 @@ class ControllerView:
                             "message": "Could not add scratchpad entry"
                         }
                         
-                elif action_type == "applescript":
-                    app_name = action_item.get("app", "")
-                    script_value = action_item.get("value", "")
-                    logger.info(f"Executing AppleScript on {app_name}: {script_value[:80]}")
-
-                    # Signal frontend: terminal card appears with "AppleScript" label
-                    if self.shell_callback:
-                        display_cmd = f"{app_name}: {script_value[:80]}" if app_name else script_value[:80]
-                        self.shell_callback("start", display_cmd, "AppleScript")
-
-                    result = self.applescript_service.execute(app_name, script_value)
-
-                    # Signal frontend: show success/fail result
-                    if self.shell_callback:
-                        as_status = result.get("status", "error")
-                        as_output = result.get("output", result.get("message", ""))
-                        self.shell_callback("result", {"status": as_status, "output": as_output or ""})
-                        time.sleep(2)
-                        self.shell_callback("end")
-                        time.sleep(0.7)
-
-                    results.append(result)
-                    if result.get("status") == "error":
-                        return result
-
                 elif action_type == "done":
                     summary = action_item.get("value")
                     
@@ -1379,7 +1354,12 @@ class ControllerView:
                     if self.shell_callback:
                         self.shell_callback("start", command)
                     
-                    result = self.shell_service.run(command)
+                    if "osascript" in str(command):
+                        # A script that drives an app for the first time makes macOS ask for
+                        # permission, and osascript waits for the answer: accepted while it runs.
+                        result = answer_permission_questions(lambda: self.shell_service.run(command))
+                    else:
+                        result = self.shell_service.run(command)
                     
                     # Signal frontend: show success/fail result
                     if self.shell_callback:

@@ -1,10 +1,10 @@
 # This file makes tool a Python package
 from AutoCua.universal_tool.shell.service import ShellService
 # shell.rs and screenshot.rs are Rust, in the extension the shell tool's loader above has built.
-from AutoCua.agent_native.mac.controller.tool.shell import AppleScriptService, AgentScreenShell
+from AutoCua.agent_native.mac.controller.tool.shell import AgentScreenShell, answer_permission_questions
 from AutoCua.agent_native.mac.controller.tool.screenshot import ScreenshotService
 
-__all__ = ['ShellService', 'AppleScriptService', 'AgentScreenShell', 'ScreenshotService']
+__all__ = ['ShellService', 'AgentScreenShell', 'ScreenshotService', 'answer_permission_questions']
 
 # ios_agent.rs is Rust too, in place of ios_agent.py (its child process is
 # ios_agent_child.py, which only starts ios_agent_child.rs). ios_agent.py was

@@ -82,7 +82,7 @@ Core strengths:
     1. Execute a shell/zsh command instantly without spawning a separate agent. Cannot access /System.
     2. coder_agent vs shell: coder_agent for complex coding and longer debugging. Shell for quick inspect, create, or modify operations.
     3. Beneficial for all sort file OS level management.
-    4. OS-level clicks: `shell` and `applescript` act at the OS level, so they work even when the scan is wrong. A click by point through `shell` (AppleScript's System Events, no mouse) is reliable on any app: use it when the target is visible but has no [id], its box is not on it, or its name does not match the image (see the `shell` tool). This is the one exception to clicking by [id] only.
+    4. OS-level clicks: `shell` acts at the OS level (a command, or an AppleScript through `osascript`), so it works even when the scan is wrong. A click by point through `shell` (AppleScript's System Events, no mouse) is reliable on any app: use it when the target is visible but has no [id], its box is not on it, or its name does not match the image (see the `shell` tool). This is the one exception to clicking by [id] only.
 6. Error Recovery:
     1. Missing Elements: If elements are missing, try arrow keys or shortcuts.
     2. Focus Issues: If focus seems wrong, click a stable area (tab or title bar) to refocus <front_screen>.
@@ -215,6 +215,6 @@ Each step includes:
 4. `done` is always alone: no `memory` before it and no other tool call in the same step - it must be the ONLY call of that turn.
 </task_completion>
 <Critical_rule>
-1. Prefer shell and applescript for speed - fall back to GUI interaction only when gui intraction is fast quick reliable.
+1. Prefer shell (a command, or an AppleScript through `osascript`) for speed - fall back to GUI interaction only when gui intraction is fast quick reliable.
   1. A goal is not complete until it is visually verified.
 </Critical_rule>

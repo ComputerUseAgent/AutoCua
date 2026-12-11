@@ -378,6 +378,7 @@ class AgentScreen:
         self._came = threading.Condition()  # a picture came, or the mouse was sent somewhere: told to all who watch
         self._watchers = 0            # how many watch the film now
         self._apps = []               # (name, process id) of every app started here, in the order they came
+        self._groups = None           # the file of the shell commands' process groups the program was told (see `own`)
         self._pace = threading.Lock() # the count above and the pace told to the program change together
         # The agent's mouse: the point of the display it is at, or goes to, in the points all screens share.
         # None until the display has its place; then in the middle.
@@ -639,6 +640,46 @@ class AgentScreen:
         if all(pid != known for _, known in self._apps):
             self._apps.append((Path(str(app)).name.removesuffix(".app") or str(app), pid))
         return pid
+
+    def open(self, app=None, bundle=None, files=(), links=(), words=(), new_copy=False, text=False):
+        """Open files and links with an app on the Agent screen (the order
+        `open` of Mac_CUA.rs). The app is given by its name or the path of
+        its .app, by its bundle id, or as the one that edits plain text
+        (`text`); with none of the three it is the app macOS opens the first
+        file or link with. An app that runs there already takes them and
+        gets no second copy, unless `new_copy`. `words` go to the app's
+        start. Gives the app's process id and its name."""
+        def field(letter, value):
+            return f"{letter}={str(value).encode('utf-8', 'replace').hex()}"
+        fields = ([field("a", app)] if app else []) + ([field("b", bundle)] if bundle else [])
+        fields += [field("f", one) for one in files] + [field("u", one) for one in links]
+        fields += [field("w", one) for one in words]
+        fields += (["t=1"] if text else []) + (["n=1"] if new_copy else [])
+        answer = self.ask("open " + " ".join(fields), _RUN_WAIT).split(None, 2)
+        pid, name = int(answer[1]), (answer[2] if len(answer) > 2 else "")
+        if all(pid != known for _, known in self._apps):
+            self._apps.append((name or Path(str(app or "")).name.removesuffix(".app"), pid))
+        return pid, name
+
+    def own(self, groups):
+        """Tell the program the file the shell tool writes the process group
+        of each of its commands to (the order `groups` of Mac_CUA.rs). What
+        such a command starts by itself (a program run by its path, a window
+        a script makes) is then the agent's too: its windows are moved onto
+        the Agent screen and it ends with it. The program is told once and
+        reads the file as it grows."""
+        groups = str(groups)
+        if self._groups != groups:
+            self.ask("groups " + groups.encode("utf-8", "replace").hex(), _APPS_WAIT)
+            self._groups = groups
+
+    def others(self, pid):
+        """The copies of an app of the Agent screen (by its process id there)
+        that run and are not the agent's: the person's own. The program gives
+        their process ids (the order `copies` of Mac_CUA.rs). A script that
+        names the app cannot say which copy it means, so the shell tool runs
+        none for it while there is one (mac/controller/tool/shell.rs)."""
+        return [int(other) for other in self.ask(f"copies {int(pid)}", _APPS_WAIT).split()[1:]]
 
     def pids(self):
         """The process ids of the apps started on the Agent screen that still
