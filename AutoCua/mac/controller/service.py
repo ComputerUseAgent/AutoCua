@@ -5,7 +5,10 @@
 #   - CGEventSetLocation on all down/up events
 # Keyboard/scroll still use pyautogui (works fine on macOS)
 
+import ctypes
 import logging
+import subprocess
+import sys
 import time
 import objc
 import pyautogui
@@ -13,8 +16,12 @@ import Quartz
 from Quartz import (
     CGEventCreateMouseEvent, CGEventPost, CGEventSourceCreate,
     CGEventSetIntegerValueField, CGEventSetLocation,
+    CGEventSetFlags, CGEventPostToPid,
     CGWarpMouseCursorPosition, CGAssociateMouseAndMouseCursorPosition,
     CGPointMake,
+    CGWindowListCopyWindowInfo, kCGWindowListOptionOnScreenOnly,
+    kCGWindowListExcludeDesktopElements, kCGNullWindowID,
+    kCGWindowNumber, kCGWindowOwnerPID, kCGWindowLayer, kCGWindowBounds,
     kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventLeftMouseUp,
     kCGEventRightMouseDown, kCGEventRightMouseUp,
     kCGEventLeftMouseDragged,
@@ -22,7 +29,8 @@ from Quartz import (
     kCGMouseEventClickState,
     kCGHIDEventTap, kCGEventSourceStatePrivate,
 )
-from ApplicationServices import AXIsProcessTrusted, AXUIElementPerformAction, AXUIElementCopyActionNames
+from ApplicationServices import (AXIsProcessTrusted, AXUIElementPerformAction, AXUIElementCopyActionNames,
+                                 AXUIElementCreateApplication, AXUIElementSetMessagingTimeout)
 from Cocoa import (NSWorkspace, NSApplicationActivateIgnoringOtherApps, NSData,
                    NSPasteboard, NSPasteboardItem, NSPasteboardTypeString)
 from ..tree.element import get_screen, _find_topmost_app_on_screen, find_app, ax_attr, get_frame, Rect
@@ -68,6 +76,265 @@ def _restore_pasteboard(pb, saved):
         pass
 
 
+# ---- Agent screen: the click on the agent's own display (_click_on_agent_screen).
+# macOS has one pointer, and it stays with you, on your screen. So a click on
+# the Agent screen is not made with it: its events are handed straight to the
+# app of the agent whose window is at the point, by its process id
+# (CGEventPostToPid). Nothing comes in front and your pointer does not move.
+# It stands on two parts of macOS that Apple does not document, looked up by
+# name: event field 51 with CGEventSetWindowLocation (the window an event is
+# for, and the point inside it), and SLPSPostEventRecordTo (a window is made
+# key inside its app). It is the way the Agent screen's Rust tools clicked
+# before they were taken out (5347616, mac/controller/tool/agent_screen_tools.rs).
+
+_SKYLIGHT = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
+_APP_SERVICES = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+_FIELD_BUTTON = 3      # kCGMouseEventButtonNumber
+_FIELD_WINDOW = 51     # not in Apple's headers: the window a mouse event is for
+_MENU_BAR_HIGH = 60    # the strips each app owns along the top of a display are no higher
+
+
+class _Serial(ctypes.Structure):
+    """ProcessSerialNumber: how SkyLight names an app."""
+    _fields_ = [("high", ctypes.c_uint32), ("low", ctypes.c_uint32)]
+
+
+class _Point(ctypes.Structure):
+    """CGPoint, as ctypes hands it over."""
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+
+_UNDOCUMENTED = None
+
+
+def _agent_screen_calls():
+    """The three calls of macOS the click needs that PyObjC does not give:
+    CGEventSetWindowLocation, SLPSPostEventRecordTo and GetProcessForPID."""
+    global _UNDOCUMENTED
+    if _UNDOCUMENTED is None:
+        skylight, services = ctypes.CDLL(_SKYLIGHT), ctypes.CDLL(_APP_SERVICES)
+        where = skylight.CGEventSetWindowLocation
+        where.argtypes, where.restype = (ctypes.c_void_p, _Point), None
+        post = skylight.SLPSPostEventRecordTo
+        post.argtypes, post.restype = (ctypes.POINTER(_Serial), ctypes.c_char_p), ctypes.c_int32
+        serial = services.GetProcessForPID
+        serial.argtypes, serial.restype = (ctypes.c_int32, ctypes.POINTER(_Serial)), ctypes.c_int32
+        _UNDOCUMENTED = (where, post, serial)
+    return _UNDOCUMENTED
+
+
+def _agent_screen_window_at(place, pids, x, y):
+    """The window a click at (x, y) is for: the front-most window of the
+    agent's apps (`pids`) that holds the point, from macOS's own list, front
+    to back. A window of another app over it does not count: the events go to
+    the app by its process id. The strip each app owns along the top of the
+    Agent screen (its piece of the menu bar) is not a window to click in.
+    Gives (window id, process id, layer, left, top), or None."""
+    listed = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+                                        kCGNullWindowID) or []
+    for about in listed:
+        pid, bounds = int(about.get(kCGWindowOwnerPID, -1)), about.get(kCGWindowBounds) or {}
+        left, top = float(bounds.get("X", 0)), float(bounds.get("Y", 0))
+        wide, high = float(bounds.get("Width", 0)), float(bounds.get("Height", 0))
+        layer = int(about.get(kCGWindowLayer, 0))
+        if pid not in pids or not (left <= x < left + wide and top <= y < top + high):
+            continue
+        if layer == 0 and high <= _MENU_BAR_HIGH and (left, top, wide) == tuple(place[:3]):
+            continue
+        return int(about[kCGWindowNumber]), pid, layer, left, top
+    return None
+
+
+def _agent_screen_make_key(pid, window):
+    """Make a window key inside its own app, before a click on it. Three
+    records go to the app: "you are in focus, with this window", then a mouse
+    down and up for that window that land nowhere: without those two the first
+    real click only wakes the window and is lost. The app then believes it is
+    active. macOS does not: nothing comes in front, no window is raised, and
+    your typing still goes to your own app."""
+    _, post, serial_of = _agent_screen_calls()
+    serial = _Serial()
+    if serial_of(pid, ctypes.byref(serial)) != 0:
+        raise RuntimeError(f"process {pid} is not an app macOS knows")
+    record = bytearray(0xF8)
+    record[0x04] = 0xF8                          # the record's length
+    record[0x3C:0x40] = int(window).to_bytes(4, "little")
+    focus = bytearray(record)
+    focus[0x08] = 0x0D                           # the kind: focus
+    focus[0x8A] = 0x01                           # 1 gives the focus, 2 takes it away
+    failed = post(ctypes.byref(serial), bytes(focus))
+    record[0x3A] = 0x10
+    record[0x20:0x30] = b"\xff" * 16             # a place that is in no window
+    for kind in (kCGEventLeftMouseDown, kCGEventLeftMouseUp):
+        record[0x08] = kind
+        failed |= post(ctypes.byref(serial), bytes(record))
+    if failed:
+        raise RuntimeError(f"macOS did not take the records for window {window} (error {failed})")
+    time.sleep(0.05)                             # the app takes them in
+
+
+# ---- Agent screen: the keyboard stays with you during a click there.
+# A menu asks macOS for the keyboard when it opens (the menu of a right click,
+# a pop-up, a menu of the menu bar), and macOS gives it although the menu's app
+# is not in front: your typing would go to the agent's menu until it closes.
+# The window server refuses the keyboard to an app that is not on its list of
+# apps that may be in front, and that list counts only while it is not empty
+# (SLPSAddToPermittedFrontPSNList and its Remove, not in Apple's headers). So
+# for the moment of a click the list holds your own apps: the one that has the
+# keyboard and the one in front. The agent's app is refused the keyboard, and
+# its menu opens all the same and works by clicks.
+# While the list is not empty no other app can come in front either, so it is
+# held only until the app has taken the click: about a tenth of a second. And
+# a list left behind would keep every other app from coming in front. So a
+# small child process (_KEYBOARD_WATCH) is told each app before it goes on the
+# list, and takes it off when this process ends, however it ends, or when it
+# has stayed on for _KEYBOARD_LIMIT seconds. A list that is in use already
+# (the lock screen keeps one) is left alone.
+
+_LAUNCH_SERVICES = ("/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+                    "LaunchServices.framework/LaunchServices")
+_KEYBOARD_WAIT = 0.6     # the longest a click waits for its app, with the list held
+_KEYBOARD_LIMIT = 2.0    # the child empties a list that is older than this
+_KEYBOARD_WATCH = r"""
+import ctypes, os, select, sys, time
+limit = float(sys.argv[1])
+sky = ctypes.CDLL(sys.argv[2])
+class Serial(ctypes.Structure):
+    _fields_ = [("high", ctypes.c_uint32), ("low", ctypes.c_uint32)]
+sky.SLSMainConnectionID.restype = ctypes.c_int32
+sky.SLSMainConnectionID()
+take_off = sky.SLPSRemoveFromPermittedFrontPSNList
+take_off.argtypes, take_off.restype = (ctypes.POINTER(Serial),), ctypes.c_int32
+listed, since, rest = [], 0.0, b""
+def empty():
+    while listed:
+        take_off(ctypes.byref(Serial(*listed.pop())))
+try:
+    while True:
+        left = max(0.0, since + limit - time.monotonic()) if listed else None
+        ready = select.select([0], [], [], left)[0]
+        if listed and time.monotonic() - since >= limit:
+            empty()
+        if not ready:
+            continue
+        data = os.read(0, 4096)
+        if not data:
+            break
+        rest += data
+        while b"\n" in rest:
+            line, rest = rest.split(b"\n", 1)
+            numbers = [int(n) for n in line.split()]
+            listed[:] = zip(numbers[0::2], numbers[1::2])
+            since = time.monotonic()
+finally:
+    empty()
+"""
+_KEYBOARD_CALLS = None
+_KEYBOARD_CHILD = None
+
+
+def _agent_screen_keyboard_calls():
+    """The calls of macOS the keyboard part needs: who has the keyboard, who is
+    in front, the process id of an app, an app put on the list of apps that may
+    be in front and taken off it, and how many apps the list holds."""
+    global _KEYBOARD_CALLS
+    if _KEYBOARD_CALLS is None:
+        skylight, services = ctypes.CDLL(_SKYLIGHT), ctypes.CDLL(_APP_SERVICES)
+        launch = ctypes.CDLL(_LAUNCH_SERVICES)
+        keyboard = skylight.SLPSGetKeyFocusProcess
+        keyboard.argtypes = (ctypes.POINTER(_Serial), ctypes.POINTER(ctypes.c_uint32))
+        front = skylight._SLPSGetFrontProcess
+        front.argtypes = (ctypes.POINTER(_Serial),)
+        pid_of = services.GetProcessPID
+        pid_of.argtypes = (ctypes.POINTER(_Serial), ctypes.POINTER(ctypes.c_int32))
+        put_on, take_off = skylight.SLPSAddToPermittedFrontPSNList, skylight.SLPSRemoveFromPermittedFrontPSNList
+        put_on.argtypes = take_off.argtypes = (ctypes.POINTER(_Serial),)
+        for call in (keyboard, front, pid_of, put_on, take_off):
+            call.restype = ctypes.c_int32
+        read = launch._LSCopyMetaApplicationInformationItem
+        read.argtypes, read.restype = (ctypes.c_int32, ctypes.c_void_p), ctypes.c_void_p
+        count, release = services.CFArrayGetCount, services.CFRelease
+        count.argtypes, count.restype = (ctypes.c_void_p,), ctypes.c_long
+        release.argtypes, release.restype = (ctypes.c_void_p,), None
+        key = ctypes.c_void_p.in_dll(launch, "_kLSPermittedFrontASNsArrayKey")
+
+        def listed():
+            apps = read(-2, key)                 # -2: this login session
+            if not apps:
+                return 0
+            try:
+                return count(apps)
+            finally:
+                release(apps)
+
+        _KEYBOARD_CALLS = (keyboard, front, pid_of, put_on, take_off, listed)
+    return _KEYBOARD_CALLS
+
+
+def _agent_screen_keyboard_watch(serials):
+    """Tell the child that watches the list which of your apps are on it now
+    (none: an empty line). It is started at the first use, in a session of its
+    own, so it is still there to empty the list when this process is ended. A
+    built app has no Python to start it with: there the click is made without
+    the child."""
+    global _KEYBOARD_CHILD
+    try:
+        if _KEYBOARD_CHILD is None or _KEYBOARD_CHILD.poll() is not None:
+            from ... import IS_COMPILED
+            if IS_COMPILED:
+                return
+            _KEYBOARD_CHILD = subprocess.Popen(
+                [sys.executable, "-I", "-S", "-c", _KEYBOARD_WATCH, str(_KEYBOARD_LIMIT), _SKYLIGHT],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True)
+        _KEYBOARD_CHILD.stdin.write((" ".join(f"{high} {low}" for high, low in serials) + "\n").encode())
+        _KEYBOARD_CHILD.stdin.flush()
+    except OSError as error:
+        logger.warning("Agent screen: the child that watches the keyboard list is not there: %s", error)
+
+
+def _agent_screen_keyboard_hold(agent_pids):
+    """Before a click on the Agent screen: keep the keyboard with your own apps
+    (the part above). Gives the apps put on the list, for
+    _agent_screen_keyboard_free. An app of the agent is never put on it. Raised
+    when macOS took none of yours: the click is then not made."""
+    keyboard, front, pid_of, put_on, _, listed = _agent_screen_keyboard_calls()
+    if listed():
+        return []                # the list is in use: it is not ours to change
+    yours = []
+    for who in (lambda serial: keyboard(ctypes.byref(serial), ctypes.byref(ctypes.c_uint32())),
+                lambda serial: front(ctypes.byref(serial))):
+        serial, pid = _Serial(), ctypes.c_int32()
+        if (who(serial) == 0 and pid_of(ctypes.byref(serial), ctypes.byref(pid)) == 0
+                and pid.value not in agent_pids and (serial.high, serial.low) not in yours):
+            yours.append((serial.high, serial.low))
+    if not yours:
+        return []                # no app of yours is in front: there is no typing to keep
+    _agent_screen_keyboard_watch(yours)
+    held = [serial for serial in yours if put_on(ctypes.byref(_Serial(*serial))) == 0]
+    if not held:
+        _agent_screen_keyboard_watch([])
+        raise RuntimeError("macOS did not keep the keyboard with your own app, so the click was not made")
+    return held
+
+
+def _agent_screen_keyboard_free(held):
+    """After the click: your apps come off the list, and it is empty as before."""
+    if held:
+        take_off = _agent_screen_keyboard_calls()[4]
+        for serial in held:
+            take_off(ctypes.byref(_Serial(*serial)))
+        _agent_screen_keyboard_watch([])
+
+
+def _agent_screen_popups(pid):
+    """The menus and other pop-ups an app shows now: the ids of its windows
+    above the layer of normal windows."""
+    listed = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID) or []
+    return {int(about[kCGWindowNumber]) for about in listed
+            if int(about.get(kCGWindowOwnerPID, -1)) == pid and int(about.get(kCGWindowLayer, 0)) > 0}
+
+
 class ControllerService:
     def __init__(self, stop_event=None):
         """Initialize the Controller Service"""
@@ -81,6 +348,7 @@ class ControllerService:
         # the person's pointer and keyboard are never touched. Off by default:
         # the main screen. The controller view sets it from the run's `control`.
         self.agent_screen = False
+        self._agent_screen_keys = {}   # per app there: the window made key in it (_click_on_agent_screen)
 
         trusted = AXIsProcessTrusted()
         if not trusted:
@@ -153,12 +421,13 @@ class ControllerService:
         Full click sequence with ONE event source (proven working approach):
         force-focus target app → warp cursor → move event → click down/up.
 
-        Not in an Agent screen run: the click is not hooked to the Agent screen
-        yet. It is raised here so that it can never fall through to the real
-        pointer.
+        In an Agent screen run the click is made on the Agent screen instead
+        (_click_on_agent_screen): the same point and count, the agent's mouse
+        there first. It never falls through to the real pointer.
         """
         if self.agent_screen:
-            raise RuntimeError("left_click does not work on the Agent screen yet")
+            self._click_on_agent_screen(x, y, click_count)
+            return
 
         self._force_focus_target_app()
 
@@ -207,13 +476,13 @@ class ControllerService:
         """
         Full right-click sequence with ONE event source.
 
-        Not in an Agent screen run: the Agent screen sends no right click. A
-        menu it opens in an app that is not in front takes the person's
-        keyboard for as long as it is open (Mac_CUA.rs, `press`). It is
-        raised here so that it can never fall through to the real pointer.
+        In an Agent screen run the right click is made on the Agent screen
+        instead (_click_on_agent_screen), the agent's mouse there first. It
+        never falls through to the real pointer.
         """
         if self.agent_screen:
-            raise RuntimeError("right_click does not work on the Agent screen yet")
+            self._click_on_agent_screen(x, y, right=True)
+            return
 
         self._force_focus_target_app()
 
@@ -298,6 +567,79 @@ class ControllerService:
         CGEventSetIntegerValueField(up, kCGMouseEventClickState, 1)
         CGEventSetLocation(up, point)
         CGEventPost(kCGHIDEventTap, up)
+
+    # ---- Agent screen: the click there (the part "Agent screen" above the class).
+    # The Agent screen itself (agent_screen/mac/service.py) only makes the display
+    # and draws the agent's mouse in the app's live views.
+
+    def _click_on_agent_screen(self, x, y, clicks=1, right=False):
+        """An Agent screen run: `clicks` clicks of the left button at a point of
+        the Agent screen (2 is a double click, 3 a triple click), or a right
+        click, in the points all screens share, as the scan's boxes are.
+
+        First the agent's mouse in the app's live views travels to the point
+        and presses there (agent_screen().mouse_to: half a second), and the
+        click goes out while it is down; then it comes up again, as on
+        Windows. A Stop meanwhile sends nothing. The click goes to the window
+        of the agent's apps at the point (_agent_screen_window_at), as events
+        handed to its app: your pointer does not move and nothing comes in
+        front. A menu the click opens does not get your keyboard (the part
+        "the keyboard stays with you" above the class). Raised, with the
+        reason, when it was not made."""
+        from ...agent_screen.mac.service import agent_screen
+        screen = agent_screen()
+        pressed = time.monotonic() + screen.mouse_to(x, y)
+        held = []
+        try:
+            while time.monotonic() < pressed:
+                if self.stop_event and self.stop_event.is_set():
+                    raise RuntimeError("Stopped by user")
+                time.sleep(0.02)
+            pids = screen.pids()
+            found = _agent_screen_window_at(screen.place, pids, x, y)
+            if found is None:
+                raise RuntimeError(f"no window of the agent's apps is at {x:.0f},{y:.0f} on the Agent screen")
+            window, pid, layer, left, top = found
+            held = _agent_screen_keyboard_hold(pids)     # from here the agent's app is refused the keyboard
+            shown = _agent_screen_popups(pid) if right else set()
+            # A menu or another pop-up (layer above 0) is left as it is: its app follows it already.
+            if layer == 0 and not (self._agent_screen_keys.get(pid) == window
+                                   and ax_attr(AXUIElementCreateApplication(pid), "AXFrontmost") is not False):
+                _agent_screen_make_key(pid, window)
+                self._agent_screen_keys[pid] = window
+            where = _agent_screen_calls()[0]
+            source, point = self._quartz_source(), CGPointMake(float(x), float(y))
+            down, up, button = ((kCGEventRightMouseDown, kCGEventRightMouseUp, kCGMouseButtonRight) if right
+                                else (kCGEventLeftMouseDown, kCGEventLeftMouseUp, kCGMouseButtonLeft))
+            count = 1 if right else clicks
+            for click in range(1, count + 1):
+                for kind in (down, up):
+                    event = CGEventCreateMouseEvent(source, kind, point, button)
+                    if event is None:
+                        raise RuntimeError("macOS made no mouse event")
+                    CGEventSetIntegerValueField(event, kCGMouseEventClickState, click)
+                    CGEventSetIntegerValueField(event, _FIELD_BUTTON, button)
+                    CGEventSetIntegerValueField(event, _FIELD_WINDOW, window)
+                    where(event.__c_void_p__(), _Point(x - left, y - top))   # the point inside the window
+                    CGEventSetFlags(event, 0)                                # no modifier key held
+                    CGEventPostToPid(pid, event)
+                    if kind == down:
+                        time.sleep(0.03)                     # a real click has one
+                if click < count:
+                    time.sleep(0.08)                         # well inside the double click time
+            # The keyboard is held until the app has taken the click: it has
+            # answered a question put after it, and a right click's menu shows.
+            waited = time.monotonic() + _KEYBOARD_WAIT
+            app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, _KEYBOARD_WAIT)
+            ax_attr(app, "AXRole")
+            while right and time.monotonic() < waited and not (_agent_screen_popups(pid) - shown):
+                time.sleep(0.01)
+        finally:
+            try:
+                _agent_screen_keyboard_free(held)
+            finally:
+                screen.mouse_up()    # after a failure or a Stop too, or the arrow stays down
 
     # ------------------------------------------------------------------
     # Click coordinate calculation
@@ -407,7 +749,9 @@ class ControllerService:
                 return {"status": "error", "action": "click", "index": index,
                         "message": f"Element is hidden (clipped by '{clipped_by}'). Scroll to make it visible first."}
 
-            if visibility.startswith('partial'):
+            # On the Agent screen every click is the agent's mouse at the point
+            # (_click_on_agent_screen), a partly shown element's too.
+            if visibility.startswith('partial') and not self.agent_screen:
                 ax_el = element_info.get('ax_element')
                 if ax_el:
                     try:
