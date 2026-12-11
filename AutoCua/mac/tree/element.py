@@ -2689,23 +2689,26 @@ def _agent_screen_is_browser(pid):
 def _agent_screen_prepare(screen, pids):
     """Scan phase 1 on the Agent screen, as prepare_scan is for the person's
     screen: what can change the picture runs before the picture is taken. Gives
-    the agent's apps with a window on show there, the app in front first.
+    the agent's app in front there, in a list: empty when none has a window on
+    show.
 
-    Only the apps the Agent screen started are read (`pids`), and only when
-    macOS's window list has a window of theirs there: the elements of a window
-    of the person's that lies there for a moment are never read. No app is
-    brought in front: prepare_scan activates the top app, and that would take
-    the person's keyboard."""
+    One app is read, as prepare_scan reads the app on top: the words the OCR
+    reads may come from an app behind, an element never. It is an app the Agent
+    screen started (`pids`), the one whose window is in front of theirs in
+    macOS's window list: the elements of a window of the person's that lies
+    there for a moment are never read. No app is brought in front: prepare_scan
+    activates the top app, and that would take the person's keyboard."""
     _, stack = _find_topmost_app_on_screen(screen)
     apps = []
     for window in stack:                    # the windows there, front to back
         pid = window["pid"]
-        if pid in pids and all(app["pid"] != pid for app in apps):
+        if pid in pids:                     # the agent's app in front: the one that is read
             app_ax = AXUIElementCreateApplication(pid)
             # Hang guard, as prepare_scan's: scan_elements lifts it.
             AXUIElementSetMessagingTimeout(app_ax, 1.0)
             apps.append({"pid": pid, "name": window["name"], "frame": window["frame"], "app_ax": app_ax,
                          "is_browser": _agent_screen_is_browser(pid), "windows": None, "matched": []})
+            break
 
     # A browser publishes its whole tree only with this switch. prepare_scan
     # sets it on every app; here it is set on a browser only: it changes how
@@ -2817,9 +2820,7 @@ def _agent_screen_cover(results, screen, stack):
     The pass counts every window of macOS's list as a cover, by its frame. A
     window that shows nothing is in that list too: TextEdit keeps one, 280 x
     168, with one button ("Siri Waveform Orb"). It lay over Calculator's keys,
-    and the pass dropped 8, 9 and the multiply and divide keys (measured). The
-    scan of the person's screen reads one app; this one reads all of the
-    agent's, so one app's windows lie over another's."""
+    and the pass dropped 8, 9 and the multiply and divide keys (measured)."""
     system = AXUIElementCreateSystemWide()
     read = {e["_pid"] for e in results}
     # Hang guard. On this element the limit is the whole process's, so it is
@@ -2850,10 +2851,10 @@ def _agent_screen_collect(screen, apps):
     screen: it only reads, so it runs beside the OCR. Gives (the elements, the
     windows that show there front to back, as _build_full_occluder_stack's).
 
-    Every app of the agent with a window there is read, each by the rules
-    collect_elements has for the one app it reads: the window in front by its
-    own frame and then the app's other windows, or all of them by the screen
-    when macOS's front window is none of the app's own (a sheet). The person's
+    The agent's app in front is read (`apps` holds that one), by the rules
+    collect_elements has for the app it reads: the window in front by its own
+    frame and then the app's other windows, or all of them by the screen when
+    macOS's front window is none of the app's own (a sheet). The person's
     menu bar, status items, desktop and Dock are not read: they are not the
     agent's."""
     if not apps:
@@ -2920,9 +2921,10 @@ class AgentScreenScanner(UIElementScanner):
     scanner's own code, unchanged: scan_elements here runs its steps on the
     Agent screen's place and picture.
 
-    Only the apps the Agent screen started are read (_agent_screen_prepare),
-    all of them that have a window there. No app is brought in front, and the
-    person's menu bar, desktop and Dock are not read.
+    One app is read, as on the person's screen: the app in front there, of
+    those the Agent screen started (_agent_screen_prepare). The words the OCR
+    reads may come from an app behind it, an element never. No app is brought
+    in front, and the person's menu bar, desktop and Dock are not read.
 
     The app's screen box does not get the scan's picture: it gets the Agent
     screen live (`AgentScreen.watch`), from the moment the scanner is made."""
@@ -2934,9 +2936,9 @@ class AgentScreenScanner(UIElementScanner):
         self.agent_screen.watch(frontend_callback)
 
     def scan_elements(self):
-        """Read the Agent screen: the elements of the agent's apps on it, and
-        its picture with their boxes. The steps and their order are those of
-        UIElementScanner.scan_elements."""
+        """Read the Agent screen: the elements of the agent's app in front on
+        it, and its picture with their boxes. The steps and their order are
+        those of UIElementScanner.scan_elements."""
         self.element_tree, self.menu_bar_tree, self.second_layer_tree = [], [], []
         self.elements_mapping, self.elements_to_draw, self.found_elements = {}, [], {}
         self.element_index = 0
@@ -3005,8 +3007,9 @@ class AgentScreenScanner(UIElementScanner):
                 AXUIElementSetMessagingTimeout(app["app_ax"], 0)
 
         # The OCR reads the whole picture, the menu bar along its top too. Only
-        # the words in a window of the agent's apps are elements: a line stays
-        # when the window on top at its middle is one of theirs.
+        # the words in a window of the agent's apps are elements, those of an
+        # app behind the one in front too: a line stays when the window on top
+        # at its middle is one of theirs.
         mine = []
         for line in self.ocr_words:
             cx, cy = (line["left"] + line["right"]) / 2, (line["top"] + line["bottom"]) / 2
