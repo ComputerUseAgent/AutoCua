@@ -1966,14 +1966,14 @@ def get_screenshot():
 
 @app.route('/api/agent_screen/live')
 def agent_screen_live():
-    """The second screen (Agent screen) as it is now, as a film, for the page's
+    """The Agent screen as it is now, as a film, for the page's
     big live view (container/screen/live_view.js): JPEG pictures on one
     request that stays open, each taking the place of the one before it
     (multipart/x-mixed-replace, which an <img> shows). On a request of its own
     so the pictures do not ride on the stream that drives the page
     (DesktopWindow). `edge` is how many pixels the view's longer side can show.
 
-    Only while a run has made the second display: asking never makes one. On
+    Only while a run has made the Agent screen: asking never makes one. On
     macOS and Windows; elsewhere the page shows the screen box's own pictures."""
     from flask import request, Response
     one = None
@@ -2007,7 +2007,7 @@ def agent_screen_live():
             for jpeg in film:
                 yield jpeg + b"\r\n" + head
         finally:
-            film.close()   # the page left: the second display goes back to its own pace
+            film.close()   # the page left: the Agent screen goes back to its own pace
 
     return Response(pictures(), mimetype='multipart/x-mixed-replace; boundary=frame',
                     headers={'Cache-Control': 'no-store'})
@@ -2015,10 +2015,10 @@ def agent_screen_live():
 
 @app.route('/api/agent_screen/opened')
 def agent_screen_opened():
-    """What is open on the second screen (Agent screen), for the list beside the
+    """What is open on the Agent screen, for the list beside the
     page's big live view (container/screen/live_view.js): {"apps": [names]},
-    the apps started there that still run. Empty while there is no second
-    display: asking never makes one. On macOS and Windows."""
+    the apps started there that still run. Empty while there is no Agent
+    screen: asking never makes one. On macOS and Windows."""
     apps = []
     if IS_MAC or IS_WINDOWS:
         try:
@@ -2430,7 +2430,7 @@ def _start_agent_run(data, via=None, hooks=None):
         speed = (data.get('speed') or 'quality').strip().lower()   # ⚡/✨ toggle
         # Agent screen (the chat box's picker, strip_picker.js): Computer use works on
         # a second desktop of its own (AutoCua/agent_screen/windows) or, on a
-        # Mac, on a second display of its own (AutoCua/agent_screen/mac), so the
+        # Mac, on a display of its own (AutoCua/agent_screen/mac), so the
         # user keeps their screen, mouse and keyboard. Linux has none so far:
         # there the run is refused, never run on the screen.
         agent_screen_asked = (data.get('control') or '').strip().lower() == 'agent_screen'
@@ -2881,7 +2881,7 @@ def _start_agent_run(data, via=None, hooks=None):
 
         # Return the chat session id so a brand-new chat's id reaches the frontend,
         # and the run's id: its video finds its turn in the chat by it. `control`
-        # says where the run works: on the second screen (Agent screen) the page
+        # says where the run works: on the Agent screen the page
         # marks the tool box LIVE (container/screen/live_view.js).
         return jsonify({'status': 'started', 'session_id': chat_session_id, 'run_id': current_session_id,
                         'control': 'agent_screen' if agent_screen_run else 'full'})

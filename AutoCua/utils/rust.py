@@ -83,13 +83,6 @@ else:
 
 # Directories under an agent's folder that hold no crate sources.
 _NOT_SOURCE = {"target", "tests", "scratchpad", "__pycache__"}
-# A .rs under an agent's folder that the walk below leaves out: what the Mac
-# controller's tools do on Agent screen's second display (mac/controller/tool).
-# It is no source of the crate: rustc builds it into the Agent screen program with
-# agent_screen/mac/Mac_CUA.rs, which takes it in (agent_screen/mac/service.py
-# builds that). Counted here, a newer copy of it would call the module stale
-# on every start, and no build of the crate would ever bring it up to date.
-_NOT_OF_THE_CRATE = {"agent_screen_tools.rs"}
 
 
 def _rust_sources():
@@ -108,8 +101,8 @@ def _rust_sources():
             if entry.name in _NOT_SOURCE:
                 continue
             if entry.is_dir():
-                yield from (source for source in entry.rglob("*.rs") if source.name not in _NOT_OF_THE_CRATE)
-            elif entry.suffix == ".rs" and entry.name not in _NOT_OF_THE_CRATE:
+                yield from entry.rglob("*.rs")
+            elif entry.suffix == ".rs":
                 yield entry
 
 

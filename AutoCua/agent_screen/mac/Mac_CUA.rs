@@ -1,4 +1,4 @@
-//! Second Mac: a second display for the agent, inside your own Mac session.
+//! Agent screen: a display of its own for the agent, inside your own Mac session.
 //!
 //! macOS takes it for a real monitor: it has its own menu bar, wallpaper and
 //! Space, and windows live on it. No screen shows it. It is seen in the
@@ -19,8 +19,7 @@
 //! through Accessibility, then it is shown. A file is handed to it after
 //! that. Seen with Calculator, TextEdit, Dictionary and Font Book: no window
 //! of theirs was on your screen at any moment and none was in front. A
-//! watcher looks for both, and the reports of --shot, --scan and
-//! --computer-use say what it saw.
+//! watcher looks for both, and the report of --shot says what it saw.
 //!   - A later window that is no document (About, Settings, a dialog) comes
 //!     up on your screen first and is moved within about 0.1 seconds.
 //!   - The file is handed over with an Apple event, which macOS allows per
@@ -46,9 +45,8 @@
 //!
 //! This file only makes the Agent screen: the display, the apps on it, its
 //! pictures and the viewer. What the controller's tools do on it (clicks,
-//! keys, typed text, the scan, their orders for --serve and their self-test)
-//! is not in this file: it is in AutoCua/mac/controller/tool/agent_screen_tools.rs,
-//! which is taken in at the end of this file when the program is built.
+//! keys, typed text, the scan) is not in this file: as on Windows, each tool
+//! does it in its own file under AutoCua/mac.
 //!
 //! The agent's mouse is not in this file either. macOS has one real pointer
 //! and it stays with you, so the agent's own is only drawn, and the app
@@ -74,18 +72,16 @@
 //!
 //! Permissions, for the app this runs in (Terminal, VS Code, AutoCua), in
 //! System Settings > Privacy & Security: Screen Recording for the pictures,
-//! Accessibility for moving windows, for the scan and for reading back. It
-//! never asks for one: it says in words what is missing.
+//! Accessibility for moving windows. It never asks for one: it says in
+//! words what is missing.
 //!
 //! It stands on parts of macOS that Apple does not document or wants
 //! replaced, so a later macOS can change them: CGVirtualDisplay, the old
-//! NSWorkspace start calls and CGDisplayCreateImage, and in the tools' file
-//! event field 51 with CGEventSetWindowLocation and SLPSPostEventRecordTo.
-//! Each is named where it is used. Checked on macOS 27.0.1, Apple Silicon.
+//! NSWorkspace start calls and CGDisplayCreateImage. Each is named where it
+//! is used. Checked on macOS 27.0.1, Apple Silicon.
 //!
-//! Standalone: this file and the tools' file named above, the Rust standard
-//! library and macOS's own frameworks. No crates, no cargo, no Python. macOS
-//! only.
+//! Standalone: this one file, the Rust standard library and macOS's own
+//! frameworks. No crates, no cargo, no Python. macOS only.
 //!
 //! Build, from the root of the checkout:
 //!     mkdir -p AutoCua/agent_screen/mac/build
@@ -93,34 +89,21 @@
 //!
 //! Run:
 //!     AutoCua/agent_screen/mac/build/Mac_CUA
-//!         Make the second display, start Calculator on it, and show it live
+//!         Make the Agent screen, start Calculator on it, and show it live
 //!         in a window on your screen. Closing the window ends everything
 //!         that runs on it. NOT RUN YET with the window in front: so far it
 //!         was only opened with --back.
 //!     AutoCua/agent_screen/mac/build/Mac_CUA --shot shot.png
 //!         The same, but save one screenshot of it, print a report and exit.
-//!     AutoCua/agent_screen/mac/build/Mac_CUA --computer-use
-//!         The self-test of the tools' file. Computer use on it with no
-//!         mouse and no keyboard of yours: scan
-//!         Calculator and TextEdit with Accessibility, click, type, press
-//!         keys, turn the wheel, scan again. Its pictures are cu_1_scan.png
-//!         and cu_2_after.png. With --back the viewer window is open behind
-//!         your windows while it runs.
-//!     AutoCua/agent_screen/mac/build/Mac_CUA --run APP --scan scan.png
-//!         Start APP on it and save the scan of the tools' file: what Accessibility
-//!         finds to click or type in, numbered on a picture, and print the
-//!         list.
 //!     AutoCua/agent_screen/mac/build/Mac_CUA --serve
 //!         For another program. No app and no window: every new picture of
 //!         it goes out on stdout, and a line "run APP" on stdin starts APP
-//!         on it. The other orders are the controller tools' (a click, a
-//!         scan, typed text: see `Tools::order` in the tools' file). Every
-//!         order is answered. It ends when stdin closes. The messages are
-//!         those of Win_CUA.rs.
+//!         on it. Every order is answered. It ends when stdin closes. The
+//!         messages are those of Win_CUA.rs.
 //!
 //!     --run APP     start APP on it instead of Calculator: its name or the
 //!                   path of its .app (can repeat)
-//!     --wait SEC    seconds the apps get before --shot or --scan (default 3)
+//!     --wait SEC    seconds the apps get before --shot (default 3)
 //!     --size WxH    its size in points (default: the size of your main screen)
 //!     --retina      two pixels a point, as on a Retina screen
 //!     --display ID  use a display that is on already instead of making one
@@ -132,7 +115,6 @@
 
 #![allow(non_snake_case)] // the file keeps the name of the Windows one beside it
 
-use std::collections::HashSet;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::io::{BufRead, Write};
 use std::os::unix::process::CommandExt;
@@ -144,27 +126,25 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const NAME: &str = "AutoCua second display"; // its name in System Settings > Displays
+const NAME: &str = "AutoCua Agent screen"; // its name in System Settings > Displays
 const FRAME_INTERVAL: Duration = Duration::from_millis(250); // between two pictures for the viewer
 const WATCHED_INTERVAL: Duration = Duration::from_millis(40); // the same while --serve's pictures are watched as a film
 /// The word this program is started with a second time, to be the guard of its apps.
 const GUARD_WORD: &str = "--guard";
 
-const USAGE: &str = "Second Mac: a second display for the agent.
+const USAGE: &str = "Agent screen: a display of its own for the agent.
 
-Mac_CUA [--shot PNG] [--computer-use] [--run APP] [--scan PNG] [--wait SEC] [--serve]
+Mac_CUA [--shot PNG] [--run APP] [--wait SEC] [--serve]
         [--size WxH] [--retina] [--display ID] [--back]
 
   --shot PNG       save one screenshot and exit
-  --computer-use   scan and act on Calculator and TextEdit there
   --run APP        app to start on it, by its name or the path of its .app (can repeat)
-  --scan PNG       save the agent's scan of it and exit
-  --wait SEC       seconds before --shot or --scan (default 3)
-  --serve          for another program: pictures out on stdout, \"run APP\" and \"click X Y\" lines in on stdin
+  --wait SEC       seconds before --shot (default 3)
+  --serve          for another program: pictures out on stdout, \"run APP\" lines in on stdin
   --size WxH       its size in points (default: the size of your main screen)
   --retina         two pixels a point
   --display ID     use a display that is on already instead of making one
-  --back           open the live window behind your other windows (with --computer-use: watch it there)
+  --back           open the live window behind your other windows
 
 A picture given as a file name only is saved in the debug folder at the root.";
 
@@ -302,12 +282,6 @@ struct ResourceUse {
     disk_written: u64,
 }
 
-/// CFArrayCallBacks and CFDictionary's two: tables of macOS that are only ever pointed at.
-#[repr(C)]
-struct Table {
-    _private: [u8; 0],
-}
-
 #[link(name = "objc")]
 extern "C" {
     fn objc_getClass(name: *const c_char) -> Id;
@@ -404,8 +378,6 @@ extern "C" {
     fn CGBitmapContextCreate(data: *mut c_void, width: usize, height: usize, bits_per_component: usize,
                              bytes_per_row: usize, space: Id, bitmap_info: u32) -> Id;
     fn CGContextDrawImage(context: Id, rect: Rect, image: Id);
-    fn CGContextSetRGBStrokeColor(context: Id, red: f64, green: f64, blue: f64, alpha: f64);
-    fn CGContextSetRGBFillColor(context: Id, red: f64, green: f64, blue: f64, alpha: f64);
 
     fn CGEventCreate(source: Id) -> Id;
     fn CGEventGetLocation(event: Id) -> Point;
@@ -547,20 +519,14 @@ unsafe fn private_function(name: &str) -> Option<*mut c_void> {
     if found.is_null() { None } else { Some(found) }
 }
 
-/// The same, as an error in words when it is missing.
-unsafe fn needed_function(name: &str, what_for: &str) -> Res<*mut c_void> {
-    private_function(name).ok_or(format!("this macOS has no {name}: {what_for}"))
-}
-
 /// Ctrl+C in the terminal, "kill", or the terminal's window closed: this program then ends
 /// its apps and lets the display go.
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 /// What Ctrl+C, "kill" and a closed terminal window run in this program: it raises the flag.
 /// After a closed terminal window (SIGHUP) nothing takes what the program prints, and a
-/// print that fails breaks the thread that prints. Seen with --computer-use --back: the
-/// program ended with two panics, and only the guard ended its apps. So from then on
-/// what it prints goes nowhere.
+/// print that fails breaks the thread that prints. Seen: the program ended with two
+/// panics, and only the guard ended its apps. So from then on what it prints goes nowhere.
 unsafe extern "C" fn interrupted(signal: i32) {
     INTERRUPTED.store(true, Ordering::SeqCst);
     if signal == SIGHUP {
@@ -587,17 +553,6 @@ unsafe extern "C" fn watched(signal: i32) {
 /// What is said when the flag ended a run. Such a run ends with code 1 in every mode.
 const STOPPED: &str = "stopped by Ctrl+C or kill";
 
-/// The live window of --computer-use --back was closed while the agent acted.
-static WINDOW_CLOSED: AtomicBool = AtomicBool::new(false);
-
-/// Why the agent has to stop before its next step, when it has to.
-fn stop_asked() -> Option<&'static str> {
-    if INTERRUPTED.load(Ordering::SeqCst) {
-        return Some("Ctrl+C or kill");
-    }
-    if WINDOW_CLOSED.load(Ordering::SeqCst) { Some("the live window was closed") } else { None }
-}
-
 /// Where a picture is saved. A name with a folder is used as it is. A file
 /// name only goes, for now, to the debug folder at the root of the checkout:
 /// the first folder above this program that holds AutoCua/agent_screen. When
@@ -620,7 +575,7 @@ fn picture_path(name: &str) -> Res<PathBuf> {
 
 // ---------------------------------------------------------------- the display
 
-/// The second display. macOS keeps it while `object` lives, and takes it away
+/// The Agent screen. macOS keeps it while `object` lives, and takes it away
 /// when this program ends, however it ends (Ctrl+C, a crash).
 struct Display {
     object: Id,
@@ -641,14 +596,14 @@ unsafe fn displays() -> Vec<u32> {
     ids[..(count as usize).min(ids.len())].to_vec()
 }
 
-/// Make the second display: `width` by `height` points, and with `retina`
+/// Make the Agent screen: `width` by `height` points, and with `retina`
 /// two pixels to a point. It is there for the rest of macOS a moment later,
 /// to the right of the main screen until `place_at_corner` moves it.
 unsafe fn make_display(width: u32, height: u32, retina: bool) -> Res<Display> {
     for needed in ["CGVirtualDisplay", "CGVirtualDisplayDescriptor", "CGVirtualDisplaySettings",
                    "CGVirtualDisplayMode"] {
         if class(needed).is_null() {
-            return Err(format!("this macOS has no {needed}: it cannot make a second display this way"));
+            return Err(format!("this macOS has no {needed}: it cannot make the Agent screen this way"));
         }
     }
     let scale = if retina { 2 } else { 1 };
@@ -672,7 +627,7 @@ unsafe fn make_display(width: u32, height: u32, retina: bool) -> Res<Display> {
     let object = msg!(Id; msg!(Id; class("CGVirtualDisplay"), "alloc"), "initWithDescriptor:", about => Id);
     msg!((); about, "release");
     if object.is_null() {
-        return Err("macOS did not make the second display".to_string());
+        return Err("macOS did not make the Agent screen".to_string());
     }
     let display = Display { object, id: msg!(u32; object, "displayID") };
 
@@ -686,20 +641,20 @@ unsafe fn make_display(width: u32, height: u32, retina: bool) -> Res<Display> {
     msg!((); settings, "release");
     msg!((); mode, "release");
     if !applied {
-        return Err(format!("macOS did not take {width}x{height} for the second display"));
+        return Err(format!("macOS did not take {width}x{height} for the Agent screen"));
     }
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while !displays().contains(&display.id) {
         if Instant::now() >= deadline {
-            return Err("the second display did not come on".to_string());
+            return Err("the Agent screen did not come on".to_string());
         }
         pump(0.05);
     }
     Ok(display)
 }
 
-/// Put the second display's top left on the main screen's bottom right. The
+/// Put the Agent screen's top left on the main screen's bottom right. The
 /// two then touch at one point only, and a pointer that runs into the edge
 /// of the main screen stays on the main screen.
 unsafe fn place_at_corner(display: u32) -> Res<()> {
@@ -707,21 +662,21 @@ unsafe fn place_at_corner(display: u32) -> Res<()> {
     let (x, y) = ((main.origin.x + main.size.width) as i32, (main.origin.y + main.size.height) as i32);
     let mut config: Id = null_mut();
     if CGBeginDisplayConfiguration(&mut config) != 0 {
-        return Err("macOS did not let the second display be moved".to_string());
+        return Err("macOS did not let the Agent screen be moved".to_string());
     }
     if CGConfigureDisplayOrigin(config, display, x, y) != 0 {
         CGCancelDisplayConfiguration(config);
-        return Err("macOS did not let the second display be moved".to_string());
+        return Err("macOS did not let the Agent screen be moved".to_string());
     }
     if CGCompleteDisplayConfiguration(config, FOR_THIS_PROGRAM) != 0 {
-        return Err("macOS did not move the second display".to_string());
+        return Err("macOS did not move the Agent screen".to_string());
     }
     pump(0.3); // the move reaches the rest of macOS
     // macOS may put a display somewhere else than it was asked to ("as close as possible",
     // its header says), so the place is read back.
     let now = CGDisplayBounds(display).origin;
     if now.x != x as f64 || now.y != y as f64 {
-        return Err(format!("macOS put the second display at {:.0},{:.0}, not at the corner {x},{y} it was asked for",
+        return Err(format!("macOS put the Agent screen at {:.0},{:.0}, not at the corner {x},{y} it was asked for",
                            now.x, now.y));
     }
     Ok(())
@@ -1261,7 +1216,7 @@ unsafe fn place(display: u32, windows: &[Cf]) {
     }
 }
 
-/// Start a NEW copy of an app straight onto the second display, with files
+/// Start a NEW copy of an app straight onto the Agent screen, with files
 /// to open or none. The app is given by its name or by the path of its .app.
 /// Gives its process id.
 ///
@@ -1304,7 +1259,7 @@ unsafe fn start(display: u32, app: &str, files: &[&str]) -> Res<i32> {
         // One copy per profile folder: a second start would hand itself to the copy that
         // runs here already and end. That copy is the answer.
         if let Some(runs) = started_apps().iter().rev().find(|app| app.name == name && alive(&app.process)) {
-            eprintln!("{name} runs on the second display already (process {}): no second copy", runs.process.pid);
+            eprintln!("{name} runs on the Agent screen already (process {}): no second copy", runs.process.pid);
             return Ok(runs.process.pid);
         }
     }
@@ -1313,7 +1268,7 @@ unsafe fn start(display: u32, app: &str, files: &[&str]) -> Res<i32> {
         opened.push(Path::new(file).canonicalize().map_err(|_| format!("there is no file {}", quote(file)))?);
     }
     if AXIsProcessTrusted() == 0 {
-        return Err(format!("{name} was not started: its windows are moved onto the second display through \
+        return Err(format!("{name} was not started: its windows are moved onto the Agent screen through \
                             Accessibility, and that is not allowed for the app this runs in \
                             (System Settings > Privacy & Security > Accessibility)"));
     }
@@ -1428,7 +1383,7 @@ unsafe fn start_hidden(display: u32, path: &Path, name: &str, files: &[PathBuf])
 }
 
 /// One round of the keeper. A window a started app opens later has to be on
-/// the second display too. A new document comes up there by itself, as a
+/// the Agent screen too. A new document comes up there by itself, as a
 /// tab (see APP_SETTINGS). Any other new window (About, Settings, a dialog)
 /// comes up on your screen, wherever the app's other windows are (seen). So
 /// any window on show of a started app that lies on a screen of yours is
@@ -1462,26 +1417,26 @@ unsafe fn keep(display: u32, windows: &[Window]) {
 /// How many rounds a window of yours that will not move is tried before it is left alone.
 const HOME_TRIES: u32 = 5;
 
-/// Windows of yours that were found on the second display and would not move: window id, rounds tried.
+/// Windows of yours that were found on the Agent screen and would not move: window id, rounds tried.
 static STRAYS: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
 
-/// The other half of the keeper. The second display is the agent's alone: a
+/// The other half of the keeper. The Agent screen is the agent's alone: a
 /// window of an app this program did not start is yours, and has no place on
 /// it. It gets there all the same, three ways (all seen, 2026-11-29):
 ///   - macOS opens a new app's window on the display it holds for the current
-///     one, the one with the live menu bar. That is the second display once an
+///     one, the one with the live menu bar. That is the Agent screen once an
 ///     app of the agent was in front for a moment and nothing of yours took
 ///     the front back with a window: a browser comes in front by itself when
 ///     it starts (Brave), and then every app you opened came up there until
-///     the second display was gone;
+///     the Agent screen was gone;
 ///   - you open an app the agent has open too: macOS goes to the copy that
 ///     runs, the agent's, and the current display goes with it;
-///   - an app comes up where its window last was, and that was on the second
-///     display when the agent used it last (Dictionary).
-/// So every ordinary window on show on the second display that is not of a
+///   - an app comes up where its window last was, and that was on the Agent
+///     screen when the agent used it last (Dictionary).
+/// So every ordinary window on show on the Agent screen that is not of a
 /// started app, nor of something such an app started, is moved to a screen of
 /// yours through Accessibility: the screen your pointer is on, to the place it
-/// had on the second display, made smaller when it does not fit there. It is
+/// had on the Agent screen, made smaller when it does not fit there. It is
 /// not brought in front and nothing else of your app is touched. One that will
 /// not move is tried HOME_TRIES rounds and then left.
 unsafe fn send_home(display: u32, windows: &[Window]) {
@@ -1526,7 +1481,7 @@ unsafe fn send_home(display: u32, windows: &[Window]) {
                 let value = Cf(AXValueCreate(AX_SIZE, &size as *const Size as *const c_void));
                 ax_set(window.0, "AXSize", value.0);
             }
-            // the place it had on the second display, kept inside your screen
+            // the place it had on the Agent screen, kept inside your screen
             let (left, top) = (screen.origin.x + 10.0, screen.origin.y + MENU_BAR);
             let to = Point {
                 x: (screen.origin.x + stray.frame.origin.x - bounds.origin.x).min(screen.origin.x + screen.size.width - size.width - 10.0).max(left),
@@ -1538,8 +1493,8 @@ unsafe fn send_home(display: u32, windows: &[Window]) {
         tried.retain(|(id, _)| *id != stray.id);
         if moved {
             let name = app_name(stray.pid);
-            saw(format!("a window of {name}, which the agent did not start, came up on the second display: it was sent to your screen"));
-            let _ = writeln!(std::io::stderr(), "{name} (process {}) is not the agent's: its window on the second display was sent to your screen", stray.pid);
+            saw(format!("a window of {name}, which the agent did not start, came up on the Agent screen: it was sent to your screen"));
+            let _ = writeln!(std::io::stderr(), "{name} (process {}) is not the agent's: its window on the Agent screen was sent to your screen", stray.pid);
         } else {
             tried.push((stray.id, rounds + 1));
         }
@@ -1553,11 +1508,6 @@ fn saw(what: String) {
         Some((_, times)) => *times += 1,
         None => seen.push((what, 1)),
     }
-}
-
-/// How many times the watcher and the keeper have seen something so far.
-fn seen_times() -> u32 {
-    SEEN.lock().unwrap().iter().map(|(_, times)| times).sum()
 }
 
 /// One round of the watcher: is a started app the front app, or has one
@@ -1609,7 +1559,7 @@ unsafe fn look() {
 /// the windows on screen once a round, and talks to an app only when one of
 /// the app's windows has to be moved: an app of the agent whose window is on
 /// a screen of yours (`keep`), or an app of yours whose window is on the
-/// second display (`send_home`). It is also where Ctrl+C and "kill"
+/// Agent screen (`send_home`). It is also where Ctrl+C and "kill"
 /// end the program while there is no viewer window to close: the apps end
 /// first, then the display goes with the program.
 fn watch(display: u32) {
@@ -1618,9 +1568,8 @@ fn watch(display: u32) {
             // A start in flight first gets its app to the guard: then none is left that nobody ends.
             let _in_flight = STARTING.lock();
             unsafe { end_all() };
-            remove_lines_file();
             // Not eprintln!: with the terminal gone it would break this thread, and the program would stay.
-            let _ = writeln!(std::io::stderr(), "{STOPPED}: the apps on the second display were ended");
+            let _ = writeln!(std::io::stderr(), "{STOPPED}: the apps on the Agent screen were ended");
             std::process::exit(1);
         }
         unsafe {
@@ -1648,7 +1597,7 @@ fn expect_window() {
 }
 
 /// End every app this program started, and what they started. True when
-/// nothing is left. It comes before the second display is given up: macOS
+/// nothing is left. It comes before the Agent screen is given up: macOS
 /// moves the windows of a display that goes away onto one that stays, and
 /// that would be your screen. Seen with a display of this program's own,
 /// looked at every 8 ms: at the end no window of its apps was on show
@@ -2017,7 +1966,7 @@ fn bmp(width: i32, height: i32, bgra: &[u8]) -> Vec<u8> {
     file
 }
 
-/// The latest picture of the second display, shared with the viewer.
+/// The latest picture of the Agent screen, shared with the viewer.
 struct Frames {
     display: u32,
     stop: AtomicBool,
@@ -2170,7 +2119,7 @@ unsafe fn take_shot(name: &str, wait: f64, frames: &Frames, before: &Before) -> 
     let path = picture_path(name)?;
     save_png(&picture, &path)?;
     let (w, h) = picture.size();
-    println!("\nScreenshot of the second display: {} ({w}x{h})", path.display());
+    println!("\nScreenshot of the Agent screen: {} ({w}x{h})", path.display());
     report(&window_rows(frames.display), before);
     Ok(())
 }
@@ -2191,7 +2140,7 @@ unsafe fn window_rows(display: u32) -> Vec<String> {
     }).collect()
 }
 
-/// What runs on the second display, its RAM, and whether your side changed.
+/// What runs on the Agent screen, its RAM, and whether your side changed.
 unsafe fn report(windows: &[String], before: &Before) {
     println!("Apps started on it:");
     for app in started_apps() {
@@ -2215,15 +2164,15 @@ unsafe fn report(windows: &[String], before: &Before) {
 }
 
 /// Your side: your front app, your pointer, and what the watcher saw of the
-/// apps on the second display while it ran.
+/// apps on the Agent screen while it ran.
 unsafe fn report_your_side(before: &Before) {
     let (front, name) = front_app();
     let front = if front == before.front {
         format!("unchanged ({})", before.front_name)
     } else if started_apps().iter().any(|app| app.process.pid == front) {
-        format!("changed from {} to {}, AN APP OF THE SECOND DISPLAY", quote(&before.front_name), quote(&name))
+        format!("changed from {} to {}, AN APP OF THE AGENT SCREEN", quote(&before.front_name), quote(&name))
     } else {
-        format!("changed from {} to {}, neither is an app of the second display", quote(&before.front_name),
+        format!("changed from {} to {}, neither is an app of the Agent screen", quote(&before.front_name),
                 quote(&name))
     };
     let moved = if pointer() == before.pointer { "not moved" } else { "moved (by you?)" };
@@ -2296,11 +2245,11 @@ unsafe extern "C" fn viewer_tick(_this: Id, _method: Id, _timer: Id) {
     }
     if viewer.ticks.fetch_add(1, Ordering::Relaxed) % 8 == 0 {
         let title = match error {
-            Some(error) => format!("Second Mac - {error}"),
+            Some(error) => format!("Agent screen - {error}"),
             None => {
                 let count = windows_on(viewer.frames.display).len();
                 let mb = app_memory().iter().map(|(_, mb, _)| mb).sum::<f64>() + 0.0; // never "-0", see `report`
-                format!("Second Mac - {count} window{} on it - its apps use {mb:.0} MB RAM - view only",
+                format!("Agent screen - {count} window{} on it - its apps use {mb:.0} MB RAM - view only",
                         if count == 1 { "" } else { "s" })
             }
         };
@@ -2353,7 +2302,7 @@ unsafe fn viewer_object() -> Res<Id> {
 unsafe fn viewer_menu(app: Id) {
     let (bar, top, menu) = (new_object("NSMenu"), new_object("NSMenuItem"), new_object("NSMenu"));
     for (title, action, key) in [("Minimize", "performMiniaturize:", "m"), ("Close Window", "performClose:", "w"),
-                                 ("Quit Second Mac", "terminate:", "q")] {
+                                 ("Quit Agent screen", "terminate:", "q")] {
         let (title, key) = (Cf(cf_string(title)), Cf(cf_string(key)));
         let item = msg!(Id; msg!(Id; class("NSMenuItem"), "alloc"), "initWithTitle:action:keyEquivalent:",
                         title.0 => Id, selector(action) => Id, key.0 => Id);
@@ -2368,7 +2317,7 @@ unsafe fn viewer_menu(app: Id) {
     }
 }
 
-/// A window on your main screen that shows the second display live, view
+/// A window on your main screen that shows the Agent screen live, view
 /// only: 60% of the main screen's width, in the display's shape, in the
 /// middle. With `back` it opens behind every other window and takes nothing
 /// from the app in front: no Dock icon, no menu bar, never active by
@@ -2407,7 +2356,7 @@ unsafe fn show_viewer(frames: &Arc<Frames>, back: bool) -> Res<()> {
     }
     msg!((); window, "setReleasedWhenClosed:", false => bool); // it is let go at the end of this function
     msg!((); window, "center");
-    let title = Cf(cf_string("Second Mac - starting"));
+    let title = Cf(cf_string("Agent screen - starting"));
     msg!((); window, "setTitle:", title.0 => Id);
     msg!((); window, "setDelegate:", object => Id);
 
@@ -2468,7 +2417,7 @@ fn send(kind: &str, data: &[u8]) -> bool {
     writeln!(out, "{kind} {}", data.len()).is_ok() && out.write_all(data).is_ok() && out.flush().is_ok()
 }
 
-/// The second display for another program, over this program's own pipes.
+/// The Agent screen for another program, over this program's own pipes.
 ///
 /// Out on stdout, as messages: "place", once at the start, where the display
 /// is among the screens ("x y width height", in the points all screens
@@ -2478,12 +2427,8 @@ fn send(kind: &str, data: &[u8]) -> bool {
 /// what was done, or "error: " and why not.
 ///
 /// In on stdin, one order a line. A line that is no order gets no answer.
-///   run <app>            start an app on the second display, by its name or
+///   run <app>            start an app on the Agent screen, by its name or
 ///                        the path of its .app. Answer: "ok process <pid>".
-///   click, scan, type, set
-///                        the orders of the controller's tools. They are not
-///                        this file's: see `Tools::order` in
-///                        AutoCua/mac/controller/tool/agent_screen_tools.rs.
 ///
 /// The pictures have no mouse in them: the other program draws the agent's
 /// mouse into what it shows (AutoCua/agent_screen/mac/service.py).
@@ -2493,7 +2438,7 @@ fn send(kind: &str, data: &[u8]) -> bool {
 /// not any more (FRAME_INTERVAL again). See `watched`.
 ///
 /// It ends when stdin closes, so when the other program ends, and every app
-/// on the second display ends with it.
+/// on the Agent screen ends with it.
 unsafe fn serve(frames: &Arc<Frames>) -> Res<()> {
     // Before "place" goes out: the other program may send these from then on, and one that
     // nothing here takes would end this program.
@@ -2528,24 +2473,20 @@ unsafe fn serve(frames: &Arc<Frames>) -> Res<()> {
             thread::sleep(Duration::from_millis(30));
         }
     });
-    let mut tools = Tools::new(); // what the controller tools' orders keep between them: made on the main thread
     for line in std::io::stdin().lines() {
         let Ok(line) = line else { break };
         let done = if let Some(app) = line.strip_prefix("run ") {
             match start(frames.display, app.trim(), &[]) {
                 Ok(pid) => {
-                    eprintln!("started on the second display: {} (process {pid})", app.trim());
-                    tools.target = Some(pid); // a tool's typed text goes to the app started last
+                    eprintln!("started on the Agent screen: {} (process {pid})", app.trim());
                     Ok(format!("process {pid}"))
                 }
                 Err(e) => {
-                    let said = format!("could not start on the second display: {}: {e}", app.trim());
+                    let said = format!("could not start on the Agent screen: {}: {e}", app.trim());
                     send("note", said.as_bytes());
                     Err(said)
                 }
             }
-        } else if let Some(done) = tools.order(frames.display, &line) {
-            done
         } else {
             continue;
         };
@@ -2564,9 +2505,7 @@ unsafe fn serve(frames: &Arc<Frames>) -> Res<()> {
 
 struct Args {
     shot: Option<String>,
-    computer_use: bool,
     run: Vec<String>,
-    scan: Option<String>,
     wait: f64,
     serve: bool,
     size: Option<(u32, u32)>,
@@ -2578,9 +2517,7 @@ struct Args {
 fn parse_args() -> Res<Args> {
     let mut args = Args {
         shot: None,
-        computer_use: false,
         run: Vec::new(),
-        scan: None,
         wait: 3.0,
         serve: false,
         size: None,
@@ -2598,7 +2535,6 @@ fn parse_args() -> Res<Args> {
         let mut value = || inline.take().or_else(|| rest.next()).ok_or(format!("{name} needs a value"));
         match name.as_str() {
             "--shot" => args.shot = Some(value()?),
-            "--scan" => args.scan = Some(value()?),
             "--run" => args.run.push(value()?),
             "--wait" => args.wait = value()?.parse().map_err(|_| "--wait needs a number of seconds".to_string())?,
             "--size" => {
@@ -2613,7 +2549,6 @@ fn parse_args() -> Res<Args> {
                 let id = value()?.parse().map_err(|_| "--display needs the number of a display".to_string())?;
                 args.display = Some(id);
             }
-            "--computer-use" => args.computer_use = true,
             "--serve" => args.serve = true,
             "--retina" => args.retina = true,
             "--back" => args.back = true,
@@ -2625,35 +2560,29 @@ fn parse_args() -> Res<Args> {
         }
     }
     // What cannot both be done is refused here, before anything is started.
-    let asked = [("--shot", args.shot.is_some()), ("--scan", args.scan.is_some()),
-                 ("--computer-use", args.computer_use), ("--serve", args.serve)];
+    let asked = [("--shot", args.shot.is_some()), ("--serve", args.serve)];
     let modes: Vec<&str> = asked.iter().filter(|(_, given)| *given).map(|(name, _)| *name).collect();
     if modes.len() > 1 {
         return Err(format!("{} cannot go together: a run does one of them", modes.join(" and ")));
-    }
-    if args.computer_use && !args.run.is_empty() {
-        return Err("--run cannot go with --computer-use: that one starts Calculator and TextEdit itself".to_string());
     }
     if args.display.is_some() && (args.size.is_some() || args.retina) {
         return Err("--size and --retina are for a display this program makes: with --display the display stays \
                     as it is".to_string());
     }
-    if let (true, Some(mode)) = (args.back, modes.iter().find(|mode| **mode != "--computer-use")) {
+    if let (true, Some(mode)) = (args.back, modes.first()) {
         return Err(format!("--back cannot go with {mode}: there is no live window then"));
     }
     Ok(args)
 }
 
-/// Start the apps on the second display and do what was asked there. An app
+/// Start the apps on the Agent screen and do what was asked there. An app
 /// that could not be started is said and counted in `not_started`: the rest
 /// is done all the same, and the run then ends with code 1.
 unsafe fn go(args: &Args, frames: &Arc<Frames>, before: &Before,
              capture_thread: &mut Option<thread::JoinHandle<()>>, not_started: &mut u32) -> Res<()> {
     let display = frames.display;
     let mut apps: Vec<(String, Vec<String>)> = Vec::new();
-    if args.computer_use {
-        apps.extend(self_test_apps()?); // the tools' self-test names its own apps
-    } else if args.run.is_empty() && !args.serve {
+    if args.run.is_empty() && !args.serve {
         apps.push(("Calculator".to_string(), Vec::new()));
     } else {
         apps.extend(args.run.iter().map(|app| (app.clone(), Vec::new())));
@@ -2663,10 +2592,10 @@ unsafe fn go(args: &Args, frames: &Arc<Frames>, before: &Before,
         let hidden = |pid| started_apps().iter().any(|app| app.process.pid == pid && app.stage == Stage::Hidden);
         let said = match start(display, app, &files) {
             Ok(pid) if hidden(pid) => format!("started, hidden: {app} (process {pid}) has no window yet"),
-            Ok(pid) => format!("started on the second display: {app} (process {pid})"),
+            Ok(pid) => format!("started on the Agent screen: {app} (process {pid})"),
             Err(e) => {
                 *not_started += 1;
-                format!("could not start on the second display: {app}: {e}")
+                format!("could not start on the Agent screen: {app}: {e}")
             }
         };
         if args.serve {
@@ -2674,18 +2603,6 @@ unsafe fn go(args: &Args, frames: &Arc<Frames>, before: &Before,
         } else {
             println!("{said}");
         }
-    }
-
-    if let Some(png) = &args.scan {
-        pump(args.wait); // the apps get to start
-        let found = scan_display(display, png)?;
-        report(&scan_rows(&found), before);
-        return Ok(());
-    }
-    if args.computer_use && !args.back {
-        let acted = computer_use(display);
-        report_your_side(before);
-        return acted;
     }
 
     let pictures = frames.clone();
@@ -2698,28 +2615,7 @@ unsafe fn go(args: &Args, frames: &Arc<Frames>, before: &Before,
     }
     println!("The live window opens on your main screen, {}. Closing it, or Ctrl+C here, ends everything on it.",
              if args.back { "behind your other windows" } else { "in front" });
-    if !args.computer_use {
-        return show_viewer(frames, args.back);
-    }
-    // Computer use with --back: the live window is open behind your windows
-    // while the agent acts, on a thread of its own, and closes when it is done.
-    let watched = frames.clone();
-    let agent = thread::spawn(move || unsafe {
-        let pool = objc_autoreleasePoolPush();
-        let acted = computer_use(watched.display);
-        objc_autoreleasePoolPop(pool);
-        if stop_asked().is_none() {
-            sleep(1.0); // the last step gets into the window
-        }
-        watched.stop.store(true, Ordering::SeqCst);
-        acted
-    });
-    let shown = show_viewer(frames, true);
-    // Closed by you while the agent acts: it stops before its next step, see `stop_asked`.
-    WINDOW_CLOSED.store(true, Ordering::SeqCst);
-    let acted = agent.join().unwrap_or_else(|_| Err("the agent's thread broke".to_string())); // Rust printed why
-    report_your_side(before);
-    shown.and(acted)
+    show_viewer(frames, args.back)
 }
 
 unsafe fn run(args: &Args) -> i32 {
@@ -2745,7 +2641,7 @@ unsafe fn run(args: &Args) -> i32 {
             return 1;
         }
     };
-    let said = format!("Second display: {} (your main screen: {})", place_of(display), place_of(CGMainDisplayID()));
+    let said = format!("Agent screen: {} (your main screen: {})", place_of(display), place_of(CGMainDisplayID()));
     if args.serve {
         eprintln!("{said}");
     } else {
@@ -2757,7 +2653,7 @@ unsafe fn run(args: &Args) -> i32 {
     let (mut capture_thread, mut not_started) = (None, 0);
     let result = go(args, &frames, &before, &mut capture_thread, &mut not_started);
 
-    // However it went: stop the pictures, end every app on the second display, then let it go.
+    // However it went: stop the pictures, end every app on the Agent screen, then let it go.
     frames.stop.store(true, Ordering::SeqCst);
     if let Some(capture) = capture_thread {
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -2766,14 +2662,13 @@ unsafe fn run(args: &Args) -> i32 {
         }
     }
     if !end_all() {
-        eprintln!("an app on the second display did not end");
+        eprintln!("an app on the Agent screen did not end");
     }
-    remove_lines_file(); // TextEdit has ended
     drop(made);
     match result {
         // A run that Ctrl+C or kill stopped ends with 1 in every mode, as the watcher ends it.
         Ok(()) if INTERRUPTED.load(Ordering::SeqCst) => {
-            let _ = writeln!(std::io::stderr(), "{STOPPED}: the apps on the second display were ended");
+            let _ = writeln!(std::io::stderr(), "{STOPPED}: the apps on the Agent screen were ended");
             1
         }
         Ok(()) if not_started > 0 => 1, // said when it happened
@@ -2805,7 +2700,3 @@ fn main() {
     };
     std::process::exit(code);
 }
-
-// What the controller's tools do on the second display (clicks, keys, the scan, their orders and their
-// self-test) is not this file's. It is in the tools' own file, taken in here when the program is built.
-include!("../../mac/controller/tool/agent_screen_tools.rs");

@@ -62,10 +62,10 @@ export function AgentContainer() {
                 <span className="wait-dots" aria-hidden="true"><span></span><span></span><span></span></span>
             </div>
 
-            {/* A run on the second screen (Agent screen), the screen box opened big: what is
+            {/* A run on the Agent screen, the screen box opened big: what is
                 open on that screen, in the room right of the film, in place of the
                 chain and the tracking progress (live_view.js fills the list). */}
-            <div className="bl-panel live-opened" id="liveOpened" aria-label="Open on the second screen">
+            <div className="bl-panel live-opened" id="liveOpened" aria-label="Open on the Agent screen">
                 <div className="live-opened-label">open on Agent screen</div>
                 <div className="live-opened-list" id="liveOpenedList"></div>
             </div>

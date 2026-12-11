@@ -140,16 +140,16 @@ class ControllerView:
         self.daisy_chain = False      # Daisy chain mode: the phone sub-agents are reachable; set by the main driver (off = This PC)
         self.speed = None             # The main agent's speed, so a browser agent runs the same way
         self.scan_on = True           # The `scan` tool's switch; the main driver reads it each step
-        self._control = 'full'        # The second screen or your own: the main driver sets `control`
+        self._control = 'full'        # The Agent screen or your own: the main driver sets `control`
 
     @property
     def control(self):
-        """Where the agent works: 'agent_screen' (the second screen, a display of
+        """Where the agent works: 'agent_screen' (the Agent screen, a display of
         its own, agent_screen/mac/service.py) or 'full' (the person's own
-        screen, the default). The main driver sets it. On the second screen a
+        screen, the default). The main driver sets it. On the Agent screen a
         screen tool does its work there by the Agent screen branch in the tool
-        itself (open_app, left_click, input and typewrite so far), and the
-        person's pointer, keys and buttons are never touched, on Stop either."""
+        itself (open_app so far), and the person's pointer, keys and buttons
+        are never touched, on Stop either."""
         return self._control
 
     @control.setter
@@ -159,11 +159,12 @@ class ControllerView:
 
     # The tools that touch the screen, the pointer or the keyboard and have no
     # Agent screen branch yet. One leaves this list when its branch is written.
-    _NOT_ON_SECOND_SCREEN = ("right_click", "scroll", "hotkey", "drag_drop", "screenshot", "applescript")
+    _NOT_ON_AGENT_SCREEN = ("left_click", "input", "typewrite", "right_click", "scroll", "hotkey", "drag_drop",
+                             "screenshot", "applescript")
 
     def _open_on_agent_screen(self, app_name):
         """open_app in an Agent screen run: a new copy of the app is started on the
-        second screen, by its name or the path of its .app. A browser built
+        Agent screen, by its name or the path of its .app. A browser built
         on Chromium (Brave, Chrome, Edge) runs there on a profile folder of
         its own, and a second open_app of it gives the copy that runs there.
         The Agent screen says in words why an app cannot run there (an Electron
@@ -181,25 +182,24 @@ class ControllerView:
             agent_screen().launch(find_app(name)[1] or name)
         except AgentScreenError as e:
             return {"status": "error", "action": "tool", "tool": "open_app", "app": app_name,
-                    "message": f"{app_name} could not be opened on the second screen: {e}"}
+                    "message": f"{app_name} could not be opened on the Agent screen: {e}"}
         return {"status": "success", "action": "tool", "tool": "open_app", "app": app_name}
 
     def _not_on_agent_screen(self, action_item):
         """An Agent screen run: the refusal for a tool that does not work on the
-        second screen yet, or None for one that does. Such a tool never falls
+        Agent screen yet, or None for one that does. Such a tool never falls
         back to the person's screen, pointer or keys. What the shell starts
         opens on the person's screen, and so do the coder's shell and the
         browser agent's browser."""
         kind = action_item.get("type")
-        if kind in self._NOT_ON_SECOND_SCREEN:
-            message = (f"{kind} does not work on the second screen yet. open_app, left_click, input and "
-                       "typewrite work there so far.")
+        if kind in self._NOT_ON_AGENT_SCREEN:
+            message = f"{kind} does not work on the Agent screen yet. open_app works there so far."
         elif kind == "shell":
-            message = ("shell does not work on the second screen yet: what it starts would open on the "
+            message = ("shell does not work on the Agent screen yet: what it starts would open on the "
                        "person's own screen.")
         elif kind == "sub_agent" and action_item.get("agent_type", "coder_agent") in ("coder_agent", "browser_agent"):
             message = (f"The {action_item.get('agent_type', 'coder_agent')} sub-agent does not work on the "
-                       "second screen yet: it would work on the person's own screen.")
+                       "Agent screen yet: it would work on the person's own screen.")
         else:
             return None
         return {"status": "error", "action": kind, "message": message}
@@ -708,9 +708,9 @@ class ControllerView:
                     logger.warning(f"Action item missing 'type' field: {action_item}")
                     continue
 
-                # An Agent screen run: a tool that does not work on the second
-                # screen yet says so. The ones that do (open_app, left_click,
-                # input, typewrite) have their Agent screen branch where the tool is.
+                # An Agent screen run: a tool that does not work on the Agent
+                # screen yet says so. The ones that do (open_app so far) have
+                # their Agent screen branch where the tool is.
                 if self._control == 'agent_screen':
                     refused = self._not_on_agent_screen(action_item)
                     if refused:
@@ -818,7 +818,7 @@ class ControllerView:
                     app_name = action_item.get("value")
                     logger.info(f"Opening application: {app_name}")
 
-                    # An Agent screen run: a new copy of the app starts on the second
+                    # An Agent screen run: a new copy of the app starts on the Agent
                     # screen, and nothing opens on the person's own.
                     if self._control == 'agent_screen':
                         result = self._open_on_agent_screen(app_name)

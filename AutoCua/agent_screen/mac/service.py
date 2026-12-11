@@ -1,7 +1,7 @@
-"""The Mac's Agent screen for the app: the second display the agent works on, while
+"""The Mac's Agent screen for the app: a display the agent works on, while
 the person keeps the main screen, the pointer and the keyboard.
 
-This file only makes the Agent screen and keeps it. The second display is
+This file only makes the Agent screen and keeps it. The Agent screen is
 Mac_CUA.rs beside this file, one program: this file starts it once, in its
 --serve mode, starts an app on it (`launch`), says which apps are open on it
 (`opened`), gives its pictures (`picture`, `shot`, `watch` for the live view
@@ -10,16 +10,15 @@ agent's mouse drawn into those two) and passes an order on to it (`ask`). The
 main screen stays the default: nothing here runs unless a run was asked for
 the Agent screen.
 
-What a tool does on the second display is not here. The tools of the Mac
-controller hold that, under their check for an Agent screen run
-(mac/controller/service.py), and the scan is the Mac scanner's
-(AgentScreenScanner in mac/tree/element.py). The controller's click sends the
-agent's mouse to its point first (`mouse_to`), as on Windows.
+What a tool does on the Agent screen is not here: as on Windows, each tool
+does it in its own file, under its check for an Agent screen run
+(mac/controller/service.py, and the scan in mac/tree/element.py). `mouse_to`
+and `mouse_up` are for the click: it sends the agent's mouse to its point
+first, as on Windows.
 
-The program is built with rustc when it is missing or older than its sources
-(about 2 seconds): Mac_CUA.rs, and the tools' file it takes in,
-mac/controller/tool/agent_screen_tools.rs. It ends when this app ends, with every
-app it started on the second display.
+The program is built with rustc when it is missing or older than Mac_CUA.rs
+(about 2 seconds). It ends when this app ends, with every app it started on
+the Agent screen.
 
 Two runs of the same program file at once get no pictures (Mac_CUA.rs says
 why), so the app holds one AgentScreen and every tool shares it.
@@ -42,9 +41,6 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 _HERE = Path(__file__).resolve().parent
 _SOURCE = _HERE / "Mac_CUA.rs"
-# What the controller's tools do on the second display: Mac_CUA.rs takes this
-# file in when it is built, so the program is as old as the older of the two.
-_TOOLS = _HERE.parent.parent / "mac" / "controller" / "tool" / "agent_screen_tools.rs"
 _PROGRAM = _HERE / "build" / "Mac_CUA"
 
 # Seconds the start and a `run` may take before they count as lost. `run`
@@ -64,7 +60,7 @@ _LIVE_EDGE = 960
 _LIVE_QUALITY = 70
 _LIVE_PAUSE = 0.4
 
-# The film: the second display for the app's big live view (ui/service.py,
+# The film: the Agent screen for the app's big live view (ui/service.py,
 # /api/agent_screen/live). Its pictures go out on a request of their own, not on
 # the UI's stream, so they can be bigger and come without a pause: as big as
 # the view can show, between these two edges. While someone watches, the
@@ -119,12 +115,12 @@ _TINT_ALPHA = 0.10       # agent_glow.TINT_ALPHA on Windows
 
 
 class AgentScreenError(RuntimeError):
-    """The second display could not do what was asked. The message says why,
+    """The Agent screen could not do what was asked. The message says why,
     in words the model can read in a tool result."""
 
 
 def _picture(frame):
-    """A picture of the second display (a BMP file's bytes) as an RGB image."""
+    """A picture of the Agent screen (a BMP file's bytes) as an RGB image."""
     return Image.open(io.BytesIO(frame)).convert("RGB")
 
 
@@ -350,21 +346,21 @@ def _arrow(scale, zoom=1.0):
 
 
 def _build():
-    """The program, built when it is missing or older than one of its two sources."""
-    if _PROGRAM.exists() and _PROGRAM.stat().st_mtime >= max(_SOURCE.stat().st_mtime, _TOOLS.stat().st_mtime):
+    """The program, built when it is missing or older than its source."""
+    if _PROGRAM.exists() and _PROGRAM.stat().st_mtime >= _SOURCE.stat().st_mtime:
         return
     rustc = shutil.which("rustc") or str(Path.home() / ".cargo" / "bin" / "rustc")
     if not Path(rustc).exists():
-        raise AgentScreenError("the second display is not built and rustc was not found to build it")
+        raise AgentScreenError("the Agent screen is not built and rustc was not found to build it")
     _PROGRAM.parent.mkdir(exist_ok=True)
     built = subprocess.run([rustc, "--edition", "2021", "-O", str(_SOURCE), "-o", str(_PROGRAM)],
                            capture_output=True, text=True)
     if built.returncode != 0:
-        raise AgentScreenError(f"the second display did not build: {built.stderr.strip()[-400:]}")
+        raise AgentScreenError(f"the Agent screen did not build: {built.stderr.strip()[-400:]}")
 
 
 class AgentScreen:
-    """The second display: its start, the apps on it, its pictures, the pipe
+    """The Agent screen: its start, the apps on it, its pictures, the pipe
     an order goes over, and the agent's mouse in its live views."""
 
     def __init__(self):
@@ -395,7 +391,7 @@ class AgentScreen:
         if not self._placed.wait(_START_WAIT):
             why = " ".join(self._said[-3:]) or "it said nothing"
             self.stop()
-            raise AgentScreenError(f"the second display did not start: {why}")
+            raise AgentScreenError(f"the Agent screen did not start: {why}")
         if self.place:
             x, y, wide, high = self.place
             with self._came:
@@ -428,7 +424,7 @@ class AgentScreen:
                 self._placed.set()
             elif kind == "note":
                 self._said.append(data.decode("utf-8", "replace"))
-        self._answers.put("error: the second display has ended")
+        self._answers.put("error: the Agent screen has ended")
 
     def _listen(self):
         """What the program says for a person, kept for an error's words."""
@@ -473,8 +469,8 @@ class AgentScreen:
             time.sleep(_LIVE_PAUSE)
 
     def watch(self, show):
-        """Turn the live view on: `show` gets every new picture of the second
-        display as a base64 JPEG, the newest one right away. None turns it
+        """Turn the live view on: `show` gets every new picture of the Agent
+        screen as a base64 JPEG, the newest one right away. None turns it
         off."""
         self._show = show
         self._new.set()
@@ -490,11 +486,11 @@ class AgentScreen:
                 pass  # the program has ended
 
     def film(self, edge):
-        """The second display as a film, for the app's big live view: its
+        """The Agent screen as a film, for the app's big live view: its
         pictures as JPEG bytes, the newest right away and then each new one as
         it comes, no wider or higher than `edge` pixels, the agent's mouse
         drawn into them. One that came while another was made is skipped, so
-        the film never falls behind. It ends with the second display, or when
+        the film never falls behind. It ends with the Agent screen, or when
         the watcher closes it."""
         edge = min(max(int(edge), _FILM_EDGE[0]), _FILM_EDGE[1])
         self._watched(+1)
@@ -618,12 +614,10 @@ class AgentScreen:
 
     def ask(self, order, wait):
         """Pass one order on to the program and wait up to `wait` seconds for
-        its answer: the words after "ok", or AgentScreenError with the reason.
-        The orders themselves are the controller tools' (a click, typed text,
-        the scan): this file only carries them."""
+        its answer: the words after "ok", or AgentScreenError with the reason."""
         with self._order:
             if not self.alive():
-                raise AgentScreenError("the second display has ended")
+                raise AgentScreenError("the Agent screen has ended")
             while not self._answers.empty():
                 self._answers.get_nowait()
             try:
@@ -631,13 +625,13 @@ class AgentScreen:
                 self._program.stdin.flush()
                 answer = self._answers.get(timeout=wait)
             except (OSError, queue.Empty):
-                raise AgentScreenError(f"the second display did not answer: {order.split()[0]}") from None
+                raise AgentScreenError(f"the Agent screen did not answer: {order.split()[0]}") from None
         if answer.startswith("ok"):
             return answer[2:].strip()
         raise AgentScreenError(answer.removeprefix("error:").strip())
 
     def launch(self, app):
-        """Start an app on the second display, by its name or the path of its
+        """Start an app on the Agent screen, by its name or the path of its
         .app. Gives its process id."""
         pid = int(self.ask(f"run {app}", _RUN_WAIT).split()[1])
         if all(pid != known for _, known in self._apps):
@@ -645,7 +639,7 @@ class AgentScreen:
         return pid
 
     def opened(self):
-        """What is open on the second display: the names of the apps started
+        """What is open on the Agent screen: the names of the apps started
         on it that still run, in the order they were started, each once."""
         names = []
         for name, pid in list(self._apps):
@@ -660,12 +654,12 @@ class AgentScreen:
         return names
 
     def shot(self):
-        """The newest picture of the second display, as a BMP file's bytes.
+        """The newest picture of the Agent screen, as a BMP file's bytes.
         None before the first one."""
         return self._frame
 
     def picture(self, wait=_FIRST_PICTURE_WAIT):
-        """The newest picture of the second display as an image. The first one
+        """The newest picture of the Agent screen as an image. The first one
         comes a moment after the display starts: it is waited for, up to
         `wait` seconds. None when there is still none then."""
         late = time.time() + wait
@@ -675,7 +669,7 @@ class AgentScreen:
         return _picture(frame) if frame else None
 
     def stop(self):
-        """End the second display and every app on it."""
+        """End the Agent screen and every app on it."""
         self._show = None
         try:
             self._program.stdin.close()
@@ -705,7 +699,7 @@ def running():
 
 
 def stop():
-    """End the second display, when there is one."""
+    """End the Agent screen, when there is one."""
     global _one
     with _making:
         if _one is not None:

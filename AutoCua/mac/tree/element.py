@@ -20,7 +20,6 @@ import sys
 import os
 import re
 import io
-import json
 import time
 import base64
 import threading
@@ -2666,60 +2665,38 @@ class UIElementScanner:
 
 # ---------------------------------------------------------------- an Agent screen run
 
-# Seconds the scan of the second display may take before it counts as lost.
-_AGENT_SCREEN_SCAN_WAIT = 30
-
 
 class AgentScreenScanner(UIElementScanner):
-    """The agent loop's scanner in an Agent screen run: what can be clicked or typed
-    in on the second display, and its picture, in the form the Mac scan
-    (mac/tree/element.py) gives for the person's screen. The tree text and the
-    numbered boxes come from that scanner's own code, unchanged.
+    """The agent loop's scanner in an Agent screen run: the Agent screen's
+    picture, in the form the Mac scan (mac/tree/element.py) gives for the
+    person's screen. The tree text and the picture come from that scanner's own
+    code, unchanged.
 
-    The elements are those the Agent screen program finds in the apps it started:
-    nothing of the person's session is asked, and no app is brought in front.
-    An element holds no `ax_element`: a click on it goes by its place.
+    No elements yet: the scan is not hooked to the Agent screen yet (the
+    tools are hooked there one at a time, each in its own file, as on
+    Windows). Nothing of the person's session is asked, and no app is brought
+    in front.
 
-    The app's screen box does not get the scan's picture: it gets the second
-    display live (`AgentScreen.watch`), from the moment the scanner is made."""
+    The app's screen box does not get the scan's picture: it gets the Agent
+    screen live (`AgentScreen.watch`), from the moment the scanner is made."""
 
     def __init__(self, config=None, frontend_callback=None):
         super().__init__(config or ELEMENT_CONFIG, frontend_callback=None)
-        from ...agent_screen.mac.service import agent_screen   # only an Agent screen run makes the second display
+        from ...agent_screen.mac.service import agent_screen   # only an Agent screen run makes the Agent screen
         self.agent_screen = agent_screen()
         self.agent_screen.watch(frontend_callback)
 
     def scan_elements(self):
-        """Read the second display: its elements, then its picture."""
-        # The "scan" order of the controller's tools (mac/controller/tool/agent_screen_tools.rs):
-        # {"windows": [...], "elements": [...]}, every box [x, y, width, height] in the
-        # points all screens share.
-        found = json.loads(self.agent_screen.ask("scan", _AGENT_SCREEN_SCAN_WAIT))
+        """Read the Agent screen: its picture. It has no elements yet (see the class)."""
         x0, y0, wide, high = self.agent_screen.place
         self.element_tree, self.menu_bar_tree, self.second_layer_tree = [], [], []
         self.elements_mapping, self.elements_to_draw, self.found_elements = {}, [], {}
         self.element_index = 0
-        # The window in front, of the agent's own apps: the scan's top layer.
-        top = next((window for window in found["windows"] if window["ours"] and not window["popup"]), None)
-        self.top_layer_info = {"name": top["app"], "type": "app"} if top else None
-        self.application_name = top["app"] if top else "Desktop"
-        for element in found["elements"]:
-            left, top_y, width, height = element["box"]
-            rect = Rect(int(left), int(top_y), int(left + width), int(top_y + height))
-            number = element["n"]
-            self.element_tree.append({"index": number, "name": element["name"], "type": element["kind"],
-                                      "active": "True", "visibility": "full", "children": [],
-                                      "rect": rect, "visible_rect": rect})
-            self.elements_mapping[str(number)] = {
-                "element": None, "rect": rect, "visible_rect": rect, "name": element["name"],
-                "aria_role": "", "type": element["kind"], "value": None, "visibility": "full",
-                "clipped_by": None, "ax_element": None}
-            self.elements_to_draw.append({"rect": rect, "index": number, "depth": 0, "visibility": "full",
-                                          "source": ""})
-            self.element_index = max(self.element_index, number)
+        self.top_layer_info = None
+        self.application_name = "Desktop"
 
-        # The picture: the second display's own, with the numbered boxes drawn
-        # on it by the Mac scanner's code. A picture has `scale` pixels a point.
+        # The picture: the Agent screen's own, made ready by the Mac scanner's
+        # code. A picture has `scale` pixels a point.
         self._screenshot = self.agent_screen.picture()
         self._annotate_prep = self._annotate_thread = None
         self._annotated_image_base64 = None
