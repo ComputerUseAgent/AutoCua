@@ -34,6 +34,7 @@ from Quartz import (
     CGDisplayIsBuiltin, CGGetActiveDisplayList, CGDisplayBounds,
     CGWindowListCopyWindowInfo, kCGWindowListOptionOnScreenOnly,
     kCGWindowListExcludeDesktopElements,
+    CGWindowLevelForKey, kCGPopUpMenuWindowLevelKey,
 )
 from Cocoa import (
     NSWorkspace, NSScreen, NSBitmapImageRep, NSPNGFileType,
@@ -43,6 +44,7 @@ from ApplicationServices import (
     AXUIElementCreateSystemWide, AXUIElementCreateApplication,
     AXUIElementCopyAttributeValue, AXUIElementSetAttributeValue,
     AXUIElementCopyMultipleAttributeValues, AXUIElementSetMessagingTimeout,
+    AXUIElementCopyElementAtPosition,
     AXValueGetType, kAXValueAXErrorType,
     AXIsProcessTrusted, kAXErrorSuccess,
 )
@@ -1297,6 +1299,69 @@ def _walk_open_menus(mb, results, screen, pid):
         pass
 
 
+# The window layer macOS gives an open menu (a right-click menu, a pop-up
+# button's list, a submenu).
+_MENU_WINDOW_LAYER = CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey)
+
+
+def _menu_of_window(app_ax, wf):
+    """The AXMenu shown in the menu window `wf` of the app, or None. The app is
+    asked what lies at up to three points down the window's middle: that
+    element or one of its parents is the menu."""
+    x = wf["x"] + wf["width"] / 2
+    inset = min(12, wf["height"] / 4)
+    for y in (wf["y"] + wf["height"] / 2, wf["y"] + inset, wf["y"] + wf["height"] - inset):
+        try:
+            err, node = AXUIElementCopyElementAtPosition(app_ax, x, y, None)
+        except Exception:
+            continue
+        steps = 0
+        while err == kAXErrorSuccess and node is not None and steps < 6:
+            if str(ax_attr(node, "AXRole") or "") == "AXMenu":
+                mf = get_frame(node)
+                # This window's menu: a submenu's window can lie over the point.
+                if mf and (mf["x"] >= wf["x"] - 20 and mf["y"] >= wf["y"] - 20
+                           and mf["x"] + mf["width"] <= wf["x"] + wf["width"] + 20
+                           and mf["y"] + mf["height"] <= wf["y"] + wf["height"] + 20):
+                    return node
+                break
+            node, steps = ax_attr(node, "AXParent"), steps + 1
+    return None
+
+
+def _walk_menu_windows(app_ax, pid, results, screen, is_browser=False):
+    """Walk the app's open menus (a right-click menu, a pop-up button's list,
+    their submenus), each from its own window. Returns those windows' frames.
+
+    An open menu is a window of its own, on top of the app's window. Reached
+    through the app's window, its items carried that window as their owner, so
+    the occlusion pass saw the menu's window lying over them and dropped every
+    one (measured, TextEdit: 15 of 15), and an item below the app window's
+    edge was clipped by it. A browser does not list the menu under its window
+    at all. So the menu is taken from its window: the items get the menu's
+    window as their clip and their owner, and only a window above the menu
+    (a submenu) covers them. The copies reached through the app's window are
+    dropped by the occlusion pass, as before."""
+    flags = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements
+    read = []
+    for w in CGWindowListCopyWindowInfo(flags, kCGNullWindowID) or ():    # front to back
+        if w.get("kCGWindowOwnerPID", 0) != pid or w.get("kCGWindowLayer", 0) != _MENU_WINDOW_LAYER:
+            continue
+        b = w.get("kCGWindowBounds")
+        if not b:
+            continue
+        wf = {"x": b.get("X", 0), "y": b.get("Y", 0),
+              "width": b.get("Width", 0), "height": b.get("Height", 0)}
+        if wf["width"] <= 0 or wf["height"] <= 0 or not _on_screen(wf, screen):
+            continue
+        menu = _menu_of_window(app_ax, wf)
+        if menu is not None:
+            walk(menu, results, 0, screen, clip=wf, is_browser=is_browser,
+                 window_clip=wf, pid=pid)
+            read.append(wf)
+    return read
+
+
 def prepare_scan(screen):
     """Scan phase 1: every operation that can change on-screen pixels.
 
@@ -1413,6 +1478,9 @@ def collect_elements(screen, ctx):
                 for win in windows:
                     walk(win, results, 0, screen, clip=screen_clip, is_browser=is_browser,
                          window_clip=screen_clip, pid=top["pid"])
+
+        # The app's open menus, each read from its own window.
+        _walk_menu_windows(ctx["app_ax"], top["pid"], results, screen, is_browser)
 
         if window_stack:
             # Find overlay/dialog windows from other processes that actually
@@ -2812,10 +2880,15 @@ def _agent_screen_shows_nothing(system, stack, at, screen, read):
     return asked > 0
 
 
-def _agent_screen_cover(results, screen, stack):
+def _agent_screen_cover(results, screen, stack, menus=()):
     """The scanner's cover pass (_apply_window_occlusion) on the Agent screen,
     without the windows that show nothing. `stack` is
     _build_full_occluder_stack's. Gives (the elements, the windows that show).
+
+    `menus` are the menu windows that were read ((process, frame),
+    _walk_menu_windows). A menu shows its items, so its window is a cover and
+    the question below is not put to it: asked at a point of it, macOS names
+    an item whose top window is the app's own, which read as "shows nothing".
 
     The pass counts every window of macOS's list as a cover, by its frame. A
     window that shows nothing is in that list too: TextEdit keeps one, 280 x
@@ -2827,8 +2900,10 @@ def _agent_screen_cover(results, screen, stack):
     # lifted again.
     AXUIElementSetMessagingTimeout(system, 1.0)
     try:
-        nothing = {at for at in range(len(stack))
-                   if _agent_screen_shows_nothing(system, stack, at, screen, read)}
+        nothing = {at for at, window in enumerate(stack)
+                   if not any(pid == window["pid"] and _agent_screen_same_frame(wf, window["frame"])
+                              for pid, wf in menus)
+                   and _agent_screen_shows_nothing(system, stack, at, screen, read)}
     finally:
         AXUIElementSetMessagingTimeout(system, 0)
     shown = [window for at, window in enumerate(stack) if at not in nothing]
@@ -2854,12 +2929,13 @@ def _agent_screen_collect(screen, apps):
     The agent's app in front is read (`apps` holds that one), by the rules
     collect_elements has for the app it reads: the window in front by its own
     frame and then the app's other windows, or all of them by the screen when
-    macOS's front window is none of the app's own (a sheet). The person's
+    macOS's front window is none of the app's own (a sheet), and then its open
+    menus, each from its own window. The person's
     menu bar, status items, desktop and Dock are not read: they are not the
     agent's."""
     if not apps:
         return [], []
-    results = []
+    results, menus = [], []
     screen_clip = {"x": screen["x"], "y": screen["y"], "width": screen["width"], "height": screen["height"]}
     for app in apps:
         pid, is_browser, windows = app["pid"], app["is_browser"], app["windows"]
@@ -2880,8 +2956,9 @@ def _agent_screen_collect(screen, apps):
             for win in windows:
                 walk(win, results, 0, screen, clip=screen_clip, is_browser=is_browser,
                      window_clip=screen_clip, pid=pid)
+        menus += [(pid, wf) for wf in _walk_menu_windows(app["app_ax"], pid, results, screen, is_browser)]
 
-    results, stack = _agent_screen_cover(results, screen, _build_full_occluder_stack(screen))
+    results, stack = _agent_screen_cover(results, screen, _build_full_occluder_stack(screen), menus)
 
     # One element per name, kind and place, and the helper keys taken off: as collect_elements.
     seen, unique = set(), []
