@@ -13,10 +13,9 @@ from pathlib import Path
 from .service import ControllerService
 from .task_tracker.service import TaskTrackerService
 from .scratchpad.service import ScratchpadService
-from .tool import ShellService, AppleScriptService, AgentScreenShell
+from .tool import ShellService, AppleScriptService, AgentScreenShell, ScreenshotService
 from .hotkey.service import HotkeyService
 from AutoCua.universal_tool.web import WebService
-from .tool.screenshot import ScreenshotService
 try:
     from app import debug_log, app_data_dir
 except ImportError:

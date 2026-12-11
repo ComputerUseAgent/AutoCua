@@ -1812,6 +1812,12 @@ pub mod mac {
     use pyo3::prelude::*;
 
     pub mod controller {
+        /// The hotkey tool's keyboard shortcuts, sent through pynput
+        /// (view.py uses it). Mac only: it is the Mac controller's own file.
+        #[cfg(target_os = "macos")]
+        pub mod hotkey {
+            pub mod service;
+        }
         /// The scratchpad, the agent's numbered notes (milestone.md).
         pub mod scratchpad {
             pub mod service;
@@ -1821,9 +1827,20 @@ pub mod mac {
             pub mod service;
         }
         /// The controller's tools that are Rust. Mac only: they are the
-        /// Mac's own programs (open, osascript).
+        /// Mac's own programs (open, osascript) and frameworks, and the
+        /// iPhone sub-agent, whose phone is paired through Xcode.
         #[cfg(target_os = "macos")]
         pub mod tool {
+            /// ios_agent: the ios_agent sub-agent tool, the request's phone
+            /// link and the runs on the phone (view.py and the computer
+            /// agent use it).
+            pub mod ios_agent;
+            /// ios_agent_child: one ios_agent run's child process
+            /// (ios_agent_child.py, run by path, only starts its main()).
+            pub mod ios_agent_child;
+            /// screenshot: the screenshot tool, the picture of one element
+            /// saved as a PNG file (view.py uses it).
+            pub mod screenshot;
             /// shell: the applescript tool, and what the shell tool runs its
             /// commands through on the Agent screen (view.py uses both).
             pub mod shell;
@@ -1840,8 +1857,13 @@ pub mod mac {
     pub const NATIVE: &str = "AutoCua.agent_native.mac";
 
     /// Fills the mac part: what every system has, then on a Mac the
-    /// controller's shell file, also put in sys.modules under its full name
-    /// (mac/controller/tool/__init__.py imports it from there).
+    /// controller's hotkey service and its ios_agent, ios_agent_child,
+    /// screenshot and shell files, also put in sys.modules under their full
+    /// names (mac/controller/hotkey/__init__.py, mac/controller/tool/__init__.py
+    /// and ios_agent_child.py take them from there). The hotkey service and
+    /// the two ios_agent modules are made under the names Python has always
+    /// known them by, AutoCua.mac.controller.hotkey.service,
+    /// AutoCua.mac.controller.tool.ios_agent and .ios_agent_child.
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         crate::system_part::register(
             m,
@@ -1853,13 +1875,47 @@ pub mod mac {
         #[cfg(target_os = "macos")]
         {
             let py = m.py();
+            let hotkey_service = crate::system_part::python_module(
+                py,
+                "mac",
+                "controller.hotkey.service",
+                controller::hotkey::service::register,
+            )?;
+            let hotkey = PyModule::new(py, &format!("{NATIVE}.controller.hotkey"))?;
+            hotkey.add("service", &hotkey_service)?;
+            m.getattr("controller")?.setattr("hotkey", &hotkey)?;
+            let ios_agent = crate::system_part::python_module(
+                py,
+                "mac",
+                "controller.tool.ios_agent",
+                controller::tool::ios_agent::register,
+            )?;
+            let ios_agent_child = crate::system_part::python_module(
+                py,
+                "mac",
+                "controller.tool.ios_agent_child",
+                controller::tool::ios_agent_child::register,
+            )?;
+            let screenshot = PyModule::new(py, &format!("{NATIVE}.controller.tool.screenshot"))?;
+            controller::tool::screenshot::register(&screenshot)?;
             let shell = PyModule::new(py, &format!("{NATIVE}.controller.tool.shell"))?;
             controller::tool::shell::register(&shell)?;
             let tool = PyModule::new(py, &format!("{NATIVE}.controller.tool"))?;
+            tool.add("ios_agent", &ios_agent)?;
+            tool.add("ios_agent_child", &ios_agent_child)?;
+            tool.add("screenshot", &screenshot)?;
             tool.add("shell", &shell)?;
             m.getattr("controller")?.setattr("tool", &tool)?;
             let modules = py.import("sys")?.getattr("modules")?;
-            for (name, module) in [("tool", &tool), ("tool.shell", &shell)] {
+            for (name, module) in [
+                ("hotkey", &hotkey),
+                ("hotkey.service", &hotkey_service),
+                ("tool", &tool),
+                ("tool.ios_agent", &ios_agent),
+                ("tool.ios_agent_child", &ios_agent_child),
+                ("tool.screenshot", &screenshot),
+                ("tool.shell", &shell),
+            ] {
                 modules.set_item(format!("{NATIVE}.controller.{name}"), module)?;
             }
         }
