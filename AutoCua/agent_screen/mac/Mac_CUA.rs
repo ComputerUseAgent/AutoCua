@@ -2926,6 +2926,8 @@ fn send(kind: &str, data: &[u8]) -> bool {
 /// In on stdin, one order a line. A line that is no order gets no answer.
 ///   run <app>            start an app on the Agent screen, by its name or
 ///                        the path of its .app. Answer: "ok process <pid>".
+///   apps                 the apps started on the Agent screen that still
+///                        run. Answer: "ok processes" and their ids.
 ///
 /// The pictures have no mouse in them: the other program draws the agent's
 /// mouse into what it shows (AutoCua/agent_screen/mac/service.py).
@@ -2984,6 +2986,11 @@ unsafe fn serve(frames: &Arc<Frames>) -> Res<()> {
                     Err(said)
                 }
             }
+        } else if line.trim() == "apps" {
+            // By id and birth (`alive`): a later process that macOS gave an ended app's id is not one.
+            let running: Vec<String> =
+                started_apps().iter().filter(|app| alive(&app.process)).map(|app| app.process.pid.to_string()).collect();
+            Ok(format!("processes {}", running.join(" ")))
         } else {
             continue;
         };

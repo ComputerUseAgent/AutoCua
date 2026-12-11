@@ -45,8 +45,10 @@ _PROGRAM = _HERE / "build" / "Mac_CUA"
 
 # Seconds the start and a `run` may take before they count as lost. `run`
 # waits for the app's first window inside the program (up to 10 s there).
+# `apps` is answered at once.
 _START_WAIT = 20
 _RUN_WAIT = 40
+_APPS_WAIT = 5
 _FIRST_PICTURE_WAIT = 5
 
 # The live view: a picture for the app's screen box is made no wider or higher
@@ -639,9 +641,15 @@ class AgentScreen:
         return pid
 
     def pids(self):
-        """The process ids of the apps started on the Agent screen: the only
-        processes the scan of it reads (mac/tree/element.py)."""
-        return {pid for _, pid in list(self._apps)}
+        """The process ids of the apps started on the Agent screen that still
+        run: the only processes the scan of it reads (mac/tree/element.py).
+        The program gives them. It knows an app by its id and the moment it
+        was born, so a later process that macOS gave an ended app's id is not
+        one of them."""
+        try:
+            return {int(pid) for pid in self.ask("apps", _APPS_WAIT).split()[1:]}
+        except AgentScreenError:
+            return set()  # it has ended, its apps with it, or it does not answer: no app is read
 
     def opened(self):
         """What is open on the Agent screen: the names of the apps started
