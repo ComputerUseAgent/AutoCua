@@ -2,9 +2,8 @@
 
 Found on 2026-12-11, when the element scan of the Agent screen and its own menu
 bar were built (083ab2a and a1e5b3c): by the tests of that work and by two code
-reviews, and issue 4 by the owner in a test picture. None is fixed yet. They get
-fixed one at a time; a fixed one says so in its title and goes to the list at
-the end.
+reviews, and issue 4 by the owner in a test picture. They get fixed one at a
+time; a fixed one says so in its title and goes to the list at the end.
 
 All of them are on macOS. They are in the Agent screen's files (the program
 `AutoCua/agent_screen/mac/Mac_CUA.rs` and its bridge
@@ -28,8 +27,8 @@ Every issue says how it is known:
 - **Not seen yet (from the code):** read in the code, not seen happen. Look at it
   on a real run before it is fixed.
 
-Line numbers are those of a1e5b3c and move as the files change; search for the
-quoted code if a line no longer matches.
+Line numbers were refreshed on 2026-12-11 (after 9c4ad09) and move as the files
+change; search for the quoted code if a line no longer matches.
 
 ---
 
@@ -106,7 +105,7 @@ quoted code if a line no longer matches.
 
 ## The element scan of the Agent screen
 
-### 4. The scan lists the elements of the apps behind the app in front
+### 4. The scan lists the elements of the apps behind the app in front (fixed 2026-12-11, see the end of this file)
 - **What happens:** the scan of the Agent screen reads every app the agent
   started that has a window showing, not only the app in front. All their
   elements go into one tree, under the name of the app in front. With Brave in
@@ -119,7 +118,7 @@ quoted code if a line no longer matches.
   keys left of Brave's window, and on TextEdit's toolbar above it.
 - **Where:**
   - [AutoCua/mac/tree/element.py:2689](../../AutoCua/mac/tree/element.py#L2689): `_agent_screen_prepare` keeps every app of the agent with a window there.
-  - [AutoCua/mac/tree/element.py:2848](../../AutoCua/mac/tree/element.py#L2848): `_agent_screen_collect` walks them all.
+  - [AutoCua/mac/tree/element.py:2849](../../AutoCua/mac/tree/element.py#L2849): `_agent_screen_collect` walks them all.
   - [AutoCua/mac/tree/element.py:1300](../../AutoCua/mac/tree/element.py#L1300): `prepare_scan`, the scan of your own screen, takes the one app on top.
 - **Fix:** in `_agent_screen_prepare`, keep only the app of the window in front.
   The OCR stays as it is.
@@ -139,7 +138,7 @@ quoted code if a line no longer matches.
 - **Where:**
   - [AutoCua/mac/tree/element.py:138](../../AutoCua/mac/tree/element.py#L138): `BROWSER_BUNDLES`, the list.
   - [AutoCua/mac/tree/element.py:2678](../../AutoCua/mac/tree/element.py#L2678): `_agent_screen_is_browser` asks that list.
-  - [AutoCua/mac/tree/element.py:2716](../../AutoCua/mac/tree/element.py#L2716): the switch, set `if app["is_browser"]`.
+  - [AutoCua/mac/tree/element.py:2719](../../AutoCua/mac/tree/element.py#L2719): the switch, set `if app["is_browser"]`.
   - [AutoCua/agent_screen/mac/Mac_CUA.rs:1027](../../AutoCua/agent_screen/mac/Mac_CUA.rs#L1027): `is_browser`, the Agent screen's wider test.
 - **Fix:** decide the switch alone by the test Mac_CUA.rs uses (the app holds
   `Contents/Frameworks/<its program> Framework.framework`). Leave
@@ -158,7 +157,7 @@ quoted code if a line no longer matches.
 - **Where:**
   - [AutoCua/agent_screen/mac/service.py:633](../../AutoCua/agent_screen/mac/service.py#L633): `launch` adds an id and nothing takes one out.
   - [AutoCua/agent_screen/mac/service.py:641](../../AutoCua/agent_screen/mac/service.py#L641): `pids`.
-  - [AutoCua/mac/tree/element.py:2955](../../AutoCua/mac/tree/element.py#L2955): the scan takes the ids as they are.
+  - [AutoCua/mac/tree/element.py:2957](../../AutoCua/mac/tree/element.py#L2957): the scan takes the ids as they are.
   - [AutoCua/agent_screen/mac/Mac_CUA.rs:771](../../AutoCua/agent_screen/mac/Mac_CUA.rs#L771): the program keeps the moment a process was born with its id for this reason. The bridge does not.
 - **Fix:** in `launch`, keep the app's start time with its id. In `pids()`, give
   only the ids whose process still has that start time
@@ -177,7 +176,7 @@ quoted code if a line no longer matches.
 - **Where:**
   - [AutoCua/agent_screen/mac/Mac_CUA.rs:2945](../../AutoCua/agent_screen/mac/Mac_CUA.rs#L2945): `serve` sends "place" once.
   - [AutoCua/agent_screen/mac/service.py:419](../../AutoCua/agent_screen/mac/service.py#L419): `_read` takes a "place" at any time.
-  - [AutoCua/mac/tree/element.py:2952](../../AutoCua/mac/tree/element.py#L2952): the scan reads `self.agent_screen.place`.
+  - [AutoCua/mac/tree/element.py:2954](../../AutoCua/mac/tree/element.py#L2954): the scan reads `self.agent_screen.place`.
 - **Fix:** in `serve`, in the thread that sends the pictures, send "place" again
   when `CGDisplayBounds(display)` differs from the last one sent.
 
@@ -190,8 +189,8 @@ quoted code if a line no longer matches.
 - **Seen on:** macOS 27.0.1, MacBook Air M5, with Calculator and TextEdit side
   by side on the Agent screen.
 - **Where:**
-  - [AutoCua/mac/tree/element.py:2812](../../AutoCua/mac/tree/element.py#L2812): `_agent_screen_cover`.
-  - [AutoCua/mac/tree/element.py:2838](../../AutoCua/mac/tree/element.py#L2838): the elements of such a window are covered again, not dropped.
+  - [AutoCua/mac/tree/element.py:2815](../../AutoCua/mac/tree/element.py#L2815): `_agent_screen_cover`.
+  - [AutoCua/mac/tree/element.py:2839](../../AutoCua/mac/tree/element.py#L2839): the elements of such a window are covered again, not dropped.
 - **Fix:** drop the elements of a window that shows nothing.
 
 ---
@@ -232,7 +231,7 @@ was built, and the scan of the Agent screen no longer has them.
 - **Where:**
   - [AutoCua/mac/tree/element.py:892](../../AutoCua/mac/tree/element.py#L892): `_build_full_occluder_stack` lists the windows.
   - [AutoCua/mac/tree/element.py:930](../../AutoCua/mac/tree/element.py#L930): `_apply_window_occlusion`, the pass.
-  - [AutoCua/mac/tree/element.py:2738](../../AutoCua/mac/tree/element.py#L2738): `_agent_screen_shows_nothing`, how the scan of the Agent screen leaves such a window out.
+  - [AutoCua/mac/tree/element.py:2741](../../AutoCua/mac/tree/element.py#L2741): `_agent_screen_shows_nothing`, how the scan of the Agent screen leaves such a window out.
 - **Fix:** leave such a window out of the pass on your own screen too, with the
   same test.
 
@@ -240,25 +239,37 @@ was built, and the scan of the Agent screen no longer has them.
 
 ## Not tested yet
 
-- **A real app started on an Agent screen of this build.** While this work was
-  tested, another Agent screen was on (the app's own), and a second one is not
-  started next to it. So the bar was tested on that Agent screen without
-  touching it (62 checks: the model's picture, both live views, your own
-  screen's bar unchanged), and an app's titles with a hidden copy of Calculator.
-  Still to see on a real run: Calculator started there gets its own menus in the
-  picture, and Finder's come back when it is gone.
-- **The scan's tests on a real Agent screen, after its review fixes.** They ran
-  before the fixes, with Calculator, TextEdit and Notes on a test Agent screen
-  (29 and 32 checks). After the fixes only the checks that need no screen ran.
-- **A browser, a sheet and a menu in the scan's tests.** One look at Brave was
-  taken by hand, and its page elements were listed.
+- **A sheet and a menu in the scan's tests.**
 - **An Agent screen with two pixels a point** (`--retina`; the app does not use
   it). The titles were checked against strips of the Retina screen, whose bar is
   33 points high. A bar 30 points high at two pixels a point was never seen, so
   the line its letters stand on is taken from the bar at one pixel a point.
+- **The scan's two older test scripts, after the review fixes and the fix of
+  issue 4.** They ran before (29 and 32 checks, with Calculator, TextEdit and
+  Notes). They check the old rule of issue 4 in places, so they were not run
+  again; the new test below ran in their place.
+
+---
+
+## Tested since this list was written
+
+- **A real app on an Agent screen of this build**: 2026-12-11, on a test Agent
+  screen. With no app on it the picture's bar was Finder's, with Calculator
+  started it was Calculator's, and Finder's again when Calculator ended. Brave
+  and TextEdit in front got their own menus too.
+- **The scan on a real Agent screen, after its review fixes**: 2026-12-11, 22
+  checks with Brave, TextEdit and Calculator, in both start orders: which app
+  is read, Calculator's keys, your front app unchanged, everything ended.
 
 ---
 
 ## Fixed since this list was written
 
-- Nothing yet.
+- **The scan listed the elements of the apps behind the app in front (issue
+  4)**: fixed 2026-12-11 in 9c4ad09. `_agent_screen_prepare` keeps one app, the
+  agent's app
+  in front, as the scan of your own screen reads the app on top. Seen on a test
+  Agent screen (macOS 27.0.1, MacBook Air M5) with Brave in front of Calculator
+  and TextEdit. Before: 126 elements of Brave, 14 of Calculator, 21 of TextEdit.
+  After: 125 of Brave and none of the others. The words of the apps behind
+  still come from the OCR.
