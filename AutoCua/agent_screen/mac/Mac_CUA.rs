@@ -62,8 +62,20 @@
 //!   - Two runs of the same program file at once get no pictures (seen).
 //!     Two copies of the file run side by side (seen): a second run at the
 //!     same time needs a copy of the file of its own.
-//!   - The menu bar on the display shows the menus of one of your apps,
-//!     never those of an app on it.
+//!   - The menu bar macOS draws on the display shows the menus of one of
+//!     your apps, never those of an app on it: the app that was in front
+//!     when the display came on (seen: it kept that app's menus while
+//!     other apps of yours were in front, and while apps of the agent had
+//!     their windows on the display). So every picture this program takes
+//!     gets the display's own bar: the name and the menus of the app on
+//!     top of it, and Finder's when it shows only its desktop (see "the
+//!     menu bar"). It is in the pictures only: on the display itself
+//!     macOS's bar stays, so a click at a menu in a picture would meet the
+//!     menu of your app there. An app's menu has to be opened through
+//!     Accessibility on that app. A bar the numbers were not measured for
+//!     is left as macOS drew it, and the reason is said once: one with a
+//!     ground of its own, one that is not 30 points high, one where your
+//!     menus reach the signs on the right.
 //!   - Not run with your screen locked: Accessibility gives nothing back then.
 //!
 //! RAM: the apps use what they use anywhere (seen: Calculator about 50 MB,
@@ -77,8 +89,8 @@
 //!
 //! It stands on parts of macOS that Apple does not document or wants
 //! replaced, so a later macOS can change them: CGVirtualDisplay, the old
-//! NSWorkspace start calls and CGDisplayCreateImage. Each is named where it
-//! is used. Checked on macOS 27.0.1, Apple Silicon.
+//! NSWorkspace start calls, CGDisplayCreateImage and CGWindowListCreateImage.
+//! Each is named where it is used. Checked on macOS 27.0.1, Apple Silicon.
 //!
 //! Standalone: this one file, the Rust standard library and macOS's own
 //! frameworks. No crates, no cargo, no Python. macOS only.
@@ -158,6 +170,10 @@ const FOR_THIS_PROGRAM: u32 = 0; // kCGConfigureForAppOnly: the arrangement ends
 // NSWorkspaceLaunchWithoutAddingToRecents, WithoutActivation, NewInstance and AndHide
 const START_HIDDEN: usize = 0x100 | 0x200 | 0x8_0000 | 0x10_0000;
 const ON_SCREEN_ONLY: u32 = 1; // kCGWindowListOptionOnScreenOnly
+const BELOW_WINDOW: u32 = 4; // kCGWindowListOptionOnScreenBelowWindow
+const DISPLAYS_PIXELS: u32 = 8; // kCGWindowImageBestResolution: as many pixels a point as the display has
+const SYSTEM_FONT: u32 = 2; // kCTFontUIFontSystem
+const BOLD_SYSTEM_FONT: u32 = 3; // kCTFontUIFontEmphasizedSystem
 const NO_DESKTOP: u32 = 16; // kCGWindowListExcludeDesktopElements
 const SKYLIGHT: &str = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight";
 const RTLD_LAZY: i32 = 1;
@@ -328,6 +344,7 @@ extern "C" {
     fn CFDictionaryGetValue(dictionary: Id, key: *const c_void) -> Id;
     fn CFNumberGetValue(number: Id, kind: isize, value: *mut c_void) -> u8;
     fn CFBooleanGetValue(boolean: Id) -> u8;
+    fn CFDataCreate(alloc: *const c_void, bytes: *const u8, len: isize) -> Id;
     fn CFDataGetLength(data: Id) -> isize;
     fn CFDataGetBytePtr(data: Id) -> *const u8;
     fn CFRunLoopRunInMode(mode: Id, seconds: f64, return_after_one: u8) -> i32;
@@ -364,6 +381,7 @@ extern "C" {
     static WINDOW_BOUNDS: Id;
 
     fn CGDisplayCreateImage(display: u32) -> Id;
+    fn CGWindowListCreateImage(bounds: Rect, option: u32, window: u32, image_option: u32) -> Id;
     fn CGImageGetWidth(image: Id) -> usize;
     fn CGImageGetHeight(image: Id) -> usize;
     fn CGImageGetBitsPerComponent(image: Id) -> usize;
@@ -372,15 +390,35 @@ extern "C" {
     fn CGImageGetBitmapInfo(image: Id) -> u32;
     fn CGImageGetColorSpace(image: Id) -> Id;
     fn CGImageGetDataProvider(image: Id) -> Id;
+    fn CGImageCreate(width: usize, height: usize, bits_per_component: usize, bits_per_pixel: usize,
+                     bytes_per_row: usize, space: Id, bitmap_info: u32, provider: Id, decode: *const f64,
+                     interpolate: bool, intent: i32) -> Id;
     fn CGImageRelease(image: Id);
     fn CGDataProviderCopyData(provider: Id) -> Id;
+    fn CGDataProviderCreateWithCFData(data: Id) -> Id;
     fn CGColorSpaceCreateDeviceRGB() -> Id;
     fn CGBitmapContextCreate(data: *mut c_void, width: usize, height: usize, bits_per_component: usize,
                              bytes_per_row: usize, space: Id, bitmap_info: u32) -> Id;
     fn CGContextDrawImage(context: Id, rect: Rect, image: Id);
+    fn CGContextScaleCTM(context: Id, x: f64, y: f64);
+    fn CGContextSetRGBFillColor(context: Id, red: f64, green: f64, blue: f64, alpha: f64);
+    fn CGContextSetTextPosition(context: Id, x: f64, y: f64);
 
     fn CGEventCreate(source: Id) -> Id;
     fn CGEventGetLocation(event: Id) -> Point;
+}
+
+// The letters of the Agent screen's own menu bar are written with these.
+#[link(name = "CoreText", kind = "framework")]
+extern "C" {
+    fn CTFontCreateUIFontForLanguage(kind: u32, size: f64, language: Id) -> Id;
+    fn CTLineCreateWithAttributedString(text: Id) -> Id;
+    fn CTLineGetTypographicBounds(line: Id, ascent: *mut f64, descent: *mut f64, leading: *mut f64) -> f64;
+    fn CTLineDraw(line: Id, context: Id);
+    #[link_name = "kCTFontAttributeName"]
+    static FONT: Id;
+    #[link_name = "kCTForegroundColorFromContextAttributeName"]
+    static COLOUR_OF_CANVAS: Id;
 }
 
 // Accessibility: how the windows of a started app are found and moved onto the display.
@@ -1928,7 +1966,7 @@ unsafe fn pixels_drawn(picture: &Picture) -> Res<Vec<u8>> {
 
 /// A picture's pixels as bytes: rows from the top down, four bytes a pixel
 /// (blue, green, red, alpha) and nothing between the rows. `picture.size()`
-/// says how many. For the BMP writer, for the stamp, and to tell whether two
+/// says how many. For the BMP writer, for the menu bar, and to tell whether two
 /// pictures differ: two pictures of a display where nothing moved give the
 /// same bytes.
 unsafe fn pixels_of(picture: &Picture) -> Res<Vec<u8>> {
@@ -1936,6 +1974,23 @@ unsafe fn pixels_of(picture: &Picture) -> Res<Vec<u8>> {
         Some(pixels) => Ok(pixels),
         None => pixels_drawn(picture),
     }
+}
+
+/// Pixels (top-down BGRA) as a picture again: for the viewer and --shot,
+/// which show the picture itself. `like` is the picture the pixels came
+/// from, for its colours.
+unsafe fn picture_from(width: usize, height: usize, bgra: &[u8], like: &Picture) -> Res<Picture> {
+    if width == 0 || height == 0 || bgra.len() < width * height * 4 {
+        return Err("there are no pixels to make a picture of".to_string());
+    }
+    // a copy of the pixels, which the picture keeps
+    let data = Cf(CFDataCreate(null(), bgra.as_ptr(), (width * height * 4) as isize));
+    let provider = Cf(CGDataProviderCreateWithCFData(data.0));
+    let plain = Cf(CGColorSpaceCreateDeviceRGB());
+    let own = CGImageGetColorSpace(like.0);
+    let image = CGImageCreate(width, height, 8, 32, width * 4, if own.is_null() { plain.0 } else { own }, BGRA,
+                              provider.0, null(), false, 0);
+    if image.is_null() { Err("macOS made no picture of the pixels".to_string()) } else { Ok(Picture(image)) }
 }
 
 /// Top-down BGRA pixels as a BMP file, 24 bits a pixel and not packed: the
@@ -1966,6 +2021,434 @@ fn bmp(width: i32, height: i32, bgra: &[u8]) -> Vec<u8> {
     file
 }
 
+// ---------------------------------------------------------------- the menu bar
+
+// The Agent screen's own menu bar.
+//
+// The bar macOS draws on the Agent screen never shows the menus of an app on
+// it. It shows those of an app of yours: the one that was in front when the
+// display came on (seen: the bar kept that app's menus while other apps of
+// yours were in front, and while apps of the agent had their windows on the
+// display). The apps of the agent are kept out of the front. So every
+// picture this program takes gets the bar the display would have as a Mac
+// of its own: the name and the menus of the app whose window is on top of
+// it, and Finder's when it shows only its desktop. The rest of the bar
+// stays as macOS drew it: the Apple sign on its left, the clock and the
+// signs on its right.
+//
+// How: macOS is asked for the bar's strip of the display without the bar
+// (what is below the bar's own window). Where the picture differs from that
+// strip the bar has ink, and your app's menus are the ink right of the Apple
+// sign, up to the first wide gap. The strip goes over them, and on it the
+// titles of the app on the Agent screen, read through Accessibility, are
+// written the way macOS writes them, in the ink the Apple sign has: white
+// or black, and as strong as the sign is in the picture (seen on the Agent
+// screen: the sign and macOS's own titles were both 0.35 of the way from
+// the wallpaper to white).
+//
+// The gap rule has a limit. Two titles are 20 points apart, and the signs
+// on the right are about as far apart as that or closer (seen: 7 to 23
+// points), so only a wider gap, 30 points, ends your menus. A sign less
+// than 30 points after your last title goes with your menus, and so does
+// each next one less than 30 points on. When the ink comes near the right
+// end of the bar that way (BAR_END), it is the signs': the bar is left as
+// macOS drew it.
+//
+// The numbers are macOS's own, measured on macOS 27.0.1 on the strips it
+// keeps of an app's menus once the app was in front (Finder's, TextEdit's
+// and a third app's, for a display with one pixel a point): written with
+// them in full white ink, every title had the very pixels of macOS's own.
+// With two pixels a point they gave the very pixels too, on Finder's strips
+// of a Retina screen whose bar is 33 points high and has its line at 21;
+// the height of the line was not seen for a bar 30 points high with two
+// pixels a point, so BAR_LINE is taken for it. On the display itself macOS
+// does not round a title's width up as the strips do, so its own titles
+// start a little further left than the written ones, more with each title
+// (seen on the Agent screen: the name at 53.3 for 54, the second title at
+// 127.2 for 128, the fifth at 260.9 for 264). An app that never was in
+// front has no such strip (seen with a Calculator started hidden), so the
+// agent's apps have none to take: that is why the titles are written here.
+
+const BAR_HIGH: f64 = 30.0; // points: the bar of a display with no notch. A bar of another height is left as it is.
+const BAR_LAYER: i32 = 24; // the layer of the bar's own window (kCGMainMenuWindowLevel)
+const BAR_SIGN: (f64, f64) = (20.0, 34.0); // the Apple sign: from this point to this one
+const BAR_CLEAR: (f64, f64) = (38.0, 50.0); // between the sign and the name: no ink from this point to this one
+const BAR_MENUS: f64 = 44.0; // the menus are right of here
+const BAR_NAME: f64 = 54.0; // where the app's name starts, in bold
+const BAR_BETWEEN: f64 = 20.0; // from the end of a title, rounded up to a whole point, to the start of the next
+const BAR_LINE: f64 = 19.0; // the line the letters stand on, from the top
+const BAR_LETTERS: f64 = 13.0; // the size of the letters, in the system font
+const BAR_GAP: f64 = 30.0; // this much of the bar with no ink ends your app's menus: two titles are 20 apart
+const BAR_NOISE: i32 = 6; // a pixel this near the clean strip has no ink
+const BAR_END: f64 = 60.0; // your menus do not come this near the right end of the bar: ink that does is the signs'
+const BAR_WAY: f64 = 24.0; // the ink's strength is read where the strip is at least this far from the ink's colour
+const BAR_FAINT: f64 = 0.05; // an ink weaker than this is none
+// How often it is asked which titles the own bar needs. At the usual pace (FRAME_INTERVAL) that is with
+// every picture, so the picture in which another app comes on top has that app's bar. While the pictures
+// are watched as a film they come faster than this: there the pictures of up to this long can still have
+// the bar of the app before.
+const BAR_LOOK: Duration = Duration::from_millis(200);
+const BAR_SOON: Duration = Duration::from_millis(100); // two looks at the bar are at least this far apart
+const BAR_AGAIN: Duration = Duration::from_secs(2); // after a look that gave no bar, the next one comes this much later
+const TITLES_KEPT: Duration = Duration::from_secs(2); // an app's titles are read again this often
+const TITLES_WAIT: f32 = 0.25; // seconds an app gets to give all its titles: the pictures wait for it
+// An app that did not give them in that time is asked again this much later, and each time it happens
+// again this much later still, up to four times this. One that never gave any is most likely still
+// starting (seen: asked from its first moment on, a Calculator gave its titles after 0.3 s and a TextEdit
+// after 0.6 s, and one or two reads before that ran out of time): its second time comes after a quarter
+// of this.
+const TITLES_LATE: Duration = Duration::from_secs(2);
+
+/// The app of the agent whose window is on top on the Agent screen. None
+/// when it shows no window of one: only its desktop, which is Finder's.
+unsafe fn app_on_top(display: u32, windows: &[Window]) -> Option<App> {
+    let (bounds, apps) = (CGDisplayBounds(display), started_apps());
+    windows.iter().filter(|window| window.layer == 0 && real(window) && overlap(&window.frame, &bounds))
+        .find_map(|window| apps.iter().find(|app| app.process.pid == window.pid).cloned())
+}
+
+/// Finder's process. None when it does not run.
+unsafe fn finder() -> Option<i32> {
+    let id = Cf(cf_string("com.apple.finder"));
+    let found = msg!(Id; class("NSRunningApplication"), "runningApplicationsWithBundleIdentifier:", id.0 => Id);
+    let first = msg!(Id; found, "firstObject");
+    if first.is_null() { None } else { Some(msg!(i32; first, "processIdentifier")) }
+}
+
+/// The titles of an app's menus as its menu bar has them, the app's own name
+/// first. An app that never was in front gives them too (seen with a
+/// Calculator started hidden). An empty list when the app has none to give
+/// (it has no menu bar yet, or Accessibility is not allowed). None when it
+/// did not give them all within TITLES_WAIT: the app is asked once for its
+/// bar, once for the bar's menus and once for each title, and the limit is
+/// for all of that, so each question gets the time that is left.
+unsafe fn menu_titles(pid: i32) -> Option<Vec<String>> {
+    let late = Instant::now() + Duration::from_secs_f32(TITLES_WAIT);
+    let left = || late.saturating_duration_since(Instant::now()).as_secs_f32();
+    // An element gets the time that is left for its answer. False when under a hundredth of a second is.
+    let time_for = |element: Id| {
+        let seconds = left();
+        if seconds >= 0.01 {
+            AXUIElementSetMessagingTimeout(element, seconds);
+        }
+        seconds >= 0.01
+    };
+    let app = Cf(AXUIElementCreateApplication(pid));
+    if !time_for(app.0) {
+        return None;
+    }
+    let mut titles = Vec::new();
+    if let Some(bar) = ax_get(app.0, "AXMenuBar") {
+        if !time_for(bar.0) {
+            return None;
+        }
+        // the first is the Apple menu, which macOS draws as its sign
+        for menu in ax_list(bar.0, "AXChildren").iter().skip(1) {
+            if !time_for(menu.0) {
+                return None;
+            }
+            titles.extend(ax_text(menu.0, "AXTitle").filter(|title| !title.trim().is_empty()));
+        }
+    }
+    // A question that ran into the limit used the time up and gave nothing: the titles are not all there.
+    if left() < 0.01 { None } else { Some(titles) }
+}
+
+/// Titles written the way macOS writes them into a menu bar, the first one
+/// in bold: `wide` by `high` pixels of BGRA, clear where no letter is, and
+/// the point the last title ends at. A title that would reach the point
+/// `room` is left out, with all after it. `scale` is the pixels a point has.
+/// The ink is white or black, at `strength` (1: full).
+unsafe fn written(titles: &[String], wide: usize, high: usize, scale: f64, white: bool, strength: f64,
+                  room: f64) -> Option<(Vec<u8>, f64)> {
+    let mut pixels = vec![0u8; wide * high * 4];
+    let plain = Cf(CGColorSpaceCreateDeviceRGB());
+    let canvas = Cf(CGBitmapContextCreate(pixels.as_mut_ptr() as *mut c_void, wide, high, 8, wide * 4, plain.0, BGRA));
+    let fonts = [Cf(CTFontCreateUIFontForLanguage(BOLD_SYSTEM_FONT, BAR_LETTERS, null_mut())),
+                 Cf(CTFontCreateUIFontForLanguage(SYSTEM_FONT, BAR_LETTERS, null_mut()))];
+    if canvas.0.is_null() || fonts.iter().any(|font| font.0.is_null()) {
+        return None;
+    }
+    CGContextScaleCTM(canvas.0, scale, scale); // from here on the canvas counts in points, from its bottom up
+    let shade = if white { 1.0 } else { 0.0 };
+    CGContextSetRGBFillColor(canvas.0, shade, shade, shade, strength);
+    let from_canvas = msg!(Id; class("NSNumber"), "numberWithBool:", true => bool);
+    let (mut at, mut ends) = (BAR_NAME, BAR_NAME);
+    for (n, title) in titles.iter().enumerate() {
+        let text = Cf(cf_string(title));
+        if text.0.is_null() {
+            continue;
+        }
+        let (keys, values) = ([FONT, COLOUR_OF_CANVAS], [fonts[n.min(1)].0, from_canvas]);
+        let how = msg!(Id; class("NSDictionary"), "dictionaryWithObjects:forKeys:count:",
+                       values.as_ptr() => *const Id, keys.as_ptr() => *const Id, keys.len() => usize);
+        let string = Cf(msg!(Id; msg!(Id; class("NSAttributedString"), "alloc"), "initWithString:attributes:",
+                             text.0 => Id, how => Id));
+        if string.0.is_null() {
+            continue;
+        }
+        let line = Cf(CTLineCreateWithAttributedString(string.0));
+        if line.0.is_null() {
+            continue;
+        }
+        let long = CTLineGetTypographicBounds(line.0, null_mut(), null_mut(), null_mut()).ceil();
+        if at + long > room {
+            break;
+        }
+        CGContextSetTextPosition(canvas.0, at, high as f64 / scale - BAR_LINE);
+        CTLineDraw(line.0, canvas.0);
+        ends = at + long;
+        at = ends + BAR_BETWEEN;
+    }
+    drop(canvas); // it drew into `pixels`
+    Some((pixels, ends))
+}
+
+/// An app's menu titles, kept between two reads.
+struct Kept {
+    pid: i32,
+    /// As it gave them last. Empty when it never gave any.
+    titles: Vec<String>,
+    /// When they are read again.
+    again: Instant,
+    /// How many reads in a row it did not answer in time.
+    late: u32,
+}
+
+/// What the picture loop keeps about the bar from one picture to the next.
+#[derive(Default)]
+struct MenuBar {
+    /// When the bar was last looked at.
+    looked: Option<Instant>,
+    /// When it was last asked which titles the display's own bar needs.
+    asked: Option<Instant>,
+    /// The bar as macOS drew it at the last look: its first `columns`
+    /// columns, row after row. A picture with another one gets a new look.
+    drawn: Vec<u8>,
+    columns: usize,
+    /// What goes over the bar in every picture: rows of `wide` BGRA pixels,
+    /// from the column `from` on. Empty: nothing does.
+    own: Vec<u8>,
+    from: usize,
+    wide: usize,
+    /// The titles the last look asked for: those of them that had room are in `own`.
+    shown: Vec<String>,
+    /// The titles of each app that was on top (and Finder's).
+    titles: Vec<Kept>,
+    /// Why the last look gave no bar, and the reasons said so far.
+    failed: Option<&'static str>,
+    told: Vec<&'static str>,
+}
+
+impl MenuBar {
+    /// Put the Agent screen's own bar into a picture of it (top-down BGRA
+    /// pixels). True when it did.
+    ///
+    /// A look at the bar costs about 15 ms, nearly all of it macOS's time
+    /// for the strip below the bar (seen). So one is taken only when it is
+    /// needed: macOS drew the bar anew (another app has it, or what is under
+    /// it changed), or the own bar needs other titles, which is asked every
+    /// BAR_LOOK and costs about a quarter of a millisecond, and most times
+    /// under one when the app's titles are read again (seen). A busy app
+    /// holds the picture until it answers, at most for TITLES_WAIT (seen:
+    /// one read of Finder's titles took 0.15 s, among three hundred that
+    /// took under two milliseconds). In between, the pixels of the last
+    /// look go over every picture: under a tenth of a millisecond (seen).
+    /// A look that gave no bar is taken again every BAR_AGAIN.
+    unsafe fn put(&mut self, display: u32, pixels: &mut [u8], width: usize, height: usize) -> bool {
+        let scale = width as f64 / CGDisplayBounds(display).size.width.max(1.0);
+        let rows = (BAR_HIGH * scale) as usize;
+        if (scale != 1.0 && scale != 2.0) || height < rows || pixels.len() < width * height * 4 {
+            return false; // not a picture the numbers were measured for
+        }
+        let columns = self.columns.min(width);
+        let same = self.drawn.len() == rows * columns * 4
+            && (0..rows).all(|row| pixels[row * width * 4..][..columns * 4] == self.drawn[row * columns * 4..][..columns * 4]);
+        let mut look = self.looked.map_or(true, |at| {
+            (!same && at.elapsed() >= BAR_SOON) || (self.own.is_empty() && at.elapsed() >= BAR_AGAIN)
+        });
+        if !look && self.asked.map_or(true, |at| at.elapsed() >= BAR_LOOK) {
+            self.asked = Some(Instant::now());
+            look = self.titles_now(display, &windows_on_screen()) != self.shown;
+        }
+        if look {
+            (self.looked, self.asked) = (Some(Instant::now()), Some(Instant::now()));
+            let made = self.renew(display, pixels, width, rows, scale);
+            // Why there is no own bar is said once, when two looks in a row failed that way: a bar that
+            // macOS has not drawn yet is no news. Not eprintln!: with the terminal gone it would end this thread.
+            let why = made.as_ref().err().copied().filter(|why| !why.is_empty());
+            if let Some(why) = why.filter(|why| self.failed == Some(*why) && !self.told.contains(why)) {
+                let _ = writeln!(std::io::stderr(), "the Agent screen's pictures keep the menu bar as macOS draws it: {why}");
+                self.told.push(why);
+            }
+            self.failed = why;
+            (self.from, self.wide, self.own) = made.unwrap_or_default();
+            // what this look saw of the bar: as far right as the own bar reaches, and at least its left half
+            self.columns = (self.from + self.wide).max(width / 2).min(width);
+            self.drawn.clear();
+            for row in 0..rows {
+                self.drawn.extend_from_slice(&pixels[row * width * 4..][..self.columns * 4]);
+            }
+        }
+        if self.own.is_empty() || self.from + self.wide > width || self.own.len() != rows * self.wide * 4 {
+            return false;
+        }
+        for row in 0..rows {
+            let over = &self.own[row * self.wide * 4..][..self.wide * 4];
+            pixels[(row * width + self.from) * 4..][..self.wide * 4].copy_from_slice(over);
+        }
+        true
+    }
+
+    /// One look at the bar macOS drew into a picture: what has to go over it
+    /// (the column it starts at, how many it is wide, and its pixels). When
+    /// the display shows no bar the numbers were measured for: why, in words
+    /// for the person, or no words when it shows no bar at all.
+    unsafe fn renew(&mut self, display: u32, pixels: &[u8], width: usize, rows: usize, scale: f64)
+                    -> Result<(usize, usize, Vec<u8>), &'static str> {
+        let bounds = CGDisplayBounds(display);
+        let windows = windows_on_screen();
+        self.shown = self.titles_now(display, &windows);
+        let bar = windows.iter().find(|window| {
+            window.layer == BAR_LAYER && window.frame.origin == bounds.origin
+                && window.frame.size.width == bounds.size.width
+        }).ok_or("")?;
+        if bar.frame.size.height != BAR_HIGH {
+            return Err("its menu bar is not 30 points high");
+        }
+        // The strip with no bar in it: what is below the bar's window. CGWindowListCreateImage is one of the
+        // calls Apple wants replaced: where a later macOS gives nothing, the bar stays as macOS drew it.
+        let strip = Rect { origin: bounds.origin, size: Size { width: bounds.size.width, height: BAR_HIGH } };
+        let below = CGWindowListCreateImage(strip, BELOW_WINDOW, bar.id, DISPLAYS_PIXELS);
+        if below.is_null() {
+            return Err("macOS gave no picture of what is below the bar");
+        }
+        let below = Picture(below);
+        if below.size() != (width, rows) {
+            return Err("macOS gave no picture of what is below the bar");
+        }
+        let clean = pixels_of(&below).map_err(|_| "macOS gave no picture of what is below the bar")?;
+        // When macOS cannot read the windows it gives a picture that is clear all over (its header says so):
+        // that is no strip either. Seen for a real strip: not clear anywhere.
+        let clear = [ALPHA_FIRST_PREMULTIPLIED, ALPHA_FIRST].contains(&(CGImageGetBitmapInfo(below.0) & ALPHA_MASK))
+            && clean.chunks_exact(4).all(|pixel| pixel[3] == 0);
+        if clear {
+            return Err("macOS gave no picture of what is below the bar");
+        }
+        // How far the picture is from the clean strip at a pixel: the bar's ink there.
+        let ink = |x: usize, y: usize| {
+            let (is, was) = (&pixels[(y * width + x) * 4..][..3], &clean[(y * width + x) * 4..][..3]);
+            (0..3).map(|part| (is[part] as i32 - was[part] as i32).abs()).max().unwrap_or(0)
+        };
+        let inked = |x: usize| (0..rows).any(|y| ink(x, y) > BAR_NOISE);
+
+        // The Apple sign says which ink the bar has, white or black: its most inked pixel went that way.
+        let of_sign = || ((BAR_SIGN.0 * scale) as usize..(BAR_SIGN.1 * scale) as usize)
+            .flat_map(|x| (0..rows).map(move |y| (x, y)));
+        let sign = of_sign().max_by_key(|&(x, y)| ink(x, y)).ok_or("")?;
+        if ink(sign.0, sign.1) <= BAR_NOISE {
+            return Err(""); // no sign: the display shows no bar now
+        }
+        if ((BAR_CLEAR.0 * scale) as usize..(BAR_CLEAR.1 * scale) as usize).any(|x| inked(x)) {
+            // ink where a bar has none: the bar has a ground, which the strip below is not
+            return Err("its menu bar has a ground of its own");
+        }
+        let (is, was) = (&pixels[(sign.1 * width + sign.0) * 4..][..3], &clean[(sign.1 * width + sign.0) * 4..][..3]);
+        let light = |colours: &[u8]| colours.iter().map(|&part| part as i32).sum::<i32>();
+        let white = light(is) > light(was);
+        // And how strong the ink is: how far a pixel went from the strip's colour to the ink's, on the colour
+        // where that way is longest. Where the sign is solid a pixel went the furthest, and that far is the
+        // ink's strength (seen on the Agent screen: 0.35, on the sign and on macOS's own titles alike).
+        let full = if white { 255.0 } else { 0.0 };
+        let went = |(x, y): (usize, usize)| {
+            let (is, was) = (&pixels[(y * width + x) * 4..][..3], &clean[(y * width + x) * 4..][..3]);
+            let part = (0..3).max_by_key(|&part| (full as i32 - was[part] as i32).abs())?;
+            let way = full - was[part] as f64;
+            if way.abs() < BAR_WAY { None } else { Some((is[part] as f64 - was[part] as f64) / way) }
+        };
+        let furthest = of_sign().filter_map(went).fold(0.0, f64::max);
+        let solid: Vec<f64> = of_sign().filter_map(went).filter(|far| *far >= furthest - 0.02).collect();
+        let strength = (solid.iter().sum::<f64>() / solid.len().max(1) as f64).min(1.0);
+        if strength < BAR_FAINT {
+            return Err("the ink of its menu bar could not be read");
+        }
+
+        // Your app's menus: the ink right of the sign, up to the first gap that no two titles have between them.
+        let (start, gap) = ((BAR_MENUS * scale) as usize, (BAR_GAP * scale) as usize);
+        let (mut end, mut x) = (start, start);
+        while x < width && x < end + gap {
+            if inked(x) {
+                end = x + 1;
+            }
+            x += 1;
+        }
+        if end + (BAR_END * scale) as usize > width {
+            // no such gap before the signs on the right: your menus cannot be told from them
+            return Err("your app's menus reach the signs on its right");
+        }
+        // The first ink after them is the first of the signs on the right: the titles stop short of it.
+        let room = (x..width).find(|&x| inked(x)).unwrap_or(width) as f64 / scale - BAR_BETWEEN;
+        let (letters, ends) = written(&self.shown, width, rows, scale, white, strength, room)
+            .ok_or("the letters could not be drawn")?;
+
+        // Over the bar: the clean strip from the start of your menus to the end of yours or of these, whichever
+        // is further right (and two points more, for the faint rim of a last letter), and the letters on it.
+        let stop = (end.max((ends * scale).ceil() as usize) + (2.0 * scale) as usize).min(width);
+        let mut own = Vec::with_capacity(rows * (stop - start) * 4);
+        for y in 0..rows {
+            for x in start..stop {
+                let (under, letter) = (&clean[(y * width + x) * 4..][..3], &letters[(y * width + x) * 4..][..4]);
+                let cover = letter[3] as u32; // how much of this pixel a letter covers, of 255
+                for part in 0..3 {
+                    // the letters' colours are multiplied by their cover already: they go over what is there
+                    own.push((letter[part] as u32 + (under[part] as u32 * (255 - cover) + 127) / 255).min(255) as u8);
+                }
+                own.push(255);
+            }
+        }
+        Ok((start, stop - start, own))
+    }
+
+    /// The titles the display's own bar has to show now: those of the app on
+    /// top of it, and Finder's when it shows only its desktop.
+    unsafe fn titles_now(&mut self, display: u32, windows: &[Window]) -> Vec<String> {
+        let (pid, name) = match app_on_top(display, windows) {
+            Some(app) => (Some(app.process.pid), app.name),
+            None => (finder(), "Finder".to_string()),
+        };
+        self.titles_of(pid, &name)
+    }
+
+    /// An app's menu titles, its name first, read again every TITLES_KEPT.
+    /// When it gives none: those it gave before, else its name alone. One
+    /// that did not answer in time is asked again later (see TITLES_LATE).
+    unsafe fn titles_of(&mut self, pid: Option<i32>, name: &str) -> Vec<String> {
+        let Some(pid) = pid else { return vec![name.to_string()] };
+        let at = self.titles.iter().position(|kept| kept.pid == pid).unwrap_or_else(|| {
+            self.titles.push(Kept { pid, titles: Vec::new(), again: Instant::now(), late: 0 });
+            self.titles.len() - 1
+        });
+        let kept = &mut self.titles[at];
+        if Instant::now() >= kept.again {
+            match menu_titles(pid) {
+                Some(titles) if !titles.is_empty() => {
+                    (kept.titles, kept.again, kept.late) = (titles, Instant::now() + TITLES_KEPT, 0);
+                }
+                // none to give yet, and said at once (seen: 8 ms from an app just started): it is asked
+                // again the next time
+                Some(_) => kept.late = 0,
+                // not in time: the pictures waited for it, so the next time comes later
+                None => {
+                    kept.late = (kept.late + 1).min(4);
+                    let starting = kept.titles.is_empty() && kept.late == 1;
+                    kept.again = Instant::now() + if starting { TITLES_LATE / 4 } else { TITLES_LATE * kept.late };
+                }
+            }
+        }
+        if kept.titles.is_empty() { vec![name.to_string()] } else { kept.titles.clone() }
+    }
+}
+
 /// The latest picture of the Agent screen, shared with the viewer.
 struct Frames {
     display: u32,
@@ -1975,7 +2458,7 @@ struct Frames {
 
 #[derive(Default)]
 struct Latest {
-    /// The picture as macOS gave it: what the viewer's window shows.
+    /// The picture, with the display's own menu bar: what the viewer's window shows.
     picture: Option<Arc<Picture>>,
     /// The same picture as top-down BGRA bytes, `width` by `height` pixels.
     pixels: Option<Arc<Vec<u8>>>,
@@ -1993,18 +2476,32 @@ struct Latest {
 /// FRAME_INTERVAL, or every WATCHED_INTERVAL while --serve's pictures are
 /// watched as a film (`WATCHED`). A picture that shows the same as the one
 /// before is dropped, so `count` goes up only when something on the display
-/// changed.
+/// changed, or its own menu bar did: each picture gets that bar (`MenuBar`).
 /// macOS lets any thread take pictures. The window is the main thread's.
-/// Seen: a picture takes about 25 ms, nearly all of it waiting for macOS,
-/// and the whole loop uses under 1% of one core.
+/// Seen on a display of 1470 by 956 pixels: a picture takes about 14 ms,
+/// nearly all of it waiting for macOS, and the whole loop uses under 1% of
+/// one core, the own bar included (0.55% with nobody watching and nothing
+/// moving, 0.4% without the bar).
 unsafe fn capture_loop(frames: &Frames) {
+    let mut bar = MenuBar::default();
     while !frames.stop.load(Ordering::SeqCst) {
         let pool = objc_autoreleasePoolPush();
-        let taken = capture(frames.display).and_then(|picture| Ok((pixels_of(&picture)?, picture)));
+        let taken = capture(frames.display).and_then(|picture| {
+            let (mut pixels, (width, height)) = (pixels_of(&picture)?, picture.size());
+            let own_bar = bar.put(frames.display, &mut pixels, width, height);
+            Ok((pixels, picture, own_bar))
+        });
         let before = frames.latest.lock().unwrap().pixels.clone();
         match taken {
-            Ok((pixels, picture)) => {
+            Ok((pixels, picture, own_bar)) => {
                 let new = before.map_or(true, |old| *old != pixels); // compared before the lock is taken
+                // The viewer and --shot show the picture itself: with the own bar it is made of the pixels
+                // again (seen: under a quarter of a millisecond).
+                let (width, height) = picture.size();
+                let picture = match new && own_bar {
+                    true => picture_from(width, height, &pixels, &picture).unwrap_or(picture),
+                    false => picture,
+                };
                 let mut latest = frames.latest.lock().unwrap();
                 latest.taken += 1;
                 latest.error = None;
@@ -2463,7 +2960,7 @@ unsafe fn serve(frames: &Arc<Frames>) -> Res<()> {
                 }
                 noted = error;
             }
-            // `count` only goes up when the display changed: one where nothing moved is not sent again
+            // `count` only goes up when the picture changed: one where nothing moved is not sent again
             if let (true, Some(pixels)) = (count != seen, pixels) {
                 seen = count;
                 if !send("frame", &bmp(width as i32, height as i32, &pixels)) {
