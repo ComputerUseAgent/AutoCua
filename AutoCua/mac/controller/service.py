@@ -88,7 +88,9 @@ def _restore_pasteboard(pb, saved):
 # reading the field back through Accessibility (_took):
 #   1. inserted through Accessibility: no clipboard and no key at all;
 #   2. pasted (_paste_text): your clipboard is saved, holds the text for about
-#      a second and is put back. A Mac has one clipboard that Paste reads, for
+#      a second and is put back (on the Agent screen about two: the app turns
+#      its Paste item on a second after the text is there, and it is pressed
+#      only then). A Mac has one clipboard that Paste reads, for
 #      every app on both screens, so there is no clipboard of the agent's own
 #      to paste from;
 #   3. typed, key by key.
@@ -1574,10 +1576,23 @@ class ControllerService:
                 return False
             if whole:
                 self._select_all(element, pid)
+            pressed = []
+
+            def press():
+                # The app turns its Paste item on about a second after the
+                # text is on the clipboard (measured in TextEdit); pressed
+                # while it reads off, it pastes nothing.
+                if _menu_item_on(item, _MENU_REFRESH):
+                    pressed.append(AXUIElementPerformAction(item, "AXPress") == 0)
             try:
-                self._paste_text(text, None if pid is None else lambda: AXUIElementPerformAction(item, "AXPress"))
+                self._paste_text(text, None if pid is None else press)
             except _ClipboardUnavailable as e:
                 logger.info(f"clipboard unavailable ({e}); typing the text instead")
+                return False
+            if pid is not None and not any(pressed):
+                # Nothing was pasted: a change the field makes by itself
+                # meanwhile is not taken for the paste.
+                logger.info("the app's Paste menu item stayed off; typing the text instead")
                 return False
             return before is None or _took(element, before, expected, 0.5)
 
