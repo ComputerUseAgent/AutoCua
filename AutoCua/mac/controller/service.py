@@ -91,7 +91,8 @@ def _restore_pasteboard(pb, saved):
 #      to paste from;
 #   3. typed, key by key.
 # The same order in every app, on both screens. A field with no text to read
-# back is pasted, as every input was before.
+# back is pasted, as every input was before. input first empties the field,
+# also when it reads empty (_empty_field), and then puts the text in.
 
 def _ax_text(element):
     """The text in the field `element`, or None when it shows none."""
@@ -312,7 +313,10 @@ def _agent_screen_make_key(pid, window):
     down and up for that window that land nowhere: without those two the first
     real click only wakes the window and is lost. The app then believes it is
     active. macOS does not: nothing comes in front, no window is raised, and
-    your typing still goes to your own app."""
+    your typing still goes to your own app. The app needs a moment after
+    them: a text written into it within 0.15 s was later found with its last
+    paragraph selected, or added after the old text instead of in its place;
+    from 0.25 s on it was right every time (measured in TextEdit)."""
     _, post, serial_of = _agent_screen_calls()
     serial = _Serial()
     if serial_of(pid, ctypes.byref(serial)) != 0:
@@ -331,7 +335,7 @@ def _agent_screen_make_key(pid, window):
         failed |= post(ctypes.byref(serial), bytes(record))
     if failed:
         raise RuntimeError(f"macOS did not take the records for window {window} (error {failed})")
-    time.sleep(0.05)                             # the app takes them in
+    time.sleep(0.35)                             # the app takes them in
 
 
 # ---- Agent screen: the keyboard stays with you during a click there.
@@ -345,7 +349,8 @@ def _agent_screen_make_key(pid, window):
 # keyboard and the one in front. The agent's app is refused the keyboard, and
 # its menu opens all the same and works by clicks.
 # While the list is not empty no other app can come in front either, so it is
-# held only until the app has taken the click: about a tenth of a second. And
+# held only until the app has taken the click: about a tenth of a second, and
+# half a second for the first click in a window (_agent_screen_make_key). And
 # a list left behind would keep every other app from coming in front. So a
 # small child process (_KEYBOARD_WATCH) is told each app before it goes on the
 # list, and takes it off when this process ends, however it ends, or when it
@@ -1022,9 +1027,9 @@ class ControllerService:
 
     def _input_on_agent_screen(self, index, element_info, value):
         """input on the Agent screen, done as on your screen: the element is
-        clicked (_click_on_agent_screen: the agent's mouse goes there first)
-        and the value is written in place of all its text by the first way
-        the field takes (_write_text): inserted through Accessibility, else
+        clicked (_click_on_agent_screen: the agent's mouse goes there first),
+        emptied, and the value is written into it by the first way the field
+        takes (_write_text): inserted through Accessibility, else
         pasted with the app's own Paste menu item, else typed with keys handed
         to the app alone. Your mouse and keyboard are not used, and your
         clipboard only for a paste, saved and put back.
@@ -1365,15 +1370,19 @@ class ControllerService:
         """Write `text` into the text field `element` by the first way it
         takes (see "Writing into a text field" at the top): in place of all
         its text when `whole` (input), else in place of its selection, at its
-        cursor (typewrite). `pid` is the agent's app on the Agent screen: its
-        own Paste menu item is pressed through Accessibility and the keys go
-        to it alone, as a Cmd shortcut handed to an app not in front does
-        nothing. None is your screen, where the keys are pressed as before;
-        there `element` may be None, when the field is not known: its text is
-        then selected with Cmd+A and pasted over, as before. Gives "inserted",
-        "pasted", "typed" or "stopped". Raises RuntimeError, with nothing
-        written, when the field's text can not be selected on the Agent screen."""
+        cursor (typewrite). For input the field is emptied first, also when it
+        reads empty (_empty_field), and the text then goes in. `pid` is the
+        agent's app on the Agent screen: its own Paste menu item is pressed
+        through Accessibility and the keys go to it alone, as a Cmd shortcut
+        handed to an app not in front does nothing. None is your screen, where
+        the keys are pressed as before; there `element` may be None, when the
+        field is not known: it is then emptied with Cmd+A and Delete, and the
+        text pasted. Gives "inserted", "pasted", "typed" or "stopped". Raises
+        RuntimeError, with nothing written, when the field's text can not be
+        selected on the Agent screen."""
         stopped = lambda: bool(self.stop_event and self.stop_event.is_set())
+        if whole:
+            self._empty_field(element, pid)
         before = _ax_text(element)
         expected = text if whole else _spliced(element, before, text)
 
@@ -1405,17 +1414,36 @@ class ControllerService:
         if stopped():
             return "stopped"
         if whole:
-            self._select_all(element, pid)
-            if before != "":
-                if pid is None:
-                    pyautogui.press('backspace')
-                    time.sleep(0.05)
-                else:
-                    _agent_screen_press(pid, _KEY_DELETE, "\x7f")
+            self._select_all(element, pid)    # what a field keeps when empty, as a mask, is typed over
         if pid is None:
             return "typed" if self._type_keys(text) else "stopped"
         done, total = self._type_on_agent_screen(pid, text)
         return "typed" if done == total else "stopped"
+
+    def _empty_field(self, element, pid):
+        """Empty the field `element` before input writes into it, also when
+        it reads empty: all its text is selected and taken out through
+        Accessibility, else with the Delete key, and the field is read back.
+        After the key it is read until it has changed, for up to a second, as
+        an app handles a key later than a change through Accessibility
+        (measured: a Delete handled after the text that came next cut its
+        last letter); a field that reads empty or not at all gets 0.2 s. With
+        the field empty, a click the app handles late can only put the cursor
+        where the text goes in anyway. What a field still shows then, as a
+        mask, is written over: _write_text selects all that is in it."""
+        self._select_all(element, pid)
+        before = _ax_text(element)
+        if (before is not None and AXUIElementSetAttributeValue(element, "AXSelectedText", "") == 0
+                and _took(element, before, "", 0.5)):
+            return
+        if before is not None:
+            self._select_all(element, pid)
+        if pid is None:
+            pyautogui.press('backspace')
+        else:
+            _agent_screen_press(pid, _KEY_DELETE, "\x7f")
+        if not before or not _took(element, before, "", 1.0):
+            time.sleep(0.2)
 
     def _select_all(self, element, pid):
         """Select all the text in the field `element`: through Accessibility,
@@ -1462,12 +1490,11 @@ class ControllerService:
             self._note_click(index, click_x, click_y)
             time.sleep(0.1)
 
-            # The value is written in place of all the field's text by the
-            # first way it takes (_write_text): inserted through Accessibility,
-            # else pasted, else typed. The field is the one with the cursor,
-            # when it holds the point clicked; else it is not known, and the
-            # text the cursor is in is selected with Cmd+A and pasted over, as
-            # before.
+            # The field is emptied and the value written into it by the first
+            # way it takes (_write_text): inserted through Accessibility, else
+            # pasted, else typed. The field is the one with the cursor, when it
+            # holds the point clicked; else it is not known, and the text the
+            # cursor is in is emptied with Cmd+A and Delete and the value pasted.
             value = "" if value is None else str(value)
             if self.stop_event and self.stop_event.is_set():
                 return {"status": "stopped", "action": "input", "message": "Stopped by user"}
