@@ -149,7 +149,8 @@ class ControllerView:
         shell tool runs its commands through AgentScreenShell (tool/shell.rs),
         so `open` opens an app, a file or a link there and an AppleScript
         (`osascript`) works on the apps there, a screen tool does its work there by
-        the Agent screen branch in the tool itself (left_click, right_click, input and typewrite so far), and the
+        the Agent screen branch in the tool itself (left_click, right_click, input and typewrite so far; hotkey
+        by ControllerService.hotkey_on_agent_screen), and the
         person's pointer, keys and buttons are never touched, on Stop either."""
         return self._control
 
@@ -162,7 +163,7 @@ class ControllerView:
 
     # The tools that touch the screen, the pointer or the keyboard and have no
     # Agent screen branch yet. One leaves this list when its branch is written.
-    _NOT_ON_AGENT_SCREEN = ("scroll", "hotkey", "drag_drop", "screenshot")
+    _NOT_ON_AGENT_SCREEN = ("scroll", "drag_drop", "screenshot")
 
     def _not_on_agent_screen(self, action_item):
         """An Agent screen run: the refusal for a tool that does not work on the
@@ -172,8 +173,8 @@ class ControllerView:
         browser."""
         kind = action_item.get("type")
         if kind in self._NOT_ON_AGENT_SCREEN:
-            message = (f"{kind} does not work on the Agent screen yet. shell, left_click, right_click, input and "
-                       "typewrite work there so far.")
+            message = (f"{kind} does not work on the Agent screen yet. shell, left_click, right_click, input, "
+                       "typewrite and hotkey work there so far.")
         elif kind == "sub_agent" and action_item.get("agent_type", "coder_agent") in ("coder_agent", "browser_agent"):
             message = (f"The {action_item.get('agent_type', 'coder_agent')} sub-agent does not work on the "
                        "Agent screen yet: it would work on the person's own screen.")
@@ -749,7 +750,13 @@ class ControllerView:
 
                 elif action_type == "hotkey":
                     combo_value = action_item.get("value")
-                    result = self.hotkey_service.send(combo_value)
+                    # An Agent screen run: pressed in the agent's app there
+                    # (ControllerService.hotkey_on_agent_screen), never on the
+                    # person's keyboard, which the hotkey service presses.
+                    if self._control == 'agent_screen':
+                        result = self.controller_service.hotkey_on_agent_screen(combo_value)
+                    else:
+                        result = self.hotkey_service.send(combo_value)
                     results.append(result)
                     if result.get("status") == "error":
                         return result

@@ -7,6 +7,7 @@
 
 import ctypes
 import logging
+import os
 import subprocess
 import sys
 import time
@@ -174,17 +175,38 @@ def _holds(element, x, y):
                 and frame["y"] <= y <= frame["y"] + frame["height"])
 
 
-def _menu_item(pid, char):
-    """The menu item of the app `pid` that Cmd+`char` presses, from its menu
-    bar (Paste for "V"), or None."""
+def _menu_item(pid, char, mods=0, code=None):
+    """The menu item of the app `pid` that Cmd+`char` presses, with the keys
+    `mods` held as well (Accessibility's mask: 1 Shift, 2 Option, 4 Control),
+    from its menu bar, submenus too (Paste for "V"). `code` is the key's code,
+    for a key with no character of its own (an arrow, F5). The Apple menu is
+    not read (its items act on the person's own Mac: Lock Screen, Log Out),
+    nor the submenus of the app's own menu (its Services start other apps).
+    None when no item has that shortcut."""
     app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 1.0)
-    for top in ax_attr(ax_attr(app, "AXMenuBar"), "AXChildren") or ():
+    char = char.upper()
+
+    def find(menu, depth):
+        for item in ax_attr(menu, "AXChildren") or ():
+            keys = ax_attrs(item, ("AXMenuItemCmdChar", "AXMenuItemCmdModifiers",
+                                   "AXMenuItemCmdVirtualKey", "AXChildren"))
+            own = str(keys["AXMenuItemCmdChar"] or "")
+            if keys["AXMenuItemCmdModifiers"] == mods and (
+                    own.upper() == char if own else code is not None and keys["AXMenuItemCmdVirtualKey"] == code):
+                return item
+            for submenu in (keys["AXChildren"] or ()) if depth else ():
+                found = find(submenu, depth - 1)
+                if found is not None:
+                    return found
+        return None
+
+    tops = list(ax_attr(ax_attr(app, "AXMenuBar"), "AXChildren") or ())
+    for place, top in enumerate(tops[1:], 1):
         for menu in ax_attr(top, "AXChildren") or ():
-            for item in ax_attr(menu, "AXChildren") or ():
-                keys = ax_attrs(item, ("AXMenuItemCmdChar", "AXMenuItemCmdModifiers"))
-                if str(keys["AXMenuItemCmdChar"] or "").upper() == char and keys["AXMenuItemCmdModifiers"] == 0:
-                    return item
+            found = find(menu, 0 if place == 1 else 2)
+            if found is not None:
+                return found
     return None
 
 
@@ -520,12 +542,126 @@ def _agent_screen_press(pid, code, text, flags=0):
         CGEventPostToPid(pid, event)
 
 
+def _still_runs(pid):
+    """True while the process `pid` runs (an app a shortcut quit does not)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
 def _agent_screen_read(pid, wait):
     """Wait, up to `wait` seconds, until the app `pid` has read what was
-    handed to it: it has answered a question put after it."""
+    handed to it: it has answered a question put after it. True when it has."""
     app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, wait)
-    ax_attr(app, "AXRole")
+    return ax_attr(app, "AXRole") is not None
+
+
+# ---- Agent screen: a shortcut there (hotkey_on_agent_screen). The shortcut is
+# pressed in the agent's app in front on the Agent screen, never on your
+# keyboard. One with Cmd presses the app's own menu item that has it, through
+# Accessibility: a Cmd shortcut handed to an app that is not in front as keys
+# does nothing (measured: Cmd+A and Cmd+F in TextEdit). Any other shortcut,
+# and a Cmd one no menu item has (Cmd+Left in a text), goes to the app as its
+# keys, the way typing does; they work (measured: arrows with Shift, Option or
+# Cmd, Ctrl+A, Cmd+Backspace, forward delete). A key carries its own
+# character, also with Ctrl held: Ctrl+A with the character of Ctrl+A does
+# nothing (measured).
+
+_CMD, _OPTION, _CONTROL = 1 << 20, 1 << 19, 1 << 18     # kCGEventFlagMask Command, Alternate, Control
+_FN, _PAD = 1 << 23, 1 << 21                            # kCGEventFlagMask SecondaryFn, NumericPad
+_HOTKEY_KEYS = {    # a key's name: (key code, the character it carries, flags it carries, as a keyboard's)
+    "return": (36, "\r", 0), "enter": (36, "\r", 0), "tab": (48, "\t", 0), "space": (49, " ", 0),
+    "backspace": (51, chr(0x7F), 0), "delete": (117, chr(0xF728), _FN),
+    "escape": (53, chr(0x1B), 0), "esc": (53, chr(0x1B), 0),
+    "up": (126, chr(0xF700), _FN | _PAD), "down": (125, chr(0xF701), _FN | _PAD),
+    "left": (123, chr(0xF702), _FN | _PAD), "right": (124, chr(0xF703), _FN | _PAD),
+    "home": (115, chr(0xF729), _FN), "end": (119, chr(0xF72B), _FN),
+    "pageup": (116, chr(0xF72C), _FN), "pagedown": (121, chr(0xF72D), _FN),
+    "plus": (24, "+", 0), "minus": (27, "-", 0), "comma": (43, ",", 0), "period": (47, ".", 0),
+    "slash": (44, "/", 0), "semicolon": (41, ";", 0), "equal": (24, "=", 0), "equals": (24, "=", 0),
+}
+_F_KEY_CODES = (122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111)      # F1 to F12
+_MENU_REFRESH = 2.0     # an app whose menus are not shown sets which items are on about 1 s after a change
+_USERS_OWN = "acts on the user's own Mac, not on an app: it cannot be pressed on the Agent screen"
+_SYSTEM_SHORTCUTS = {frozenset(combo.split("+")) for combo in (
+    "cmd+tab", "cmd+shift+tab", "cmd+space", "control+space", "cmd+option+space", "cmd+option+escape",
+    "control+cmd+q", "cmd+shift+q", "cmd+option+shift+q", "cmd+shift+3", "cmd+shift+4", "cmd+shift+5",
+    "control+cmd+shift+3", "control+cmd+shift+4", "cmd+option+h", "cmd+option+d",
+    "control+up", "control+down", "control+left", "control+right")}
+
+
+def _menu_item_on(item, wait):
+    """True once the menu item `item` is on, read for up to `wait` seconds.
+    An app whose menus are not shown sets which of their items are on only a
+    moment after a change (measured: Redo about a second after an Undo), and
+    pressing an item that reads as off does nothing."""
+    end = time.monotonic() + wait
+    while ax_attr(item, "AXEnabled") is False:
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def _hotkey_keys(keys):
+    """ "cmd+shift+z" read into (the held keys, the key's code, the character it
+    carries, the flags it is pressed with, as written): at most three keys, and
+    exactly one that is not held. Letter case, spaces and underscores do not
+    count. ValueError, in words:
+      - copy, cut and paste (Cmd+C, Cmd+X, Cmd+V): the clipboard is the
+        person's own, and the Agent screen shares it with their screen. A copy
+        would replace what they copied, and a paste would put their own last
+        copy (a password, say) into the agent's app;
+      - the shortcuts macOS itself reads from the person's keyboard (Cmd+Tab,
+        Spotlight, Lock Screen, Log Out, screenshots, Hide Others, Spaces):
+        handed to an app they would do nothing, and the tool would call that
+        a success."""
+    from pyautogui._pyautogui_osx import keyboardMapping
+    wanted = keys.lower().replace(" ", "")
+    names = [name.replace("_", "") if len(name) > 1 else name for name in wanted.split("+")]
+    if not wanted or not all(names):
+        raise ValueError(f"'{keys}' is not a key or a combination")
+    if len(names) > 3:
+        raise ValueError(f"Maximum 3 keys allowed, got {len(names)}")
+    held, key = set(), None
+    for name in names:
+        if name in ("cmd", "command"):
+            held.add("cmd")
+        elif name == "shift":
+            held.add("shift")
+        elif name in ("option", "opt", "alt"):
+            held.add("option")
+        elif name in ("control", "ctrl"):
+            held.add("control")
+        elif key is not None:
+            raise ValueError(f"'{keys}' names two keys to press: one, with what is held")
+        else:
+            key = {"esc": "escape", "enter": "return"}.get(name, name)
+    if key is None:
+        raise ValueError(f"'{keys}' holds keys but presses none")
+    if key in _HOTKEY_KEYS:
+        code, char, flags = _HOTKEY_KEYS[key]
+    elif key[:1] == "f" and key[1:].isdigit() and 1 <= int(key[1:]) <= 12:
+        code, char, flags = _F_KEY_CODES[int(key[1:]) - 1], chr(0xF703 + int(key[1:])), _FN
+    elif len(key) == 1 and key in keyboardMapping:
+        code, char, flags = keyboardMapping[key], key.upper() if "shift" in held else key, 0
+    else:
+        raise ValueError(f"'{key}' is not a key this tool knows")
+    if "cmd" in held and key in ("c", "x", "v"):
+        raise ValueError(f"'{wanted}' would use the clipboard, and the clipboard is the user's own (the Agent "
+                         "screen shares it with their screen): it cannot be pressed on the Agent screen. To put a "
+                         "text somewhere, use input or typewrite.")
+    if frozenset(held | {key}) in _SYSTEM_SHORTCUTS:
+        raise ValueError(f"'{wanted}' is a shortcut macOS itself handles: it {_USERS_OWN}")
+    for name, flag in (("cmd", _CMD), ("shift", _SHIFT), ("option", _OPTION), ("control", _CONTROL)):
+        if name in held:
+            flags |= flag
+    return held, code, char, flags, wanted
 
 
 class ControllerService:
@@ -954,6 +1090,58 @@ class ControllerService:
         time.sleep(0.22)       # the rest after typing, as below and on Windows
         logger.info(f"Agent screen: typewrite of {len(text)} characters, {how}")
         return {"status": "success", "action": "typewrite", "text": text, "message": "verify yourself using visual"}
+
+    def hotkey_on_agent_screen(self, shortcut):
+        """The hotkey tool on the Agent screen (see "a shortcut there" at the
+        top): the shortcut is pressed in the agent's window in front there
+        (_agent_screen_front), made key inside its app as for typing. With
+        Cmd, the app's own menu item with that shortcut is pressed, once it is
+        on (_menu_item_on), and not when it stays off; else, and for a Cmd
+        shortcut no menu item has, its keys go to the app alone. A
+        shortcut may open a window, so your keyboard is held for it until the
+        app has read it, as for a click. Answers as the hotkey service does."""
+        from ...agent_screen.mac.service import agent_screen
+        try:
+            held, code, char, flags, wanted = _hotkey_keys(str(shortcut or ""))
+        except ValueError as e:
+            return {"status": "error", "action": "hotkey", "shortcut": shortcut, "message": str(e)}
+        if self.stop_event and self.stop_event.is_set():
+            return {"status": "stopped", "action": "hotkey", "shortcut": shortcut, "message": "Stopped by user"}
+        screen = agent_screen()
+        pids = screen.pids()
+        found = _agent_screen_front(screen.place, pids)
+        if found is None:
+            return {"status": "error", "action": "hotkey", "shortcut": shortcut,
+                    "message": "no app of the agent's is open on the Agent screen to press keys in: open one first"}
+        window, pid = found
+        try:
+            self._agent_screen_key_window(pid, window, pids)
+            mods = (1 if "shift" in held else 0) | (2 if "option" in held else 0) | (4 if "control" in held else 0)
+            item = _menu_item(pid, char, mods, code) if "cmd" in held else None
+            if item is not None and not _menu_item_on(item, _MENU_REFRESH):
+                return {"status": "error", "action": "hotkey", "shortcut": shortcut,
+                        "message": f"'{wanted}' is the app's menu item '{ax_attr(item, 'AXTitle') or ''}', and it "
+                                   "is off in the app now: nothing was done"}
+            held_keyboard = _agent_screen_keyboard_hold(pids)
+            try:
+                if item is not None:
+                    AXUIElementSetMessagingTimeout(item, 1.0)    # a menu item that opens a dialog answers late
+                    AXUIElementPerformAction(item, "AXPress")
+                else:
+                    _agent_screen_press(pid, code, char, flags)
+                _agent_screen_read(pid, _KEYBOARD_WAIT)
+            finally:
+                _agent_screen_keyboard_free(held_keyboard)
+        except RuntimeError as e:
+            return {"status": "error", "action": "hotkey", "shortcut": shortcut, "message": str(e)}
+        if not _agent_screen_read(pid, 3.0) and _still_runs(pid):    # a busy app: waited for up to 3 s
+            return {"status": "error", "action": "hotkey", "shortcut": shortcut,
+                    "message": f"the app was busy and has not read '{wanted}' yet: it may arrive late. "
+                               "Look before going on."}
+        time.sleep(0.1)       # what the shortcut set off has begun when the tool answers, as on Windows
+        logger.info(f"Agent screen: sent shortcut {shortcut}, "
+                    f"{'its menu item ' + repr(str(ax_attr(item, 'AXTitle') or '')) if item is not None else 'as keys'}")
+        return {"status": "success", "action": "hotkey", "shortcut": shortcut}
 
     # ------------------------------------------------------------------
     # Click coordinate calculation
