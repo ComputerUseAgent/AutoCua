@@ -193,11 +193,12 @@ def _menu_item(pid, char):
 # the Agent screen is not made with it: its events are handed straight to the
 # app of the agent whose window is at the point, by its process id
 # (CGEventPostToPid). Nothing comes in front and your pointer does not move.
-# It stands on two parts of macOS that Apple does not document, looked up by
+# It stands on three parts of macOS that Apple does not document, looked up by
 # name: event field 51 with CGEventSetWindowLocation (the window an event is
-# for, and the point inside it), and SLPSPostEventRecordTo (a window is made
-# key inside its app). It is the way the Agent screen's Rust tools clicked
-# before they were taken out (5347616, mac/controller/tool/agent_screen_tools.rs).
+# for, and the point inside it), SLPSPostEventRecordTo (a window is made key
+# inside its app) and SLSGetWindowTags (a window a click passes through). It
+# is the way the Agent screen's Rust tools clicked before they were taken out
+# (5347616, mac/controller/tool/agent_screen_tools.rs).
 
 _SKYLIGHT = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
 _APP_SERVICES = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
@@ -235,12 +236,36 @@ def _agent_screen_calls():
     return _UNDOCUMENTED
 
 
+_IGNORES_MOUSE = 1 << 9     # the window tag of a window that ignores the mouse
+_TAGS = None
+
+
+def _agent_screen_passes_clicks(window):
+    """True when a click passes through `window`: macOS marks it as one that
+    ignores the mouse (tag bit 9), as the see-through cover TextEdit lays
+    over a document to show what its find bar found. A real click there goes
+    to the window under it, and so does the agent's."""
+    global _TAGS
+    if _TAGS is None:
+        skylight = ctypes.CDLL(_SKYLIGHT)
+        skylight.SLSMainConnectionID.restype = ctypes.c_int32
+        tags_of = skylight.SLSGetWindowTags
+        tags_of.argtypes = (ctypes.c_int32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint64), ctypes.c_int32)
+        tags_of.restype = ctypes.c_int32
+        _TAGS = (skylight.SLSMainConnectionID(), tags_of)
+    connection, tags_of = _TAGS
+    tags = ctypes.c_uint64(0)
+    return tags_of(connection, window, ctypes.byref(tags), 64) == 0 and bool(tags.value & _IGNORES_MOUSE)
+
+
 def _agent_screen_window_at(place, pids, x, y):
     """The window a click at (x, y) is for: the front-most window of the
     agent's apps (`pids`) that holds the point, from macOS's own list, front
     to back. A window of another app over it does not count: the events go to
     the app by its process id. The strip each app owns along the top of the
-    Agent screen (its piece of the menu bar) is not a window to click in.
+    Agent screen (its piece of the menu bar) is not a window to click in, and
+    neither is a window a click passes through (_agent_screen_passes_clicks):
+    the click goes to the window under it, as a real click does.
     Gives (window id, process id, layer, left, top), or None."""
     listed = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
                                         kCGNullWindowID) or []
@@ -252,6 +277,8 @@ def _agent_screen_window_at(place, pids, x, y):
         if pid not in pids or not (left <= x < left + wide and top <= y < top + high):
             continue
         if layer == 0 and high <= _MENU_BAR_HIGH and (left, top, wide) == tuple(place[:3]):
+            continue
+        if _agent_screen_passes_clicks(int(about[kCGWindowNumber])):
             continue
         return int(about[kCGWindowNumber]), pid, layer, left, top
     return None
@@ -461,7 +488,8 @@ _SHIFT = 1 << 17      # kCGEventFlagMaskShift
 def _agent_screen_front(place, pids):
     """The window typed text goes to: the front-most window of layer 0 of the
     agent's apps (`pids`) whose middle is on the Agent screen, by macOS's own
-    list. Gives (window id, process id), or None."""
+    list, but not a window a click passes through (_agent_screen_passes_clicks).
+    Gives (window id, process id), or None."""
     x0, y0, wide, high = place
     listed = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
                                         kCGNullWindowID) or []
@@ -473,7 +501,8 @@ def _agent_screen_front(place, pids):
         w, h = float(bounds.get("Width", 0)), float(bounds.get("Height", 0))
         if h <= _MENU_BAR_HIGH and (left, top, w) == tuple(place[:3]):
             continue                                   # its piece of the menu bar
-        if x0 <= left + w / 2 < x0 + wide and y0 <= top + h / 2 < y0 + high:
+        if (x0 <= left + w / 2 < x0 + wide and y0 <= top + h / 2 < y0 + high
+                and not _agent_screen_passes_clicks(int(about[kCGWindowNumber]))):
             return int(about[kCGWindowNumber]), pid
     return None
 
