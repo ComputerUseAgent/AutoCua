@@ -30,6 +30,8 @@ from Quartz import (
     kCGMouseButtonLeft, kCGMouseButtonRight,
     kCGMouseEventClickState,
     kCGHIDEventTap, kCGEventSourceStatePrivate,
+    CGEventCreateScrollWheelEvent, kCGScrollEventUnitLine,
+    CGWindowLevelForKey, kCGDesktopIconWindowLevelKey,
 )
 from ApplicationServices import (AXIsProcessTrusted, AXUIElementPerformAction, AXUIElementCopyActionNames,
                                  AXUIElementCreateApplication, AXUIElementCreateSystemWide,
@@ -304,6 +306,33 @@ def _agent_screen_window_at(place, pids, x, y):
         if _agent_screen_passes_clicks(int(about[kCGWindowNumber])):
             continue
         return int(about[kCGWindowNumber]), pid, layer, left, top
+    return None
+
+
+def _agent_screen_desktop_at(place, x, y):
+    """The desktop of the Agent screen at the point (x, y), for drag_drop:
+    Finder's window of desktop icons for that display, when nothing else is
+    on top there. The scan reads its icons when no app of the agent's shows
+    (tree/element.py, _agent_screen_desktop). A window a click passes through
+    does not count. Gives (window id, process id, layer, left, top), as
+    _agent_screen_window_at does, or None."""
+    finder = find_app("com.apple.finder")
+    if not finder:
+        return None
+    pid, level = finder.processIdentifier(), CGWindowLevelForKey(kCGDesktopIconWindowLevelKey)
+    for about in CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID) or []:
+        bounds = about.get(kCGWindowBounds) or {}
+        left, top = float(bounds.get("X", 0)), float(bounds.get("Y", 0))
+        wide, high = float(bounds.get("Width", 0)), float(bounds.get("Height", 0))
+        if not (left <= x < left + wide and top <= y < top + high):
+            continue
+        window = int(about[kCGWindowNumber])
+        if _agent_screen_passes_clicks(window):
+            continue
+        if (int(about.get(kCGWindowOwnerPID, -1)) == pid and int(about.get(kCGWindowLayer, 0)) == level
+                and (left, top, wide, high) == tuple(place)):
+            return window, pid, level, left, top
+        return None
     return None
 
 
@@ -975,6 +1004,151 @@ class ControllerService:
             finally:
                 screen.mouse_up()    # after a failure or a Stop too, or the arrow stays down
 
+    def _drag_on_agent_screen(self, x, y, to_x, to_y):
+        """drag_drop on the Agent screen: the left button is pressed at
+        (x, y), moved to (to_x, to_y) and let go there, as on your screen
+        (drag). The events go to the window at (x, y), as a click's do: a
+        window of the agent's apps, else the desktop there, whose icons are
+        Finder's (_agent_screen_desktop_at). The agent's mouse travels to the
+        first point and presses, as for a click, then travels on pressed to
+        the second, and the events go out along its way. A drag that starts a
+        drag and drop, as a folder dragged onto another, ends where the events
+        say, not where your pointer is (measured). Your pointer does not move
+        and your keyboard stays yours (the part "the keyboard stays with you").
+        A Stop before the press sends nothing. Raised, with the reason, when it
+        was not made."""
+        from ...agent_screen.mac.service import agent_screen, _eased
+        screen = agent_screen()
+        pressed = time.monotonic() + screen.mouse_to(x, y)
+        held = []
+        try:
+            while time.monotonic() < pressed:
+                if self.stop_event and self.stop_event.is_set():
+                    raise RuntimeError("Stopped by user")
+                time.sleep(0.02)
+            pids = screen.pids()
+            found = _agent_screen_window_at(screen.place, pids, x, y) or _agent_screen_desktop_at(screen.place, x, y)
+            if found is None:
+                raise RuntimeError(f"no window of the agent's apps and no desktop is at {x:.0f},{y:.0f} "
+                                   "on the Agent screen")
+            window, pid, layer, left, top = found
+            held = _agent_screen_keyboard_hold(pids)     # from here the agent's app is refused the keyboard
+            if layer == 0 and not (self._agent_screen_keys.get(pid) == window
+                                   and ax_attr(AXUIElementCreateApplication(pid), "AXFrontmost") is not False):
+                _agent_screen_make_key(pid, window)
+                self._agent_screen_keys[pid] = window
+            where, source = _agent_screen_calls()[0], self._quartz_source()
+
+            def post(kind, at_x, at_y):
+                event = CGEventCreateMouseEvent(source, kind, CGPointMake(float(at_x), float(at_y)), kCGMouseButtonLeft)
+                if event is None:
+                    raise RuntimeError("macOS made no mouse event")
+                CGEventSetIntegerValueField(event, kCGMouseEventClickState, 1)
+                CGEventSetIntegerValueField(event, _FIELD_BUTTON, kCGMouseButtonLeft)
+                CGEventSetIntegerValueField(event, _FIELD_WINDOW, window)
+                where(event.__c_void_p__(), _Point(at_x - left, at_y - top))   # the point inside the window
+                CGEventSetFlags(event, 0)                                      # no modifier key held
+                CGEventPostToPid(pid, event)
+
+            post(kCGEventLeftMouseDown, x, y)
+            time.sleep(0.05)                                 # a real press has one
+            start = time.monotonic()
+            travel = screen.mouse_drag_to(to_x, to_y)
+            steps = 20
+            for step in range(1, steps + 1):                 # along the agent's mouse, as it travels
+                time.sleep(max(0.0, start + travel * step / steps - time.monotonic()))
+                part = _eased(step / steps)
+                post(kCGEventLeftMouseDragged, x + (to_x - x) * part, y + (to_y - y) * part)
+            post(kCGEventLeftMouseUp, to_x, to_y)
+            _agent_screen_read(pid, _KEYBOARD_WAIT)
+        finally:
+            try:
+                _agent_screen_keyboard_free(held)
+            finally:
+                screen.mouse_up()    # after a failure or a Stop too, or the arrow stays down
+        logger.info(f"Agent screen: dragged from ({x}, {y}) to ({to_x}, {to_y})")
+        return {"status": "success", "action": "drag", "start": (x, y), "end": (to_x, to_y)}
+
+    def _scroll_on_agent_screen(self, index, element_info, direction):
+        """scroll on the Agent screen, as on your screen: three scrolls of
+        five lines at the middle of the element, a twentieth of a second
+        apart. They go as events to the window of the agent's apps there
+        (_agent_screen_window_at), once the agent's mouse is there; it does
+        not press. Your pointer does not move and nothing comes in front. A
+        Stop before it is there sends nothing."""
+        from ...agent_screen.mac.service import agent_screen
+        lines = {"up": (5, 0), "down": (-5, 0), "left": (0, -5), "right": (0, 5)}.get(str(direction).lower())
+        if lines is None:
+            return {"status": "error", "action": "scroll", "index": index,
+                    "message": f"Invalid scroll direction: {direction}. Use 'up', 'down', 'left', or 'right'"}
+        rect = element_info.get('visible_rect') or element_info['rect']
+        x = rect.left + (rect.right - rect.left) // 2
+        y = rect.top + (rect.bottom - rect.top) // 2
+        screen = agent_screen()
+        there = time.monotonic() + screen.mouse_to(x, y, press=False)
+        while time.monotonic() < there:
+            if self.stop_event and self.stop_event.is_set():
+                return {"status": "stopped", "action": "scroll", "index": index, "message": "Stopped by user"}
+            time.sleep(0.02)
+        found = _agent_screen_window_at(screen.place, screen.pids(), x, y)
+        if found is None:
+            return {"status": "error", "action": "scroll", "index": index,
+                    "message": f"no window of the agent's apps is at {x:.0f},{y:.0f} on the Agent screen"}
+        window, pid, _, left, top = found
+        where, source = _agent_screen_calls()[0], self._quartz_source()
+        for _ in range(3):
+            event = CGEventCreateScrollWheelEvent(source, kCGScrollEventUnitLine, 2, *lines)
+            if event is None:
+                return {"status": "error", "action": "scroll", "index": index, "message": "macOS made no scroll event"}
+            CGEventSetLocation(event, CGPointMake(float(x), float(y)))
+            CGEventSetIntegerValueField(event, _FIELD_WINDOW, window)
+            where(event.__c_void_p__(), _Point(x - left, y - top))   # the point inside the window
+            CGEventSetFlags(event, 0)
+            CGEventPostToPid(pid, event)
+            time.sleep(0.05)
+        _agent_screen_read(pid, 3.0)
+        self._note_click(index, x, y)
+        logger.info(f"Agent screen: scrolled element {index} {direction} at ({x}, {y})")
+        time.sleep(0.5)
+        return {"status": "success", "action": "scroll", "index": index,
+                "direction": direction, "element_name": element_info.get('name', 'Unknown')}
+
+    def screenshot_on_agent_screen(self, rect, index, folder):
+        """The screenshot tool on the Agent screen, done as the screenshot
+        service does it on your screen (tool/screenshot.rs): the element's
+        rectangle, in the points all screens share, is cut out of the Agent
+        screen's picture, the one the agent sees, and saved as
+        screenshot_<element>_<date>_<time>.png in `folder` (the shell tool's
+        folder), or on the Desktop when there is none. A part of the rectangle
+        outside the picture stays empty (transparent)."""
+        from datetime import datetime
+        from pathlib import Path
+        from ...agent_screen.mac.service import agent_screen
+        try:
+            screen = agent_screen()
+            picture = screen.picture()
+            if picture is None or not screen.place:
+                return {"status": "error", "action": "screenshot", "message": "Failed to capture the Agent screen"}
+            x, y, wide, _ = screen.place
+            scale = picture.width / wide                     # pixels a point
+            left, top = int((rect.left - x) * scale), int((rect.top - y) * scale)
+            right, bottom = int((rect.right - x) * scale), int((rect.bottom - y) * scale)
+            if right < left:
+                raise RuntimeError("Coordinate 'right' is less than 'left'")
+            if bottom < top:
+                raise RuntimeError("Coordinate 'lower' is less than 'upper'")
+            if right == left or bottom == top:
+                raise RuntimeError("cannot write empty image")
+            piece = picture.convert("RGBA").crop((left, top, right, bottom))
+            where = Path(folder) if folder and os.path.isdir(str(folder)) else Path.home() / "Desktop"
+            path = where / f"screenshot_{index}_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}.png"
+            piece.save(path, "PNG")
+        except Exception as e:
+            logger.error(f"Screenshot capture failed: {e}")
+            return {"status": "error", "action": "screenshot", "message": f"Screenshot failed: {e}"}
+        logger.info(f"Screenshot saved: {path}")
+        return {"status": "success", "action": "screenshot", "message": f"Image saved at: {path}", "path": str(path)}
+
     def _agent_screen_key_window(self, pid, window, pids):
         """Make `window` key inside its app before keys go to it, as a click
         does (_agent_screen_make_key), with your keyboard held meanwhile. Not
@@ -1624,6 +1798,12 @@ class ControllerService:
                         "message": f"Element index {index} not found"}
 
             element_info = self.elements_mapping[index]
+
+            # An Agent screen run: the same scroll there (_scroll_on_agent_screen).
+            # It never falls through to the person's pointer below.
+            if self.agent_screen:
+                return self._scroll_on_agent_screen(index, element_info, direction)
+
             rect = element_info.get('visible_rect') or element_info['rect']
 
             center_x = rect.left + (rect.right - rect.left) // 2
@@ -1734,7 +1914,16 @@ class ControllerService:
             from_x, from_y = self._get_click_coords_for_element(from_info)
             to_x, to_y = self._get_click_coords_for_element(to_info)
 
-            result = self.drag(from_x, from_y, to_x, to_y)
+            # An Agent screen run: the same drag there (_drag_on_agent_screen).
+            # It never falls through to the person's pointer.
+            if self.agent_screen:
+                try:
+                    result = self._drag_on_agent_screen(from_x, from_y, to_x, to_y)
+                except RuntimeError as e:
+                    status = "stopped" if str(e) == "Stopped by user" else "error"
+                    return {"status": status, "action": "drag_drop", "message": str(e)}
+            else:
+                result = self.drag(from_x, from_y, to_x, to_y)
 
             if result.get("status") == "success":
                 self._note_click(from_index, from_x, from_y)

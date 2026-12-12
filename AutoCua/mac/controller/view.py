@@ -149,8 +149,9 @@ class ControllerView:
         shell tool runs its commands through AgentScreenShell (tool/shell.rs),
         so `open` opens an app, a file or a link there and an AppleScript
         (`osascript`) works on the apps there, a screen tool does its work there by
-        the Agent screen branch in the tool itself (left_click, right_click, input and typewrite so far; hotkey
-        by ControllerService.hotkey_on_agent_screen), and the
+        the Agent screen branch in the tool itself (left_click, right_click, input, typewrite, scroll and
+        drag_drop; hotkey by ControllerService.hotkey_on_agent_screen and screenshot by
+        ControllerService.screenshot_on_agent_screen), and the
         person's pointer, keys and buttons are never touched, on Stop either."""
         return self._control
 
@@ -163,7 +164,7 @@ class ControllerView:
 
     # The tools that touch the screen, the pointer or the keyboard and have no
     # Agent screen branch yet. One leaves this list when its branch is written.
-    _NOT_ON_AGENT_SCREEN = ("scroll", "drag_drop", "screenshot")
+    _NOT_ON_AGENT_SCREEN = ()
 
     def _not_on_agent_screen(self, action_item):
         """An Agent screen run: the refusal for a tool that does not work on the
@@ -173,8 +174,7 @@ class ControllerView:
         browser."""
         kind = action_item.get("type")
         if kind in self._NOT_ON_AGENT_SCREEN:
-            message = (f"{kind} does not work on the Agent screen yet. shell, left_click, right_click, input, "
-                       "typewrite and hotkey work there so far.")
+            message = f"{kind} does not work on the Agent screen yet."
         elif kind == "sub_agent" and action_item.get("agent_type", "coder_agent") in ("coder_agent", "browser_agent"):
             message = (f"The {action_item.get('agent_type', 'coder_agent')} sub-agent does not work on the "
                        "Agent screen yet: it would work on the person's own screen.")
@@ -776,7 +776,14 @@ class ControllerView:
                     element_info = self.controller_service.elements_mapping[element_id]
                     rect = element_info.get('visible_rect') or element_info['rect']
                     
-                    result = self.screenshot_service.capture_element(rect, element_id)
+                    # An Agent screen run: cut from the Agent screen's picture
+                    # (ControllerService.screenshot_on_agent_screen), into the
+                    # same folder the screenshot service saves in.
+                    if self._control == 'agent_screen':
+                        result = self.controller_service.screenshot_on_agent_screen(
+                            rect, element_id, self.screenshot_service.sandbox_workspace)
+                    else:
+                        result = self.screenshot_service.capture_element(rect, element_id)
                     result["index"] = element_id
                     results.append(result)
                     if result.get("status") == "error":

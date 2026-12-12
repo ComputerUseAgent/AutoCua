@@ -538,22 +538,37 @@ class AgentScreen:
         finally:
             self._watched(-1)
 
-    def mouse_to(self, x, y):
+    def mouse_to(self, x, y, press=True):
         """Send the agent's mouse to a point of the display (the points all
         screens share, as a scan gives them) and press it there, for a click:
         the live views show it travel there and go down. Gives the seconds
         until the click may go out, for the click to wait: then the arrow is
         down. It takes them whether anybody watches or not. Once the click is
-        done (or did not happen), mouse_up() lets the arrow come up again."""
+        done (or did not happen), mouse_up() lets the arrow come up again.
+        With `press` False it only travels there, for a scroll: the seconds
+        are until it is there, and it needs no mouse_up()."""
         with self._came:
             at, _, _ = self._mouse()
             now = time.monotonic()
             self._travel = (at, now) if at is not None else None
             self._pointer = (float(x), float(y))
-            self._down, self._up = now + _MOUSE_TRAVEL, None
+            self._down, self._up = (now + _MOUSE_TRAVEL if press else None), None
             self._came.notify_all()
         self._new.set()
-        return _MOUSE_TRAVEL + _MOUSE_PRESS
+        return _MOUSE_TRAVEL + (_MOUSE_PRESS if press else 0.0)
+
+    def mouse_drag_to(self, x, y):
+        """Send the agent's mouse, pressed by mouse_to(), on to another point
+        with the press held, for a drag: the live views show it travel there
+        down. Gives the seconds until it is there. mouse_up() lets it come up
+        again."""
+        with self._came:
+            at, _, _ = self._mouse()
+            self._travel = (at, time.monotonic()) if at is not None else None
+            self._pointer = (float(x), float(y))
+            self._came.notify_all()
+        self._new.set()
+        return _MOUSE_TRAVEL
 
     def mouse_up(self):
         """The click is done, or did not happen: the agent's mouse comes up
