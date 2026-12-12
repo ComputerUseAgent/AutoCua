@@ -1079,7 +1079,8 @@ class ControllerService:
         not press. Your pointer does not move and nothing comes in front. A
         Stop before it is there sends nothing."""
         from ...agent_screen.mac.service import agent_screen
-        lines = {"up": (5, 0), "down": (-5, 0), "left": (0, -5), "right": (0, 5)}.get(str(direction).lower())
+        # A positive sideways value scrolls left, as a positive one up or down scrolls up (measured in TextEdit).
+        lines = {"up": (5, 0), "down": (-5, 0), "left": (0, 5), "right": (0, -5)}.get(str(direction).lower())
         if lines is None:
             return {"status": "error", "action": "scroll", "index": index,
                     "message": f"Invalid scroll direction: {direction}. Use 'up', 'down', 'left', or 'right'"}
@@ -1843,13 +1844,15 @@ class ControllerService:
                 for _ in range(scroll_amount):
                     pyautogui.scroll(-scroll_clicks, x=center_x, y=center_y)
                     time.sleep(0.05)
+            # On macOS a positive hscroll scrolls left, as a positive scroll
+            # scrolls up (measured in TextEdit on the Agent screen).
             elif direction.lower() == "left":
                 for _ in range(scroll_amount):
-                    pyautogui.hscroll(-scroll_clicks, x=center_x, y=center_y)
+                    pyautogui.hscroll(scroll_clicks, x=center_x, y=center_y)
                     time.sleep(0.05)
             elif direction.lower() == "right":
                 for _ in range(scroll_amount):
-                    pyautogui.hscroll(scroll_clicks, x=center_x, y=center_y)
+                    pyautogui.hscroll(-scroll_clicks, x=center_x, y=center_y)
                     time.sleep(0.05)
             else:
                 return {"status": "error", "action": "scroll", "index": index,
