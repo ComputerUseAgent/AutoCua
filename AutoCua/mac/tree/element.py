@@ -21,6 +21,7 @@ import os
 import re
 import io
 import time
+import json
 import base64
 import threading
 from collections import namedtuple
@@ -889,6 +890,34 @@ def _find_topmost_app_on_screen(screen):
             topmost = {"name": owner, "pid": pid, "frame": frame}
 
     return topmost, window_stack
+
+
+def _apps_front_to_back(screen, pids=None):
+    """The apps with a window on `screen`, front to back as macOS's window
+    list orders the windows (their z order), each app once, by its front
+    window there: [(pid, name, title)]. The windows are those
+    _find_topmost_app_on_screen takes, so the first app is the one a scan
+    reads. With `pids`, only those apps (the Agent screen's own). The
+    <switch_app> list (UIElementScanner.switch_app_text) and the switch_app
+    tool's look on the Agent screen use it."""
+    flags = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements
+    skip_owners = {"Window Server", "Dock", "SystemUIServer", "Control Center", "Notification Center"}
+    apps, seen = [], set()
+    for w in CGWindowListCopyWindowInfo(flags, kCGNullWindowID) or []:
+        pid = int(w.get("kCGWindowOwnerPID", 0))
+        owner = w.get("kCGWindowOwnerName", "") or ""
+        if pid in seen or (pids is not None and pid not in pids) or owner in skip_owners:
+            continue
+        if w.get("kCGWindowLayer", -1) != 0:
+            continue
+        bounds = w.get("kCGWindowBounds") or {}
+        wx, wy = bounds.get("X", 0), bounds.get("Y", 0)
+        ww, wh = bounds.get("Width", 0), bounds.get("Height", 0)
+        if ww < 50 or wh < 50 or not _rect_overlaps(wx, wy, ww, wh, screen):
+            continue
+        seen.add(pid)
+        apps.append((pid, str(owner), str(w.get("kCGWindowName", "") or "").strip()))
+    return apps
 
 
 def _build_full_occluder_stack(screen):
@@ -2582,6 +2611,34 @@ class UIElementScanner:
                 plain.save(buf, format="JPEG", quality=FRONTEND_IMAGE_QUALITY)
                 self.frontend_callback(base64.b64encode(buf.getvalue()).decode('utf-8'))
 
+    # <switch_app> in the agent's packet (computer/service.rs puts it right before <element_tree>): the apps
+    # with a window on the screen, front to back (their z order, _apps_front_to_back). The switch_app tool
+    # brings one of them on top by its id in the last list sent (_switch_ids, id -> process id; on your
+    # screen mac/controller/tool/switch_app.rs, on the Agent screen ControllerService.switch_app_on_agent_screen).
+    # One list for your screen (this class) and one for the Agent screen (AgentScreenScanner's own).
+    _switch_ids = {}
+
+    def switch_app_text(self):
+        """<switch_app>'s body, after scan_elements: {"selected": the app this
+        scan is of, by the tree's name for it}, then the other apps with a
+        window on the screen, from [2] front to back, each by its name and the
+        title of its front window. Its ids are kept for the switch_app tool
+        (_switch_ids)."""
+        return self._switch_text(get_screen(), None)
+
+    def _switch_text(self, screen, pids):
+        apps = _apps_front_to_back(screen, pids)
+        lines = [json.dumps({"selected": self.application_name}, ensure_ascii=False)]
+        self._switch_ids.clear()                       # this list's ids, for the switch_app tool
+        selected = apps[0][0] if apps and apps[0][1] == self.application_name else None
+        for pid, name, title in apps:
+            if pid == selected:
+                continue
+            number = len(lines) + 1
+            self._switch_ids[number] = pid
+            lines.append(f"[{number}]: {name} - {title}" if title and title != name else f"[{number}]: {name}")
+        return "\n".join(lines)
+
     def get_scan_data(self):
         """Get scan data for use by AgentService.
         
@@ -3030,6 +3087,14 @@ class AgentScreenScanner(UIElementScanner):
 
     The app's screen box does not get the scan's picture: it gets the Agent
     screen live (`AgentScreen.watch`), from the moment the scanner is made."""
+
+    _switch_ids = {}                # <switch_app>'s ids for the Agent screen, apart from your screen's
+
+    def switch_app_text(self):
+        """<switch_app>'s body on the Agent screen: as on your screen, from the
+        windows there of the apps the Agent screen started, front to back."""
+        x, y, wide, high = self.agent_screen.place
+        return self._switch_text({"x": x, "y": y, "width": wide, "height": high}, self.agent_screen.pids())
 
     def __init__(self, config=None, frontend_callback=None):
         super().__init__(config or ELEMENT_CONFIG, frontend_callback=None)

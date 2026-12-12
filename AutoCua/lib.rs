@@ -1845,6 +1845,9 @@ pub mod mac {
             /// Agent screen, and the watcher for the permission questions a
             /// script raises (view.py uses both).
             pub mod shell;
+            /// switch_app: an app of <switch_app> in front on your screen
+            /// (view.py calls it; on the Agent screen the controller does it).
+            pub mod switch_app;
         }
     }
     /// Every tool the computer-use agent can call on the Mac, and its
@@ -1859,7 +1862,7 @@ pub mod mac {
 
     /// Fills the mac part: what every system has, then on a Mac the
     /// controller's hotkey service and its ios_agent, ios_agent_child,
-    /// screenshot and shell files, also put in sys.modules under their full
+    /// screenshot, shell and switch_app files, also put in sys.modules under their full
     /// names (mac/controller/hotkey/__init__.py, mac/controller/tool/__init__.py
     /// and ios_agent_child.py take them from there). The hotkey service and
     /// the two ios_agent modules are made under the names Python has always
@@ -1901,11 +1904,14 @@ pub mod mac {
             controller::tool::screenshot::register(&screenshot)?;
             let shell = PyModule::new(py, &format!("{NATIVE}.controller.tool.shell"))?;
             controller::tool::shell::register(&shell)?;
+            let switch_app = PyModule::new(py, &format!("{NATIVE}.controller.tool.switch_app"))?;
+            controller::tool::switch_app::register(&switch_app)?;
             let tool = PyModule::new(py, &format!("{NATIVE}.controller.tool"))?;
             tool.add("ios_agent", &ios_agent)?;
             tool.add("ios_agent_child", &ios_agent_child)?;
             tool.add("screenshot", &screenshot)?;
             tool.add("shell", &shell)?;
+            tool.add("switch_app", &switch_app)?;
             m.getattr("controller")?.setattr("tool", &tool)?;
             let modules = py.import("sys")?.getattr("modules")?;
             for (name, module) in [
@@ -1916,6 +1922,7 @@ pub mod mac {
                 ("tool.ios_agent_child", &ios_agent_child),
                 ("tool.screenshot", &screenshot),
                 ("tool.shell", &shell),
+                ("tool.switch_app", &switch_app),
             ] {
                 modules.set_item(format!("{NATIVE}.controller.{name}"), module)?;
             }

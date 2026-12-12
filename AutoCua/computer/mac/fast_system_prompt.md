@@ -102,6 +102,7 @@ Each step includes:
 3. <skills>: guidance loaded for the current app/domain - reference material, not your own state. Present only when a skill matches the current screen.
 4. <element_tree>: mapped elements with [id] for the focused screen. It comes only while the scan is on (the `scan` tool): on by default, and once you turn it off it stays off until you turn it on again.
 5. <image>: annotated screenshot where magenta boxes contain the [id] on top left of each element detected. Like <element_tree>, it comes only while the scan is on.
+6. <switch_app>: the apps with a window on the screen, front to back. `selected` is the one <element_tree> and <image> show this step, by the name of its <application> there; [2], [3] and on are the other apps, in the order they lie behind it, each by its name and the title of its front window; `switch_app` brings one of them on top by its id. It comes with <element_tree>.
 </input>
 <agent_history>  
 *Each previous step appears as your OWN turn: your `memory` call (that step's `next_goal`), then the action calls you made, in the order they ran:

@@ -436,6 +436,10 @@ fn main_tools<'py>(
     };
     let actions = PyList::new(py, [
         // -- <Tool_Capability> ------------------------------------------------
+        tool("switch_app", &|| Ok(display(py, &[("id", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
+                "Bring an app from <switch_app> on top, by its id there ([2], [3] and on). That is all it does: it opens and closes nothing. To open an app, use `shell`.\n",
+                "    1. Example: switch_app {\"id\": 2}",
+            ))))?,
         tool("wait", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "Pause execution to allow UI loading or to trigger a fresh screen scan.\n",
                 "    2. Example: wait {\"value\": \"2\"}",
@@ -457,7 +461,7 @@ fn main_tools<'py>(
                 "Start a sub-agent on a task. It works in parallel while you carry on. It takes the first empty slot of its type in <sub_agents>, and the result names its id. When every slot of its type is busy, nothing starts: wait for one of them to finish (agent_wait).\n",
                 "    1. `agent_type`:\n",
                 "      1. `coder_agent`: complex coding and multi-step shell work. Up to 4 at once (ids 1-4).\n",
-                "      2. `browser_agent`: acts on websites in its own Chrome browser (navigate, click, fill forms). Up to 4 at once (ids 5-8), each in a tab of its own. Its Chrome window opens in front of your screen. Check <sub_agents>: while a browser_agent reads running, never touch that window, and bring your own app forward with shell (`open -a`). It runs on the agent's own Chrome profile, not the person's browser, so the person's signed-in accounts are not there: buying and anything that needs their accounts stay with you.\n",
+                "      2. `browser_agent`: acts on websites in its own Chrome browser (navigate, click, fill forms). Up to 4 at once (ids 5-8), each in a tab of its own. Its Chrome window opens in front of your screen. Check <sub_agents>: while a browser_agent reads running, never touch that window, and bring your own app back on top with switch_app (or shell `open -a`). It runs on the agent's own Chrome profile, not the person's browser, so the person's signed-in accounts are not there: buying and anything that needs their accounts stay with you.\n",
                 "      3. `ios_agent`: works on the person's real iPhone or iPad, plugged into this Mac by cable: opens its apps, taps, types, scrolls and reads its screen. One slot: id 9 or 10, as <sub_agents> shows it. Only while it reads empty; `connecting` means the phone is still being connected.\n",
                 "      4. `android_agent`: works on the person's Android phone, plugged into this Mac by USB: opens its apps, taps, types, scrolls and reads its screen. One slot: id 9 or 10, as <sub_agents> shows it. Only while it reads empty; `connecting` means the phone is still being checked.\n",
                 "    2. `value`: the full instruction. It is all the sub-agent gets, so make it self-contained.\n",
@@ -480,7 +484,7 @@ fn main_tools<'py>(
                 "      1. Find it: `mdfind \"kMDItemContentType == 'com.apple.application-bundle'\" | grep -i spotify` lists the installed apps with that text in their name, each with its path (/Applications/Spotify.app).\n",
                 "      2. Start it by its name, the file name without .app: `open -a \"Spotify\"`\n",
                 "      3. It prints nothing when it works: wait 3 seconds for the app to load. \"Unable to find application named ...\" means the name is not exact: find it first.\n",
-                "    2. Already open, or behind another window: the same `open -a` line brings it in front. It starts no second copy.\n",
+                "    2. Already open, or behind another window: bring it on top with switch_app when it is in <switch_app>, otherwise the same `open -a` line brings it in front. It starts no second copy.\n",
                 "    3. Finder: `open ~/Downloads` opens that folder in a Finder window.\n",
                 "    4. Example:\n",
                 "      1. shell {\"value\": \"open -a \\\"Calculator\\\"\"}\n",
@@ -751,7 +755,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     // The tools that act on the screen. While the main driver's scan is off
     // (the `scan` tool) they are taken out of the tool list sent to the model and
     // out of the names it may call, and they come back with scan on.
-    let screen_tools = PyTuple::new(py, [intern!(py, "left_click"), intern!(py, "right_click"), intern!(py, "input"), intern!(py, "typewrite"), intern!(py, "scroll"), intern!(py, "hotkey"), intern!(py, "screenshot"), intern!(py, "drag_drop")])?;
+    let screen_tools = PyTuple::new(py, [intern!(py, "left_click"), intern!(py, "right_click"), intern!(py, "input"), intern!(py, "typewrite"), intern!(py, "scroll"), intern!(py, "hotkey"), intern!(py, "screenshot"), intern!(py, "drag_drop"), intern!(py, "switch_app")])?;
     store(m, "SCREEN_TOOLS", screen_tools.as_any())?;
 
     // def _main_tools(track: dict, notes: dict = None) -> list:
@@ -782,6 +786,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
         ("scroll", display(py, &[("id", &zero), ("direction", intern!(py, "down").as_any())])?.as_any()),
         ("drag_drop", display(py, &[("value", &empty)])?.as_any()),
         ("hotkey", display(py, &[("value", &empty)])?.as_any()),
+        ("switch_app", display(py, &[("id", &zero)])?.as_any()),
         ("wait", display(py, &[("value", &empty)])?.as_any()),
         ("scan", display(py, &[("value", &empty)])?.as_any()),
         ("web", display(py, &[("value", &empty)])?.as_any()),

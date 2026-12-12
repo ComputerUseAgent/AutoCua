@@ -39,7 +39,7 @@ from ApplicationServices import (AXIsProcessTrusted, AXUIElementPerformAction, A
                                  AXValueCreate, AXValueGetValue, kAXValueCFRangeType)
 from Cocoa import (NSWorkspace, NSApplicationActivateIgnoringOtherApps, NSData,
                    NSPasteboard, NSPasteboardItem, NSPasteboardTypeString)
-from ..tree.element import get_screen, _find_topmost_app_on_screen, find_app, ax_attr, ax_attrs, get_frame, Rect
+from ..tree.element import get_screen, _find_topmost_app_on_screen, _apps_front_to_back, find_app, ax_attr, ax_attrs, get_frame, Rect
 
 # pyautogui only used for keyboard + scroll (not mouse clicks)
 pyautogui.MINIMUM_DURATION = 0
@@ -1151,6 +1151,61 @@ class ControllerService:
             return {"status": "error", "action": "screenshot", "message": f"Screenshot failed: {e}"}
         logger.info(f"Screenshot saved: {path}")
         return {"status": "success", "action": "screenshot", "message": f"Image saved at: {path}", "path": str(path)}
+
+    def switch_app_on_agent_screen(self, app_id):
+        """switch_app on the Agent screen: the app with that id in the last
+        <switch_app> sent (the Agent screen's list, AgentScreenScanner's
+        _switch_ids) gets its window on top of the other windows there: its
+        main window, else its first, raised through Accessibility, as the
+        Agent screen program raises an app it opens (`raise` in Mac_CUA.rs).
+        The app is not made the front app, so your front app and your keyboard
+        stay yours. A hidden app is shown first (unhide brings nothing in
+        front) and a minimized window comes back. Nothing is opened or closed;
+        on your screen the tool is mac/controller/tool/switch_app.rs."""
+        from AppKit import NSRunningApplication
+        from ..tree.element import AgentScreenScanner
+        from ...agent_screen.mac.service import agent_screen
+        listed = AgentScreenScanner._switch_ids
+        try:
+            pid = listed.get(int(app_id))
+        except (TypeError, ValueError):
+            pid = None
+        if pid is None:
+            have = ", ".join(f"[{number}]" for number in listed) or "none"
+            return {"status": "error", "action": "switch_app", "id": app_id,
+                    "message": f"No app has id {app_id} in <switch_app> (its ids now: {have}). "
+                               "The selected one is on top already."}
+        screen = agent_screen()
+        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        if app is None or app.isTerminated() or pid not in screen.pids():
+            return {"status": "error", "action": "switch_app", "id": app_id,
+                    "message": f"App [{app_id}] of <switch_app> has been closed."}
+        name = str(app.localizedName() or "")
+        if app.isHidden():
+            app.unhide()
+        app_ax = AXUIElementCreateApplication(pid)
+        window = ax_attr(app_ax, "AXMainWindow") or next(iter(ax_attr(app_ax, "AXWindows") or []), None)
+        if window is None:
+            return {"status": "error", "action": "switch_app", "id": app_id, "app": name,
+                    "message": f"'{name}' has no window to bring on top."}
+        if ax_attr(window, "AXMinimized"):
+            AXUIElementSetAttributeValue(window, "AXMinimized", False)
+        AXUIElementPerformAction(window, "AXRaise")
+        x, y, wide, high = screen.place
+        place = {"x": x, "y": y, "width": wide, "height": high}
+        late = time.monotonic() + 1.0
+        while True:
+            front = _apps_front_to_back(place, screen.pids())    # the agent's apps there, front to back
+            if front and front[0][0] == pid:
+                break
+            if time.monotonic() > late:
+                return {"status": "error", "action": "switch_app", "id": app_id, "app": name,
+                        "message": f"'{name}' did not come on top."}
+            time.sleep(0.05)
+        time.sleep(0.5)            # it has drawn itself in front by the next look
+        logger.info(f"switch_app: [{app_id}] '{name}' is on top of the Agent screen")
+        return {"status": "success", "action": "switch_app", "id": app_id, "app": name,
+                "message": f"'{name}' is on top now."}
 
     def _agent_screen_key_window(self, pid, window, pids):
         """Make `window` key inside its app before keys go to it, as a click

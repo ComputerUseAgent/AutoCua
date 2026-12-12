@@ -13,7 +13,7 @@ from pathlib import Path
 from .service import ControllerService
 from .task_tracker.service import TaskTrackerService
 from .scratchpad.service import ScratchpadService
-from .tool import ShellService, AgentScreenShell, ScreenshotService, answer_permission_questions
+from .tool import ShellService, AgentScreenShell, ScreenshotService, answer_permission_questions, switch_app
 from .hotkey.service import HotkeyService
 from AutoCua.universal_tool.web import WebService
 try:
@@ -150,8 +150,9 @@ class ControllerView:
         so `open` opens an app, a file or a link there and an AppleScript
         (`osascript`) works on the apps there, a screen tool does its work there by
         the Agent screen branch in the tool itself (left_click, right_click, input, typewrite, scroll and
-        drag_drop; hotkey by ControllerService.hotkey_on_agent_screen and screenshot by
-        ControllerService.screenshot_on_agent_screen), and the
+        drag_drop; hotkey by ControllerService.hotkey_on_agent_screen, screenshot by
+        ControllerService.screenshot_on_agent_screen and switch_app by
+        ControllerService.switch_app_on_agent_screen), and the
         person's pointer, keys and buttons are never touched, on Stop either."""
         return self._control
 
@@ -757,6 +758,18 @@ class ControllerView:
                         result = self.controller_service.hotkey_on_agent_screen(combo_value)
                     else:
                         result = self.hotkey_service.send(combo_value)
+                    results.append(result)
+                    if result.get("status") == "error":
+                        return result
+
+                elif action_type == "switch_app":
+                    # An app of <switch_app> on top, by its id there: on your screen made the front app
+                    # (tool/switch_app.rs), on the Agent screen its window raised over the agent's other
+                    # windows there (ControllerService.switch_app_on_agent_screen).
+                    if self._control == 'agent_screen':
+                        result = self.controller_service.switch_app_on_agent_screen(action_item.get("id"))
+                    else:
+                        result = switch_app(action_item.get("id"))
                     results.append(result)
                     if result.get("status") == "error":
                         return result

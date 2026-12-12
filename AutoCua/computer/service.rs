@@ -2025,9 +2025,10 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
         formatted_element_tree = fstr(py, &[L("<element_tree>\n"), V(&element_tree_text), L("\n</element_tree>")])?;
 
         // <switch_app> right before it, as the browser agent's <all_tabs>: the app this scan is of and the
-        // other apps the agent worked in (switch_app_text in windows/tree/element.py; only Windows' scanners
-        // keep that list). It rides with the tree, so a step with no tree has none. A failure there only
-        // leaves it out: it must never end a run.
+        // other apps the agent worked in (switch_app_text in windows/tree/element.py), on the Mac the other
+        // apps with a window on the screen, front to back (switch_app_text in mac/tree/element.py); the
+        // other scanners keep no such list. It rides with the tree, so a step with no tree has none. A
+        // failure there only leaves it out: it must never end a run.
         let scanner = me.getattr("scanner")?;
         if scanner.hasattr("switch_app_text")? {
             if let Ok(apps) = scanner.call_method0("switch_app_text") {
