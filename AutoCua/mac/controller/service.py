@@ -17,6 +17,7 @@ from Quartz import (
     CGEventCreateMouseEvent, CGEventPost, CGEventSourceCreate,
     CGEventSetIntegerValueField, CGEventSetLocation,
     CGEventSetFlags, CGEventPostToPid,
+    CGEventCreateKeyboardEvent, CGEventKeyboardSetUnicodeString,
     CGWarpMouseCursorPosition, CGAssociateMouseAndMouseCursorPosition,
     CGPointMake,
     CGWindowListCopyWindowInfo, kCGWindowListOptionOnScreenOnly,
@@ -30,10 +31,12 @@ from Quartz import (
     kCGHIDEventTap, kCGEventSourceStatePrivate,
 )
 from ApplicationServices import (AXIsProcessTrusted, AXUIElementPerformAction, AXUIElementCopyActionNames,
-                                 AXUIElementCreateApplication, AXUIElementSetMessagingTimeout)
+                                 AXUIElementCreateApplication, AXUIElementCreateSystemWide,
+                                 AXUIElementSetMessagingTimeout, AXUIElementSetAttributeValue,
+                                 AXValueCreate, AXValueGetValue, kAXValueCFRangeType)
 from Cocoa import (NSWorkspace, NSApplicationActivateIgnoringOtherApps, NSData,
                    NSPasteboard, NSPasteboardItem, NSPasteboardTypeString)
-from ..tree.element import get_screen, _find_topmost_app_on_screen, find_app, ax_attr, get_frame, Rect
+from ..tree.element import get_screen, _find_topmost_app_on_screen, find_app, ax_attr, ax_attrs, get_frame, Rect
 
 # pyautogui only used for keyboard + scroll (not mouse clicks)
 pyautogui.MINIMUM_DURATION = 0
@@ -74,6 +77,115 @@ def _restore_pasteboard(pb, saved):
             pb.writeObjects_(items)
     except Exception:
         pass
+
+
+# ---- Writing into a text field: input, and typewrite where a text field has
+# the cursor, on your screen and on the Agent screen alike (_write_text). The
+# text goes in by the first of three ways the field takes, each checked by
+# reading the field back through Accessibility (_took):
+#   1. inserted through Accessibility: no clipboard and no key at all;
+#   2. pasted (_paste_text): your clipboard is saved, holds the text for about
+#      a second and is put back. A Mac has one clipboard that Paste reads, for
+#      every app on both screens, so there is no clipboard of the agent's own
+#      to paste from;
+#   3. typed, key by key.
+# The same order in every app, on both screens. A field with no text to read
+# back is pasted, as every input was before.
+
+def _ax_text(element):
+    """The text in the field `element`, or None when it shows none."""
+    value = ax_attr(element, "AXValue") if element is not None else None
+    return str(value) if isinstance(value, str) else None
+
+
+def _ax_selection(element):
+    """What is selected in the field `element`, as (start, length) in the
+    UTF-16 units Accessibility counts in, or None."""
+    span = ax_attr(element, "AXSelectedTextRange") if element is not None else None
+    if span is None:
+        return None
+    ok, span = AXValueGetValue(span, kAXValueCFRangeType, None)
+    return (int(span[0]), int(span[1])) if ok and span is not None else None
+
+
+def _ax_select_all(element):
+    """Select all the text in the field `element`. True when it took it."""
+    if element is None:
+        return False
+    count = ax_attr(element, "AXNumberOfCharacters")
+    if count is None:
+        text = _ax_text(element)
+        if text is None:
+            return False
+        count = len(text.encode("utf-16-le")) // 2
+    whole = AXValueCreate(kAXValueCFRangeType, (0, int(count)))
+    return AXUIElementSetAttributeValue(element, "AXSelectedTextRange", whole) == 0
+
+
+def _text_field(element):
+    """True when `element` is a text field: it has text and a cursor."""
+    return _ax_text(element) is not None and _ax_selection(element) is not None
+
+
+def _spliced(element, before, text):
+    """The field's text as it reads once `text` is in place of its
+    selection, or None when that is not known."""
+    span = _ax_selection(element) if before is not None else None
+    if span is None:
+        return None
+    units, start, end = before.encode("utf-16-le"), 2 * span[0], 2 * (span[0] + span[1])
+    return (units[:start] + text.encode("utf-16-le") + units[end:]).decode("utf-16-le", "replace")
+
+
+def _plain(text):
+    """`text` with every line end as \\n, as fields differ in it."""
+    return text.replace("\r\n", "\n").replace("\r", "\n") if text is not None else None
+
+
+def _took(element, before, expected, wait):
+    """True once the field `element`, read back for up to `wait` seconds,
+    reads `expected`, or no longer reads `before`: it has taken the text, and
+    a field may shape what it takes (a length limit, a format). The text is
+    then not written again another way."""
+    end = time.monotonic() + wait
+    while True:
+        now = _plain(_ax_text(element))
+        if now is not None and (now == _plain(expected) or now != _plain(before)):
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.02)
+
+
+def _focused(pid=None):
+    """The element with the keyboard focus: in the app `pid`, or on your
+    screen when None."""
+    if pid is None:
+        return ax_attr(AXUIElementCreateSystemWide(), "AXFocusedUIElement")
+    app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 1.0)
+    return ax_attr(app, "AXFocusedUIElement")
+
+
+def _holds(element, x, y):
+    """True when the frame of `element` holds the point (x, y)."""
+    frame = get_frame(element) if element is not None else None
+    return bool(frame and frame["x"] <= x <= frame["x"] + frame["width"]
+                and frame["y"] <= y <= frame["y"] + frame["height"])
+
+
+def _menu_item(pid, char):
+    """The menu item of the app `pid` that Cmd+`char` presses, from its menu
+    bar (Paste for "V"), or None."""
+    app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 1.0)
+    for top in ax_attr(ax_attr(app, "AXMenuBar"), "AXChildren") or ():
+        for menu in ax_attr(top, "AXChildren") or ():
+            for item in ax_attr(menu, "AXChildren") or ():
+                keys = ax_attrs(item, ("AXMenuItemCmdChar", "AXMenuItemCmdModifiers"))
+                if str(keys["AXMenuItemCmdChar"] or "").upper() == char and keys["AXMenuItemCmdModifiers"] == 0:
+                    return item
+    return None
 
 
 # ---- Agent screen: the click on the agent's own display (_click_on_agent_screen).
@@ -333,6 +445,58 @@ def _agent_screen_popups(pid):
     listed = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID) or []
     return {int(about[kCGWindowNumber]) for about in listed
             if int(about.get(kCGWindowOwnerPID, -1)) == pid and int(about.get(kCGWindowLayer, 0)) > 0}
+
+
+# ---- Agent screen: keys there (_type_on_agent_screen: typewrite on a canvas,
+# and the last way of _write_text). The keys go the click's way: as events
+# handed to the agent's app on the Agent screen, by its process id. Your
+# keyboard is not used, and your typing stays with your own app. Each key
+# carries its character (CGEventKeyboardSetUnicodeString): a key event made on
+# another thread than the main one carries none of its own.
+
+_KEY_RETURN, _KEY_TAB, _KEY_DELETE, _KEY_A = 36, 48, 51, 0
+_SHIFT = 1 << 17      # kCGEventFlagMaskShift
+
+
+def _agent_screen_front(place, pids):
+    """The window typed text goes to: the front-most window of layer 0 of the
+    agent's apps (`pids`) whose middle is on the Agent screen, by macOS's own
+    list. Gives (window id, process id), or None."""
+    x0, y0, wide, high = place
+    listed = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+                                        kCGNullWindowID) or []
+    for about in listed:
+        pid, bounds = int(about.get(kCGWindowOwnerPID, -1)), about.get(kCGWindowBounds) or {}
+        if pid not in pids or int(about.get(kCGWindowLayer, 0)) != 0:
+            continue
+        left, top = float(bounds.get("X", 0)), float(bounds.get("Y", 0))
+        w, h = float(bounds.get("Width", 0)), float(bounds.get("Height", 0))
+        if h <= _MENU_BAR_HIGH and (left, top, w) == tuple(place[:3]):
+            continue                                   # its piece of the menu bar
+        if x0 <= left + w / 2 < x0 + wide and y0 <= top + h / 2 < y0 + high:
+            return int(about[kCGWindowNumber]), pid
+    return None
+
+
+def _agent_screen_press(pid, code, text, flags=0):
+    """One key, down and up, handed to the app `pid` alone: the key `code`,
+    typing `text`, with the modifier keys `flags` held and no other."""
+    source = CGEventSourceCreate(kCGEventSourceStatePrivate)
+    for down in (True, False):
+        event = CGEventCreateKeyboardEvent(source, code, down)
+        if event is None:
+            raise RuntimeError("macOS made no key event")
+        CGEventKeyboardSetUnicodeString(event, len(text.encode("utf-16-le")) // 2, text)
+        CGEventSetFlags(event, flags)
+        CGEventPostToPid(pid, event)
+
+
+def _agent_screen_read(pid, wait):
+    """Wait, up to `wait` seconds, until the app `pid` has read what was
+    handed to it: it has answered a question put after it."""
+    app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, wait)
+    ax_attr(app, "AXRole")
 
 
 class ControllerService:
@@ -641,6 +805,127 @@ class ControllerService:
             finally:
                 screen.mouse_up()    # after a failure or a Stop too, or the arrow stays down
 
+    def _agent_screen_key_window(self, pid, window, pids):
+        """Make `window` key inside its app before keys go to it, as a click
+        does (_agent_screen_make_key), with your keyboard held meanwhile. Not
+        again for the window made key last, while its app still takes itself
+        for active."""
+        if (self._agent_screen_keys.get(pid) == window
+                and ax_attr(AXUIElementCreateApplication(pid), "AXFrontmost") is not False):
+            return
+        held = _agent_screen_keyboard_hold(pids)
+        try:
+            _agent_screen_make_key(pid, window)
+            self._agent_screen_keys[pid] = window
+            _agent_screen_read(pid, _KEYBOARD_WAIT)
+        finally:
+            _agent_screen_keyboard_free(held)
+
+    def _type_on_agent_screen(self, pid, text):
+        """`text` typed into the agent's app `pid` on the Agent screen, where
+        its cursor is. Each character is a key press that carries it, on its own
+        key where a US keyboard has one (with Shift when it needs it), else on
+        the A key: the app gets the character itself, whatever keyboard is
+        set. A line end is the Return key and a tab the Tab key, so the app
+        does with them what it does with a real press; another control
+        character is dropped, as on Windows: a keyboard makes one only with
+        Ctrl. A Return or Tab may open a window, so your keyboard is held for
+        it until the app has read it, as for a click. Gives (characters done,
+        characters in all): fewer at a Stop."""
+        from pyautogui._pyautogui_osx import keyboardMapping
+        from ...agent_screen.mac.service import agent_screen
+        pids = agent_screen().pids()
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        done = 0
+        for char in text:
+            if self.stop_event and self.stop_event.is_set():
+                break
+            if char in "\n\t":
+                held = _agent_screen_keyboard_hold(pids)
+                try:
+                    _agent_screen_press(pid, *((_KEY_RETURN, "\r") if char == "\n" else (_KEY_TAB, "\t")))
+                    _agent_screen_read(pid, _KEYBOARD_WAIT)
+                finally:
+                    _agent_screen_keyboard_free(held)
+            elif ord(char) >= 0x20 and char != "\x7f":
+                _agent_screen_press(pid, keyboardMapping.get(char, _KEY_A), char,
+                                    _SHIFT if pyautogui.isShiftCharacter(char) else 0)
+                time.sleep(0.002)
+            done += 1
+        _agent_screen_read(pid, 3.0)      # a busy app is waited for, up to 3 s, as on Windows
+        return done, len(text)
+
+    def _input_on_agent_screen(self, index, element_info, value):
+        """input on the Agent screen, done as on your screen: the element is
+        clicked (_click_on_agent_screen: the agent's mouse goes there first)
+        and the value is written in place of all its text by the first way
+        the field takes (_write_text): inserted through Accessibility, else
+        pasted with the app's own Paste menu item, else typed with keys handed
+        to the app alone. Your mouse and keyboard are not used, and your
+        clipboard only for a paste, saved and put back.
+
+        Nothing is written unless the click put the cursor in the element:
+        the app's focused element must hold the point clicked. Otherwise the
+        value would go to what had the cursor before."""
+        from ...agent_screen.mac.service import agent_screen
+        x, y = self._get_click_coords_for_element(element_info)
+        try:
+            self._click_on_agent_screen(x, y)
+        except RuntimeError as e:
+            status = "stopped" if str(e) == "Stopped by user" else "error"
+            return {"status": status, "action": "input", "index": index, "message": str(e)}
+        self._note_click(index, x, y)
+        screen = agent_screen()
+        found = _agent_screen_window_at(screen.place, screen.pids(), x, y)
+        focused = _focused(found[1]) if found else None
+        if not _holds(focused, x, y):
+            return {"status": "error", "action": "input", "index": index,
+                    "message": f"the click did not put the cursor in element {index}: nothing was deleted or typed"}
+        value = "" if value is None else str(value)
+        try:
+            how = self._write_text(focused, value, whole=True, pid=found[1])
+        except RuntimeError as e:
+            return {"status": "error", "action": "input", "index": index, "message": f"element {index}: {e}"}
+        if how == "stopped":
+            return {"status": "stopped", "action": "input", "index": index, "message": "Stopped by user"}
+        time.sleep(0.22)
+        logger.info(f"Agent screen: input of {len(value)} characters into element {index}, {how}")
+        return {"status": "success", "action": "input", "index": index, "value": value,
+                "element_name": element_info.get('name', 'Unknown'),
+                "message": "verify yourself using Raw Vision"}
+
+    def _typewrite_on_agent_screen(self, text):
+        """typewrite on the Agent screen, into the agent's window in front
+        there (_agent_screen_front), where its cursor is: written as into a
+        text field (_write_text) when a text field has the cursor, else typed
+        key by key (_type_on_agent_screen), as on a canvas."""
+        from ...agent_screen.mac.service import agent_screen
+        if not text:
+            return {"status": "error", "action": "typewrite", "message": "typewrite needs the text to type"}
+        text = str(text)
+        screen = agent_screen()
+        pids = screen.pids()
+        found = _agent_screen_front(screen.place, pids)
+        if found is None:
+            return {"status": "error", "action": "typewrite", "text": text,
+                    "message": "no app of the agent's is open on the Agent screen to type in: open one first"}
+        window, pid = found
+        try:
+            self._agent_screen_key_window(pid, window, pids)
+            field = _focused(pid)
+            if _text_field(field):
+                how = self._write_text(field, text, whole=False, pid=pid)
+            else:
+                done, total = self._type_on_agent_screen(pid, text)
+                how = "typed" if done == total else "stopped"
+        except RuntimeError as e:
+            return {"status": "error", "action": "typewrite", "text": text, "message": str(e)}
+        if how == "stopped":
+            return {"status": "stopped", "action": "typewrite", "message": "Stopped by user"}
+        time.sleep(0.22)       # the rest after typing, as below and on Windows
+        logger.info(f"Agent screen: typewrite of {len(text)} characters, {how}")
+        return {"status": "success", "action": "typewrite", "text": text, "message": "verify yourself using visual"}
+
     # ------------------------------------------------------------------
     # Click coordinate calculation
     # ------------------------------------------------------------------
@@ -790,11 +1075,13 @@ class ControllerService:
             logger.error(f"Error clicking element {index}: {str(e)}")
             return {"status": "error", "action": "click", "index": index, "message": str(e)}
 
-    def _paste_text(self, text):
+    def _paste_text(self, text, press=None):
         """Insert `text` verbatim at the focused caret via the clipboard (Cmd+V).
 
-        The insertion path for `input` (every value) and for multi-line
-        `typewrite` content, same as Windows. The whole string lands at once
+        The paste way of _write_text (input, and typewrite into a text field),
+        and multi-line `typewrite` content where no text field has the cursor.
+        `press` presses Paste; None is Cmd+V on your keyboard, on your screen.
+        The whole string lands at once
         instead of ~40 ms per keystroke, every character arrives verbatim
         (pyautogui silently drops characters it has no key for, such as é or
         emoji), and code editors that auto-indent on Return (CodeMirror/Colab,
@@ -843,7 +1130,10 @@ class ControllerService:
                 raise _ClipboardUnavailable(str(e)) from e
 
             time.sleep(0.05)
-            pyautogui.hotkey('command', 'v')
+            if press is None:
+                pyautogui.hotkey('command', 'v')
+            else:
+                press()
             time.sleep(max(0.8, len(text) * 0.005))
 
             # Put the user's clipboard back, unless something else wrote to it
@@ -853,6 +1143,80 @@ class ControllerService:
                     _restore_pasteboard(pb, saved)
             except Exception:
                 pass
+
+    def _write_text(self, element, text, whole, pid=None):
+        """Write `text` into the text field `element` by the first way it
+        takes (see "Writing into a text field" at the top): in place of all
+        its text when `whole` (input), else in place of its selection, at its
+        cursor (typewrite). `pid` is the agent's app on the Agent screen: its
+        own Paste menu item is pressed through Accessibility and the keys go
+        to it alone, as a Cmd shortcut handed to an app not in front does
+        nothing. None is your screen, where the keys are pressed as before;
+        there `element` may be None, when the field is not known: its text is
+        then selected with Cmd+A and pasted over, as before. Gives "inserted",
+        "pasted", "typed" or "stopped". Raises RuntimeError, with nothing
+        written, when the field's text can not be selected on the Agent screen."""
+        stopped = lambda: bool(self.stop_event and self.stop_event.is_set())
+        before = _ax_text(element)
+        expected = text if whole else _spliced(element, before, text)
+
+        def insert():
+            if before is None:
+                return False
+            if whole:
+                self._select_all(element, pid)
+            return (AXUIElementSetAttributeValue(element, "AXSelectedText", text) == 0
+                    and _took(element, before, expected, 1.0))
+
+        def paste():
+            item = _menu_item(pid, "V") if pid is not None and text else None
+            if not text or stopped() or (pid is not None and item is None):
+                return False
+            if whole:
+                self._select_all(element, pid)
+            try:
+                self._paste_text(text, None if pid is None else lambda: AXUIElementPerformAction(item, "AXPress"))
+            except _ClipboardUnavailable as e:
+                logger.info(f"clipboard unavailable ({e}); typing the text instead")
+                return False
+            return before is None or _took(element, before, expected, 0.5)
+
+        for how, way in (("inserted", insert), ("pasted", paste)):
+            if way():
+                return how
+
+        if stopped():
+            return "stopped"
+        if whole:
+            self._select_all(element, pid)
+            if before != "":
+                if pid is None:
+                    pyautogui.press('backspace')
+                    time.sleep(0.05)
+                else:
+                    _agent_screen_press(pid, _KEY_DELETE, "\x7f")
+        if pid is None:
+            return "typed" if self._type_keys(text) else "stopped"
+        done, total = self._type_on_agent_screen(pid, text)
+        return "typed" if done == total else "stopped"
+
+    def _select_all(self, element, pid):
+        """Select all the text in the field `element`: through Accessibility,
+        else with Cmd+A on your screen (`pid` None)."""
+        if _ax_select_all(element):
+            return
+        if pid is not None:
+            raise RuntimeError("its text could not be selected: nothing was deleted or typed")
+        pyautogui.hotkey('command', 'a')
+        time.sleep(0.05)
+
+    def _type_keys(self, text):
+        """Type `text` key by key on your screen, as before. False at a Stop."""
+        for char in text:
+            if self.stop_event and self.stop_event.is_set():
+                return False
+            pyautogui.write(char, interval=0.04)
+        return True
 
     def input(self, index, value):
         """Input text into element by index"""
@@ -871,56 +1235,36 @@ class ControllerService:
                 return {"status": "error", "action": "input", "index": index,
                         "message": f"Element is hidden (clipped by '{clipped_by}'). Scroll to make it visible first."}
 
-            # An Agent screen run: input is not hooked to the Agent screen yet.
-            # It never falls through to the person's pointer, keyboard and
-            # clipboard below.
+            # An Agent screen run: the same input there (_input_on_agent_screen).
+            # It never falls through to the person's pointer and keyboard below.
             if self.agent_screen:
-                return {"status": "error", "action": "input", "index": index,
-                        "message": "input does not work on the Agent screen yet"}
+                return self._input_on_agent_screen(index, element_info, value)
 
             click_x, click_y = self._get_click_coords_for_element(element_info)
             self._warp_move_click(click_x, click_y, click_count=1)
             self._note_click(index, click_x, click_y)
             time.sleep(0.1)
 
-            # Select all and delete existing content (Cmd+A on macOS)
-            pyautogui.hotkey('command', 'a')
-            time.sleep(0.05)
-            pyautogui.press('backspace')
-            time.sleep(0.05)
-
-            # The value is INSERTED whole through the clipboard (Cmd+V into the
-            # focused element), single-line and multi-line alike, same as
-            # Windows. One paste replaces ~40 ms per keystroke, every character
-            # arrives verbatim, and auto-indenting editors don't compound the
-            # indentation already in `value` (see _paste_text). This replaced
-            # the per-app "slow typing" list: Terminal and iTerm2 both bind
-            # Cmd+V. Keystrokes remain only as the fallback when the clipboard
-            # itself can't be used, and only for single-line values: typed,
-            # every newline would be a Return, which is what pasting avoids.
+            # The value is written in place of all the field's text by the
+            # first way it takes (_write_text): inserted through Accessibility,
+            # else pasted, else typed. The field is the one with the cursor,
+            # when it holds the point clicked; else it is not known, and the
+            # text the cursor is in is selected with Cmd+A and pasted over, as
+            # before.
             value = "" if value is None else str(value)
-            pasted = False
-            if value:
-                if self.stop_event and self.stop_event.is_set():
-                    return {"status": "stopped", "action": "input", "message": "Stopped by user"}
-                try:
-                    self._paste_text(value)
-                    pasted = True
-                except _ClipboardUnavailable as e:
-                    if '\n' in value:
-                        raise
-                    logger.info(f"clipboard unavailable ({e}); typing the value instead")
-                    for char in value:
-                        if self.stop_event and self.stop_event.is_set():
-                            return {"status": "stopped", "action": "input", "message": "Stopped by user"}
-                        pyautogui.write(char, interval=0.04)
+            if self.stop_event and self.stop_event.is_set():
+                return {"status": "stopped", "action": "input", "message": "Stopped by user"}
+            focused = _focused()
+            how = self._write_text(focused if _holds(focused, click_x, click_y) else None, value, whole=True)
+            if how == "stopped":
+                return {"status": "stopped", "action": "input", "message": "Stopped by user"}
 
-            logger.info(f"{'Pasted' if pasted else 'Typed'} '{value}' into element {index}")
+            logger.info(f"{how.capitalize()} '{value}' into element {index}")
 
-            # A paste has already landed and settled (_paste_text waits 0.8 s
-            # before giving the clipboard back); only keystrokes need the
-            # per-character settle (20 ms/char, min 0.5 s).
-            wait_time = 0 if pasted else max(0.5, len(value) * 0.02)
+            # An insertion or a paste has already landed and settled (_took,
+            # and _paste_text waits 0.8 s before giving the clipboard back);
+            # only keystrokes need the per-character settle (20 ms/char, min 0.5 s).
+            wait_time = max(0.5, len(value) * 0.02) if how == "typed" else 0
             time.sleep(wait_time)
 
             return {
@@ -1165,31 +1509,35 @@ class ControllerService:
     def typewrite(self, text):
         """Type text directly into currently focused location (no element targeting)."""
         try:
-            # An Agent screen run: typewrite is not hooked to the Agent screen
-            # yet. It never falls through to the person's keyboard below.
+            # An Agent screen run: the same typing there, into the agent's app
+            # (_typewrite_on_agent_screen). It never falls through to the
+            # person's keyboard below.
             if self.agent_screen:
-                return {"status": "error", "action": "typewrite",
-                        "message": "typewrite does not work on the Agent screen yet"}
+                return self._typewrite_on_agent_screen(text)
 
-            # Multi-line: paste verbatim so auto-indenting editors don't compound
-            # the indentation (see _paste_text). Replaces any active selection,
-            # which is exactly what the line-edit workflow expects.
-            if '\n' in text:
-                if self.stop_event and self.stop_event.is_set():
-                    logger.info("typewrite interrupted by stop_event")
-                    return {"status": "stopped", "action": "typewrite",
-                            "message": "Stopped by user"}
+            if self.stop_event and self.stop_event.is_set():
+                logger.info("typewrite interrupted by stop_event")
+                return {"status": "stopped", "action": "typewrite", "message": "Stopped by user"}
+
+            # A text field has the cursor: the text is written in place of its
+            # selection by the first way it takes (_write_text): inserted,
+            # else pasted, else typed. Else, as on a canvas: multi-line text
+            # is pasted verbatim so auto-indenting editors don't compound the
+            # indentation (see _paste_text), and other text is typed.
+            field = _focused()
+            if _text_field(field):
+                how = self._write_text(field, text, whole=False)
+            elif '\n' in text:
                 self._paste_text(text)
+                how = "pasted"
             else:
-                for char in text:
-                    if self.stop_event and self.stop_event.is_set():
-                        logger.info("typewrite interrupted by stop_event")
-                        return {"status": "stopped", "action": "typewrite",
-                                "message": "Stopped by user"}
-                    pyautogui.write(char, interval=0.04)
+                how = "typed" if self._type_keys(text) else "stopped"
+            if how == "stopped":
+                logger.info("typewrite interrupted by stop_event")
+                return {"status": "stopped", "action": "typewrite", "message": "Stopped by user"}
             time.sleep(0.22)
 
-            logger.info(f"Canvas input: typed '{text}' ({len(text)} chars)")
+            logger.info(f"typewrite: {how} '{text}' ({len(text)} chars)")
             return {"status": "success", "action": "typewrite", "text": text,
                     "message": "verify yourself using visual"}
 
