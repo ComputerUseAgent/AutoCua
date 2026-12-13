@@ -2686,7 +2686,8 @@ def _start_agent_run(data, via=None, hooks=None):
                     """The browser agent's user_choice / ask_user (controller/view.rs
                     ask_user), and Computer use's request_access on the Mac's Agent
                     screen (mac/controller/view.py), which asks Yes or No about
-                    `command`: the question in the pop-up in the strip above the
+                    `command`, or with no command (and no options) asks as ask_user
+                    does: the question in the pop-up in the strip above the
                     chat box (chat_input/popup), and the run held, with no time
                     limit, until the user answers there (/api/user-answer). Returns
                     (row picked, text); None once the run is stopped; "paused" once
@@ -2701,9 +2702,9 @@ def _start_agent_run(data, via=None, hooks=None):
                     run_asks.append(asked)
                     with _question_lock:
                         _question = waiting
-                    # request_access: an approval, its command in a box of its own (popup.tsx)
+                    # request_access with a command: an approval, its command in a box of its own (popup.tsx)
                     box = {"question": md_render(question), "options": [md_render_inline(o) for o in options],
-                           "approve": tool == "request_access", "command": command}
+                           "approve": tool == "request_access" and bool(command), "command": command}
                     if webview_window and run_is_current():
                         webview_window.evaluate_js(f"window.showUserChoice && window.showUserChoice({json.dumps(box)})")
                     try:
@@ -2756,7 +2757,8 @@ def _start_agent_run(data, via=None, hooks=None):
                 if run_pkg == 'mac':
                     agent.phone_window = False
                 # The Mac's Agent screen: request_access asks the user Yes or No in
-                # the same box as the browser's questions (mac/controller/view.py).
+                # the same box as the browser's questions, and a question with no
+                # command in the chat box, as ask_user (mac/controller/view.py).
                 if run_pkg == 'mac' and agent_screen_run:
                     agent.controller.ask = ask_in_page
 

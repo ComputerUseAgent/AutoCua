@@ -703,11 +703,14 @@ def run_agent(mode, provider, model, task=None, os=None,
         agent = AgentService(**_supported_kwargs(AgentService, kwargs))
         # The Mac's Agent screen: request_access asks Yes or No on this terminal
         # (mac/controller/view.py). With no terminal to ask on, nobody can
-        # answer, and the tool says so to the agent.
+        # answer, and the tool says so to the agent. A question (no command) is
+        # asked in the app only, as the browser agent's ask_user: not here.
         if kind == "computer" and on_agent_screen and sys.platform == "darwin":
             from AutoCua.utils import consent
             if consent.can_ask():
                 def ask_here(tool, question, options, command=""):
+                    if not command:      # a question: the app's chat box only
+                        return "nobody"
                     print("\n🔑 The agent asks to run a command on your Mac, outside the Agent screen:")
                     if question:
                         print(question)

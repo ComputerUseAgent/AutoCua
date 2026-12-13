@@ -24,7 +24,8 @@
 //     option), escaped there, so they go in as they are and the shared .md
 //     styles draw them. An empty option is left out, and at most three are
 //     shown. `approve` makes it an approval, with `command` as plain text.
-//     ask_user sends no options: this box does not show, the question goes in
+//     ask_user sends no options, and so does request_access with no command
+//     (a question): this box does not show, the question goes in
 //     the ask container at once, the chat box opens as when the run is done
 //     (chat_input.js chatAnswerOpen), and what the user sends there is the
 //     answer (window.sendUserAnswer).

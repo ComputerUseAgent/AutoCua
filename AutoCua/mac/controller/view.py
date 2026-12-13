@@ -161,10 +161,11 @@ class ControllerView:
         self.speed = None             # The main agent's speed, so a browser agent runs the same way
         self.scan_on = True           # The `scan` tool's switch; the main driver reads it each step
         self._control = 'full'        # The Agent screen or your own: the main driver sets `control`
-        # request_access's question to the person, Yes or No: ask(tool, question, options, command) gives
-        # (row picked, its words), None once the run is stopped, or "paused". Set by the app
-        # (ui/service.py ask_in_page) and by a terminal run (agent_launcher.py) on the Agent
-        # screen only; None where nobody can answer.
+        # request_access's question to the person, Yes or No about a command, or with no command and no
+        # options a question they answer in their own words: ask(tool, question, options, command) gives
+        # (row picked, its words), None once the run is stopped, "paused", or "nobody" (a terminal
+        # run: a question is asked in the app only). Set by the app (ui/service.py ask_in_page) and
+        # by a terminal run (agent_launcher.py) on the Agent screen only; None where nobody can answer.
         self.ask = None
 
     @property
@@ -224,7 +225,12 @@ class ControllerView:
         screen are lent to the agent (AgentScreen.lend): the scan and the screen
         tools take them as the agent's there, until a later command takes their
         windows away or the run ends (give_back_lent). When the command took
-        the front app on their screen, it is given back."""
+        the front app on their screen, it is given back.
+
+        With an empty command it is a question to them (`why`), asked as the
+        browser agent's ask_user is: the app opens its chat box and what they
+        write there is the answer (a terminal run asks none). Nothing runs,
+        and the reply is "User replied: ..."."""
         from Quartz import CGDisplayBounds, CGMainDisplayID
         from ...agent_screen.mac.service import running, AgentScreenError
 
@@ -232,22 +238,33 @@ class ControllerView:
             return {"status": "error", "action": "request_access", "message": message}
 
         command = str(command or "").strip()
+        why = str(why or "").strip()
         if self._control != 'agent_screen':
             return refused("request_access is for the Agent screen only: on the user's screen, use `shell`.")
-        if not command:
-            return refused("No command: write the one shell command in `command`.")
+        if not command and not why:
+            return refused("Nothing to ask: write the question in `value`, and the one shell command, if one "
+                           "is to run, in `command`.")
         if self.ask is None:
-            return refused("Not run: nobody is here to answer Yes or No in this run.")
-        screen = running()
-        if screen is None:
+            return refused("Not run: nobody is here to answer in this run.")
+        screen = running() if command else None
+        if command and screen is None:
             return refused("Not run: the Agent screen is not on.")
-        why = str(why or "").strip()
-        answer = self.ask("request_access", why, ["Yes", "No"], command)
+        # A question has no options: the app opens its chat box for the answer, as for ask_user.
+        answer = self.ask("request_access", why, ["Yes", "No"] if command else [], command)
         if answer is None:
             return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
         if answer == "paused":     # left waiting (ui/service.py ask_in_page): the answer is the chat's next request
             return {"status": "stopped", "action": "request_access", "message":
                     "The user has not answered yet: the run paused here, and their answer comes as the next request."}
+        if answer == "nobody":     # a terminal run (agent_launcher.py): a question is asked in the app only
+            return refused("No question asked: nobody is here to answer one in this run.")
+        if not command:
+            reply = str(answer[1] or "").strip()
+            if not reply:
+                return refused("The user sent no answer.")
+            logger.info("request_access: the user answered the question")
+            return {"status": "success", "action": "request_access",
+                    "message": f'User replied: "{reply}". Keep this answer in mind.'}
         if answer[0] != 1:
             logger.info("request_access: the user said No")
             return refused("User denied the command.")

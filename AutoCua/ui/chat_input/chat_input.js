@@ -48,7 +48,8 @@
         window.addEventListener('resize', adjustHeight);
         adjustHeight();
 
-        // ask_user's question (popup.tsx showUserChoice): the box opens as
+        // ask_user's question, or request_access's with no command (popup.tsx
+        // showUserChoice): the box opens as
         // when the run is done, and what is sent is the answer to the waiting
         // run (window.sendUserAnswer), then the box locks again: 'live'. A
         // question its run left waiting, asked again in a reopened chat
@@ -57,7 +58,7 @@
 
         // Meanwhile the box's inner glow breathes, as an iPhone's pairing breathes
         // its own (ios_session.js): the rest frame is the steady Browser glow
-        // (agent_mode.css; ask_user is only in Browser mode), and a stop lets the
+        // (agent_mode.css; so it breathes in Browser mode only), and a stop lets the
         // breath in flight end on it, so the glow settles with no snap.
         const ASK_BREATHE_MS = 1800;
         const ASK_GLOW_REST = '0 2px 10px rgba(0,0,0,0.05), ' +
@@ -103,7 +104,10 @@
 
         window.chatAnswerOpen = (saved) => {
             answering = saved ? 'saved' : 'live';
-            askGlowStart();
+            // The breath's frames are Browser's glow: in Computer use (a question
+            // of request_access on the Agent screen) the box keeps its own glow.
+            const answerMode = document.getElementById('agentModeWrap');
+            if (!answerMode || answerMode.dataset.mode === 'browser') askGlowStart();
             askWait(true);
             chatInput.disabled = false;
             chatInput.classList.remove('agent-active');
