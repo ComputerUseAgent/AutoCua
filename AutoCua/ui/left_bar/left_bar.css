@@ -100,17 +100,16 @@
     padding-bottom: clamp(8px, 1vw, 12px);
 }
 
-/* AutoCua's mark, top-left of the bar: the logo's shape (logo_mark.svg,
-   from logo/logo.html) cut out of a dark grey gradient. A mask, so the
-   colour lives here; its clip-paths keep the edges sharp at any size. */
+/* AutoCua's mark, top-left of the bar: the owner's logo image (logo.webp,
+   136 px, transparent), drawn as it is (owner, 2026-12-13: an image is less
+   to render than the old masked shape). The knot sits where the old mark's
+   did in this box. */
 .left-bar-logo {
     height: clamp(26px, 3vw, 34px);
     aspect-ratio: 1 / 1;
     flex-shrink: 0;
     display: block;
-    background: linear-gradient(160deg, #5E636B 0%, #2F3237 100%);
-    -webkit-mask: url("logo_mark.svg") center / 100% 100% no-repeat;
-    mask: url("logo_mark.svg") center / 100% 100% no-repeat;
+    background: url("logo.webp") center / 100% 100% no-repeat;
     -webkit-user-select: none;
     user-select: none;
 }
