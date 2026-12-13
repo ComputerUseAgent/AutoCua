@@ -484,6 +484,14 @@ fn request_marker<'py>(n: &Obj<'py>, task: &Obj<'py>) -> PyResult<Obj<'py>> {
     )
 }
 
+/// The screen a run works on, as the request's tag names it to the model:
+/// `<user_request=main_screen>` on the user's own screen (control "full"),
+/// `<user_request=agent_screen>` on the Agent screen. Each system's prompts
+/// say what the two are, in <knowledge_base> under "OS".
+fn request_screen<'py>(me: &Obj<'py>) -> PyResult<&'static str> {
+    Ok(if me.getattr("control")?.eq("agent_screen")? { "agent_screen" } else { "main_screen" })
+}
+
 /// One line, at most `limit` characters: a slot status in <sub_agents>.
 fn cut<'py>(text: &Obj<'py>, limit: &Obj<'py>) -> PyResult<Obj<'py>> {
     let py = text.py();
@@ -2094,7 +2102,9 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
     }
     let state_block = txt(py, "\n\n").call_method1("join", (blocks,))?;
 
-    // Construct user message based on iteration
+    // Construct user message based on iteration. The request's tag names the
+    // screen the run works on (request_screen).
+    let screen = request_screen(me)?;
     if uac_detected.is_truthy()? {
         // One-shot prompt, written above: it carries no state or skills
     } else if run.is_first_iteration {
@@ -2105,9 +2115,13 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
         user_message = fstr(
             py,
             &[
-                L("<user_request>\n"),
+                L("<user_request="),
+                L(screen),
+                L(">\n"),
                 V(task),
-                L("\n</user_request>\n\n"),
+                L("\n</user_request="),
+                L(screen),
+                L(">\n\n"),
                 V(&state_block),
                 L("\n\n"),
                 V(&formatted_element_tree),
@@ -2121,7 +2135,10 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
         // block: every step's result rides the transcript as its own
         // tool-result turn, paired to the call that produced it.
         let request_tag = if run.is_resumed { "updated_user_request" } else { "user_request" };
-        user_message = fstr(py, &[L("<"), L(request_tag), L(">\n"), V(task), L("\n</"), L(request_tag), L(">")])?;
+        user_message = fstr(
+            py,
+            &[L("<"), L(request_tag), L("="), L(screen), L(">\n"), V(task), L("\n</"), L(request_tag), L("="), L(screen), L(">")],
+        )?;
 
         if run.cli_await_result.is_truthy()? {
             let cli_completed = run.cli_await_result.call_method1("get", ("completed", PyList::empty(py)))?;
@@ -2157,9 +2174,13 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
                     V(&cli_json),
                     L("\n</sub_agent_report>\n\n<critical> No image or element tree this step: a sub-agent finished.\n 1. Judge the report against the brief you gave it (the count, every field, the proof you asked for): a report is a claim, not proof.\n 2. Persist what came back now: bulk data into a file with shell, key facts and paths into the scratchpad.\n 3. Then pick your plan back up. Calls that need no [id] may run in this step; clicks and keys wait for the next screenshot."),
                     V(&running_note),
-                    L(" </critical>\n\n<user_request>\n"),
+                    L(" </critical>\n\n<user_request="),
+                    L(screen),
+                    L(">\n"),
                     V(task),
-                    L("\n</user_request>\n\n"),
+                    L("\n</user_request="),
+                    L(screen),
+                    L(">\n\n"),
                     V(&state_block),
                 ],
             )?;
@@ -2175,9 +2196,13 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
                 &[
                     L("<critical>\nNo image and element tree provided. Focus on digesting the web response below.\n1. Analyze thoroughly - extract all relevant data (numbers, dates, names, URLs, prices, etc.)\n2. Save ALL important findings to scratchpad in this step's action.\n</critical>\n\n"),
                     V(&run.pending_web_response),
-                    L("\n\n<user_request>\n"),
+                    L("\n\n<user_request="),
+                    L(screen),
+                    L(">\n"),
                     V(task),
-                    L("\n</user_request>\n\n"),
+                    L("\n</user_request="),
+                    L(screen),
+                    L(">\n\n"),
                     V(&state_block),
                 ],
             )?;
