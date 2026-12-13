@@ -45,6 +45,9 @@
     var EASE_IN = 'cubic-bezier(0.32, 0, 0.67, 0)';
     var EASE_EXPO = 'cubic-bezier(0.87, 0, 0.13, 1)';
     var EASE_OUT = 'cubic-bezier(0.33, 1, 0.68, 1)';
+    var SHAPE = 884 / 1224;                    // the bot images' shape (mode_bot.css, chain_bot.css)
+    var EYE_LINE = 0.247;                      // the eyes' line, from the top (mode_bot.css)
+    var SVG = 'http://www.w3.org/2000/svg';
 
     var anims = [], timer = null, leaving = false, glide = null, flight = null;
     var lastMode = '';                         // the picker's mode (picked or set), to tell a re-pick
@@ -52,6 +55,7 @@
     var handing = null;                        // while it flies over: the run's bot's take-over
     var aim = null, flew = 0;                  // where it flies to, and since when
     var next = null;                           // a mode picked while a bot goes back: out next
+    var copy = null, drawn = null;             // its copy that flies (fly), and where it was drawn last
 
     function reduced() {
         return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -177,32 +181,100 @@
         var at = { left: rect.left, bottom: rect.bottom - by, height: rect.height };
         if (aim && Math.abs(at.left - aim.left) < 1 && Math.abs(at.bottom - aim.bottom) < 1
             && Math.abs(at.height - aim.height) < 1) return;
-        var from = p.bot.getBoundingClientRect();
+        var from = drawn || p.bot.getBoundingClientRect();
         flight.onfinish = null;
         flight.cancel();
         fly(p, from, at, Math.max(400, FLY - (performance.now() - flew)), EASE_OUT);
     }
 
-    // The move, by transform alone over its place by the bar: from one rect
-    // to another, then the run's bot takes over (release).
+    // The move: from one rect to another, then the run's bot takes over
+    // (release). An SVG copy of it in its layer draws it each frame at its
+    // true size and place (mode_bot.css .mb-copy), the bot itself unseen
+    // meanwhile. (A transform shrank its big picture about 6 times on the
+    // GPU with no smoothing: it shimmered as it slowed down and changed look
+    // when the run's bot took over.) Both ends are on whole device pixels,
+    // where the page draws a bot, so its first and last frames are the bots
+    // themselves.
     function fly(p, from, at, duration, easing) {
         aim = at;
-        var place = p.bot.getBoundingClientRect();
-        if (reduced() || !place.height || !at.height) return release();
-        function over(r) {
-            return 'translate(' + (r.left - place.left) + 'px, ' + (r.bottom - place.bottom) + 'px) scale(' + (r.height / place.height) + ')';
+        if (reduced() || !from.height || !at.height) return release();
+        var dpr = window.devicePixelRatio || 1;
+        function snap(v) { return Math.round(v * dpr) / dpr; }
+        function ends(r) {
+            return { l: snap(r.left), t: snap(r.bottom - r.height), r: snap(r.left + r.height * SHAPE), b: snap(r.bottom) };
         }
-        var move = flight = p.bot.animate([{ transform: over(from) }, { transform: over(at) }],
-                                          { duration: duration, easing: easing, fill: 'forwards' });
+        var f = ends(from), e = ends(at);
+        var x0 = Math.floor(Math.min(f.l, e.l)) - 1, y0 = Math.floor(Math.min(f.t, e.t)) - 1;
+        var x1 = Math.ceil(Math.max(f.r, e.r)) + 1, y1 = Math.ceil(Math.max(f.b, e.b)) + 1;
+        var srcs = p.bot.querySelectorAll('img');
+        if (!copy) {
+            copy = document.createElementNS(SVG, 'svg');
+            copy.setAttribute('class', 'mb-copy');
+            for (var i = 0; i < srcs.length; i++) {
+                var im = document.createElementNS(SVG, 'image');
+                im.setAttribute('preserveAspectRatio', 'none');
+                copy.appendChild(im);
+            }
+        }
+        if (copy.parentNode !== p.host) p.host.appendChild(copy);
+        // Over the page's rect (x0, y0) to (x1, y1), placed in its layer, so it
+        // moves with it as the bot does (the bar collapsing meanwhile).
+        var host = p.host.getBoundingClientRect();
+        copy.style.left = (x0 - host.left) + 'px';
+        copy.style.top = (y0 - host.top) + 'px';
+        copy.setAttribute('width', x1 - x0);
+        copy.setAttribute('height', y1 - y0);
+        copy.setAttribute('viewBox', x0 + ' ' + y0 + ' ' + (x1 - x0) + ' ' + (y1 - y0));
+        var ims = copy.children, eyes = null;
+        for (var j = 0; j < ims.length; j++) {
+            ims[j].setAttribute('href', srcs[j].currentSrc || srcs[j].src);
+            if (srcs[j] === p.eyes) eyes = ims[j];
+        }
+        // Its clock: an animation with no effect, eased as the move.
+        var move = flight = new Animation(new KeyframeEffect(null, null,
+            { duration: duration, easing: easing, fill: 'forwards' }), document.timeline);
         anims.push(move);
-        move.onfinish = release;
+        function draw() {
+            var k = move.effect.getComputedTiming().progress;
+            if (k == null) k = 1;
+            var l = f.l + (e.l - f.l) * k, t = f.t + (e.t - f.t) * k;
+            var w = f.r + (e.r - f.r) * k - l, h = f.b + (e.b - f.b) * k - t;
+            drawn = { left: l, top: t, right: l + w, bottom: t + h, width: w, height: h };
+            for (var i = 0; i < ims.length; i++) {
+                ims[i].setAttribute('x', l);
+                ims[i].setAttribute('y', t);
+                ims[i].setAttribute('width', w);
+                ims[i].setAttribute('height', h);
+            }
+            // The eyes as the bot's are now (waking, or a blink ending): their
+            // opacity, and squeezed about their line.
+            if (eyes) {
+                var cs = getComputedStyle(p.eyes), m = cs.transform, sy = 1;
+                if (m && m !== 'none') sy = parseFloat(m.slice(m.indexOf('(') + 1).split(',')[3]);
+                var cy = t + EYE_LINE * h;
+                eyes.setAttribute('opacity', cs.opacity);
+                if (sy === 1) eyes.removeAttribute('transform');
+                else eyes.setAttribute('transform', 'translate(0 ' + cy + ') scale(1 ' + sy + ') translate(0 ' + (-cy) + ')');
+            }
+        }
+        draw();
+        p.host.classList.add('copy-on');
+        (function frame() {
+            requestAnimationFrame(function () {
+                if (flight !== move || move.playState !== 'running') return;
+                draw();
+                frame();
+            });
+        })();
+        move.onfinish = function () { draw(); release(); };
+        move.play();
     }
 
     function release() {
         var p = find(), done = handing;
         handing = null;
         if (!p || !done) return;
-        var at = p.bot.getBoundingClientRect();
+        var at = drawn || p.bot.getBoundingClientRect();
         off(p);
         done(at);
     }
@@ -252,6 +324,8 @@
         p.host.classList.remove('on');
         p.bot.classList.remove('home', 'flying');
         p.bot.style.transform = '';
+        p.host.classList.remove('copy-on');
+        drawn = null;
         p.eyes.style.removeProperty('transform');
         introEnd();
     }
