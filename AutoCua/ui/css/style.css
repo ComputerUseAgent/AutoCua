@@ -10,17 +10,13 @@
     --left-bar-w: var(--left-bar-open-w);
 }
 
-/* Registered as a length so it can animate: while the bar collapses or
-   expands (left_bar.js sets body.left-bar-animating for that moment), the
-   bar and everything placed by --left-bar-w slide along in step. Only then,
-   so a window resize still snaps. */
+/* Registered as a length, so left_bar.js reads it in px: when the bar
+   collapses or expands it switches at once, and left_bar.js slides the bar
+   and everything placed by it from where they were (translate, on the GPU). */
 @property --left-bar-w {
     syntax: '<length>';
     inherits: true;
     initial-value: 240px;
-}
-body.left-bar-animating {
-    transition: --left-bar-w 0.45s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 
 /* WebKit click responsiveness — eliminates tap delay and ghost highlights */

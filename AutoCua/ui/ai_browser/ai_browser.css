@@ -29,12 +29,17 @@
     color: rgba(60, 60, 60, 0.95);
 }
 
-/* The collapsed rail is one icon wide: the button hides there like the
-   GitHub button, and fades back in with the rows when the bar opens
-   (left_bar.css has the fade). */
+/* The collapsed rail is one icon wide: the button fades out there like the
+   GitHub button, and fades back in with the rows when the bar opens; never
+   display: none, so nothing is laid out again (left_bar.css, the same for
+   the rows). */
 body.left-bar-collapsed .left-bar .ai-browser-btn {
-    display: none;
+    opacity: 0;
+    visibility: hidden;
 }
-body.left-bar-animating:not(.left-bar-collapsed) .left-bar .ai-browser-btn {
-    animation: left-bar-fade-in 0.25s ease 0.12s both;
+body.left-bar-animating .left-bar .ai-browser-btn {
+    transition: opacity 0.25s ease 0.06s;
+}
+body.left-bar-animating.left-bar-collapsed .left-bar .ai-browser-btn {
+    transition: opacity 0.15s ease, visibility 0s linear 0.15s;
 }
