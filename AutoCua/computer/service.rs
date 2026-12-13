@@ -49,7 +49,7 @@ use pyo3::exceptions::{
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PySlice, PyString, PyTuple};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PySet, PySlice, PyString, PyTuple};
 
 use crate::computer::{as_python_class, platform, Handling};
 use crate::memory_compression::{format_value, global, is_exception};
@@ -1439,6 +1439,12 @@ fn process_request<'py>(me: &Obj<'py>, task: &Obj<'py>) -> PyResult<Obj<'py>> {
         me.getattr("controller")?.call_method0("release_phone")?;
     }
     me.getattr("controller")?.call_method0("release_android")?;
+    // The person's apps lent to the agent on the Agent screen (the Mac's
+    // request_access) go back to their screen, where they were.
+    let controller = me.getattr("controller")?;
+    if controller.hasattr("give_back_lent")? {
+        controller.call_method0("give_back_lent")?;
+    }
     outcome
 }
 
@@ -2407,8 +2413,16 @@ fn ask<'py>(me: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>) -> PyResult<Flo
     }
 
     // Get raw response from LLM, with the annotated image. The screen tools
-    // ride only while the scan is on.
-    me.getattr("llm_manager")?.call_method1("show_screen_tools", (&step.scan_on,))?;
+    // ride only while the scan is on, and the Agent screen's own tools
+    // (AGENT_SCREEN_TOOLS: request_access) only in an Agent screen run.
+    let hidden = PySet::empty(py)?;
+    if !step.scan_on.is_truthy()? {
+        hidden.call_method1("update", (g(py, "SCREEN_TOOLS")?,))?;
+    }
+    if request_screen(me)? != "agent_screen" {
+        hidden.call_method1("update", (g(py, "AGENT_SCREEN_TOOLS")?,))?;
+    }
+    me.getattr("llm_manager")?.call_method1("_show_tools", (hidden.is_empty(), &hidden))?;
     let raw_response = me
         .getattr("llm_manager")?
         .call_method1("send_request", (&step.messages, &step.annotated_image_base64))?;
@@ -2458,12 +2472,7 @@ fn ask<'py>(me: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>) -> PyResult<Flo
     let tool_calls_to_steps = g(py, "tool_calls_to_steps")?;
     let tool_calls = raw_response.call_method1("get", ("tool_calls",))?;
     let kwargs = PyDict::new(py);
-    let allowed = if step.scan_on.is_truthy()? {
-        me.getattr("_allowed_tools")?
-    } else {
-        let difference = me.getattr("_allowed_tools")?.getattr("difference")?;
-        difference.call1((g(py, "SCREEN_TOOLS")?,))?
-    };
+    let allowed = me.getattr("_allowed_tools")?.call_method1("difference", (&hidden,))?;
     kwargs.set_item("allowed", allowed)?;
     kwargs.set_item("defaults_map", me.getattr("_action_defaults")?)?;
     kwargs.set_item("track_params", me.getattr("_track_params")?)?;

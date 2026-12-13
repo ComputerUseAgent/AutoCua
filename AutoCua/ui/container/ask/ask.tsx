@@ -4,9 +4,10 @@
 // the tool box (the screen and the tool chain): it pushes that box and the
 // run's bot down, and stays for the rest of the run. ask.css draws it.
 //
-// Who fills it: the question box in the strip above the chat box
-// (chat_input/user_choice/user_choice.tsx), for the browser agent's
-// user_choice and ask_user tools (a Browser run from the app). user_choice's
+// Who fills it: the pop-up in the strip above the chat box
+// (chat_input/popup/popup.tsx), for the browser agent's
+// user_choice and ask_user tools (a Browser run from the app) and Computer
+// use's request_access (the Mac's Agent screen). user_choice's
 // question shows in that box and comes here with its answer (or alone, when
 // the run stops first); ask_user's comes at once and its answer later:
 //   askAdd(question): a new question, HTML that ui/markdown.py made from the
@@ -34,7 +35,7 @@ declare global {
     }
 }
 
-// The slide: the question box's own curve and time (user_choice.tsx), so
+// The slide: the pop-up's own curve and time (popup.tsx), so
 // the two move together.
 const EASE = 'cubic-bezier(0.25, 0.8, 0.25, 1)';
 const TIME = 340;

@@ -1887,6 +1887,83 @@ const HOME_TRIES: u32 = 5;
 /// Windows of yours that were found on the Agent screen and would not move: window id, rounds tried.
 static STRAYS: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
 
+/// Apps of yours lent to the agent: a command you allowed (the agent's
+/// request_access, AutoCua/mac/controller/view.py) put a window of theirs on
+/// the Agent screen. Their windows there stay there (`send_home` leaves them)
+/// until a later `lend` finds none of theirs there or `give_back` ends the
+/// loan. Never in APPS: an app in APPS is hidden when it comes in front of
+/// your apps and ended with the Agent screen.
+static LENT: Mutex<Vec<Process>> = Mutex::new(Vec::new());
+
+/// While a command you allowed runs, from `hold` until `lend`: `send_home`
+/// waits, so what the command puts on the Agent screen is not sent back
+/// before `lend` has seen it. When it came, and the windows on show then.
+static HOLD: Mutex<Option<(Instant, Vec<Window>)>> = Mutex::new(None);
+
+/// The longest `send_home` waits for `lend`: a command that never ends, or an
+/// agent that is gone, does not leave your windows on the Agent screen.
+const HOLD_LIMIT: Duration = Duration::from_secs(150);
+
+/// Where a lent window was on your screen before the command put it on the
+/// Agent screen, by its window id: `send_home` puts it back there.
+static HOMES: Mutex<Vec<(u32, Rect)>> = Mutex::new(Vec::new());
+
+/// The lent apps that still run, by process id.
+unsafe fn lent_now() -> Vec<i32> {
+    LENT.lock().unwrap().iter().filter(|process| alive(process)).map(|process| process.pid).collect()
+}
+
+/// The order `lend`, after a command you allowed: the apps of yours with a
+/// window on the Agent screen now are the lent ones, in place of those lent
+/// before, and the hold ends. A window of theirs that was on a screen of yours
+/// when `hold` came has that place kept (HOMES). Gives their process ids.
+unsafe fn lend(display: u32) -> Vec<i32> {
+    let windows = windows_on_screen();
+    let bounds = CGDisplayBounds(display);
+    let middle_on = |frame: &Rect| holds(&bounds, frame.origin.x + frame.size.width / 2.0, frame.origin.y + frame.size.height / 2.0);
+    let ours: Vec<i32> = started_apps().iter().map(|app| app.process.pid).collect();
+    let me = std::process::id() as i32;
+    // yours as `send_home` takes them: ordinary windows on the Agent screen of no app the agent started
+    let mut there: Vec<Window> = windows.iter().copied()
+        .filter(|w| w.layer == 0 && real(w) && !ours.contains(&w.pid) && w.pid != me && middle_on(&w.frame)).collect();
+    if !there.is_empty() {
+        let theirs: Vec<i32> = descendants(&ours).into_iter().chain(helpers(&ours)).collect();
+        there.retain(|w| !theirs.contains(&w.pid));
+    }
+    let before = HOLD.lock().unwrap().take().map(|(_, seen)| seen).unwrap_or_default();
+    {
+        let mut homes = HOMES.lock().unwrap();
+        homes.retain(|(id, _)| there.iter().any(|w| w.id == *id)); // a window no longer lent needs no place kept
+        for window in &there {
+            if let Some(was) = before.iter().find(|w| w.id == window.id && !middle_on(&w.frame)) {
+                if !homes.iter().any(|(id, _)| *id == window.id) {
+                    homes.push((window.id, was.frame));
+                }
+            }
+        }
+    }
+    let mut lent: Vec<Process> = Vec::new();
+    for window in &there {
+        if let Some(found) = process(window.pid) {
+            if !lent.contains(&found) {
+                lent.push(found);
+            }
+        }
+    }
+    let pids = lent.iter().map(|process| process.pid).collect();
+    *LENT.lock().unwrap() = lent;
+    pids
+}
+
+/// The end of every loan, as the Agent screen ends: the lent windows go back
+/// to your screen first, where they were (`send_home`), before the display
+/// goes and macOS puts them wherever it likes.
+unsafe fn give_back_all(display: u32) {
+    *HOLD.lock().unwrap() = None;
+    LENT.lock().unwrap().clear();
+    send_home(display, &windows_on_screen());
+}
+
 /// The other half of the keeper. The Agent screen is the agent's alone: a
 /// window of an app this program did not start is yours, and has no place on
 /// it. It gets there all the same, three ways (all seen, 2026-11-29):
@@ -1907,8 +1984,18 @@ static STRAYS: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
 /// not brought in front and nothing else of your app is touched. One that will
 /// not move is tried HOME_TRIES rounds and then left.
 unsafe fn send_home(display: u32, windows: &[Window]) {
+    // A command you allowed is running (`hold`): what it puts here waits for `lend`.
+    {
+        let mut hold = HOLD.lock().unwrap();
+        match hold.as_ref() {
+            Some((since, _)) if since.elapsed() < HOLD_LIMIT => return,
+            Some(_) => *hold = None,
+            None => {}
+        }
+    }
     let bounds = CGDisplayBounds(display);
-    let ours: Vec<i32> = started_apps().iter().map(|app| app.process.pid).collect();
+    let mut ours: Vec<i32> = started_apps().iter().map(|app| app.process.pid).collect();
+    ours.extend(lent_now()); // a lent app's windows stay, and what it started (its dialogs)
     let on_it = |w: &&Window| {
         let frame = &w.frame;
         w.layer == 0 && !ours.contains(&w.pid) && w.pid != std::process::id() as i32
@@ -1941,7 +2028,15 @@ unsafe fn send_home(display: u32, windows: &[Window]) {
         let same = |frame: Rect| (frame.origin.x - stray.frame.origin.x).abs() < 3.0 && (frame.origin.y - stray.frame.origin.y).abs() < 3.0
             && (frame.size.width - stray.frame.size.width).abs() < 3.0 && (frame.size.height - stray.frame.size.height).abs() < 3.0;
         let mut moved = false;
-        if let Some(window) = ax_list(app.0, "AXWindows").into_iter().find(|window| ax_frame(window.0).is_some_and(same)) {
+        // a window that was lent goes back where it was on your screen (`lend`)
+        let back_to = HOMES.lock().unwrap().iter().find(|(id, _)| *id == stray.id).map(|(_, frame)| *frame);
+        let window = ax_list(app.0, "AXWindows").into_iter().find(|window| ax_frame(window.0).is_some_and(same));
+        if let (Some(window), Some(back_to)) = (&window, back_to) {
+            let size = Cf(AXValueCreate(AX_SIZE, &back_to.size as *const Size as *const c_void));
+            ax_set(window.0, "AXSize", size.0);
+            let value = Cf(AXValueCreate(AX_POINT, &back_to.origin as *const Point as *const c_void));
+            moved = ax_set(window.0, "AXPosition", value.0) == 0;
+        } else if let Some(window) = &window {
             let mut size = stray.frame.size;
             if size.width > room.width || size.height > room.height {
                 size = Size { width: size.width.min(room.width), height: size.height.min(room.height) };
@@ -1958,7 +2053,10 @@ unsafe fn send_home(display: u32, windows: &[Window]) {
             moved = ax_set(window.0, "AXPosition", value.0) == 0;
         }
         tried.retain(|(id, _)| *id != stray.id);
-        if moved {
+        if moved && back_to.is_some() {
+            HOMES.lock().unwrap().retain(|(id, _)| *id != stray.id);
+            let _ = writeln!(std::io::stderr(), "{} (process {}) was lent to the agent: its window is back where it was on your screen", app_name(stray.pid), stray.pid);
+        } else if moved {
             let name = app_name(stray.pid);
             saw(format!("a window of {name}, which the agent did not start, came up on the Agent screen: it was sent to your screen"));
             let _ = writeln!(std::io::stderr(), "{name} (process {}) is not the agent's: its window on the Agent screen was sent to your screen", stray.pid);
@@ -2036,7 +2134,10 @@ fn watch(display: u32) {
         if INTERRUPTED.load(Ordering::SeqCst) && VIEWER.get().is_none() {
             // A start in flight first gets its app to the guard: then none is left that nobody ends.
             let _in_flight = STARTING.lock();
-            unsafe { end_all() };
+            unsafe {
+                give_back_all(display);
+                end_all()
+            };
             // Not eprintln!: with the terminal gone it would break this thread, and the program would stay.
             let _ = writeln!(std::io::stderr(), "{STOPPED}: the apps on the Agent screen were ended");
             std::process::exit(1);
@@ -2538,8 +2639,13 @@ const TITLES_LATE: Duration = Duration::from_secs(2);
 /// when it shows no window of one: only its desktop, which is Finder's.
 unsafe fn app_on_top(display: u32, windows: &[Window]) -> Option<App> {
     let (bounds, apps) = (CGDisplayBounds(display), started_apps());
+    let lent: Vec<Process> = LENT.lock().unwrap().iter().copied().filter(|process| alive(process)).collect();
     windows.iter().filter(|window| window.layer == 0 && real(window) && overlap(&window.frame, &bounds))
-        .find_map(|window| apps.iter().find(|app| app.process.pid == window.pid).cloned())
+        .find_map(|window| apps.iter().find(|app| app.process.pid == window.pid).cloned().or_else(|| {
+            // an app of yours lent to the agent (`lend`)
+            lent.iter().find(|process| process.pid == window.pid)
+                .map(|process| App { process: *process, name: app_name(process.pid), stage: Stage::Shown, back: None })
+        }))
 }
 
 /// Finder's process. None when it does not run.
@@ -3381,6 +3487,15 @@ fn send(kind: &str, data: &[u8]) -> bool {
 ///                        each of its commands to, its path in hex. What such
 ///                        a command starts by itself is taken on as an app of
 ///                        the agent, see `adopt`. Answer: "ok groups".
+///   hold                 a command you allowed starts (the agent's
+///                        request_access): your windows on the Agent screen
+///                        are left there until `lend`, at most HOLD_LIMIT.
+///                        Answer: "ok hold".
+///   lend                 it has ended: the apps of yours with a window on the
+///                        Agent screen now are lent to the agent, in place of
+///                        those before (LENT). Answer: "ok lent" and their ids.
+///   give_back            every loan ends: the lent windows go back to your
+///                        screen, where they were. Answer: "ok given back".
 ///
 /// The pictures have no mouse in them: the other program draws the agent's
 /// mouse into what it shows (AutoCua/agent_screen/mac/service.py).
@@ -3468,6 +3583,17 @@ unsafe fn serve(frames: &Arc<Frames>) -> Res<()> {
                 }),
                 Err(_) => Err("the order copies takes the process id of an app on the Agent screen".to_string()),
             }
+        } else if line.trim() == "hold" {
+            *HOLD.lock().unwrap() = Some((Instant::now(), windows_on_screen()));
+            Ok("hold".to_string())
+        } else if line.trim() == "lend" {
+            let lent = lend(frames.display);
+            Ok(format!("lent {}", lent.iter().map(|pid| pid.to_string()).collect::<Vec<_>>().join(" ")))
+        } else if line.trim() == "give_back" {
+            *HOLD.lock().unwrap() = None;
+            LENT.lock().unwrap().clear();
+            expect_window(); // the keeper looks every 10 ms for a second: the windows go back at once
+            Ok("given back".to_string())
         } else if line.trim() == "apps" {
             // By id and birth (`alive`): a later process that macOS gave an ended app's id is not one.
             let running: Vec<String> =
@@ -3647,6 +3773,7 @@ unsafe fn run(args: &Args) -> i32 {
             thread::sleep(Duration::from_millis(20));
         }
     }
+    give_back_all(display);
     if !end_all() {
         eprintln!("an app on the Agent screen did not end");
     }

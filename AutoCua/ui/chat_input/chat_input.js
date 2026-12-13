@@ -48,7 +48,7 @@
         window.addEventListener('resize', adjustHeight);
         adjustHeight();
 
-        // ask_user's question (user_choice.tsx showUserChoice): the box opens as
+        // ask_user's question (popup.tsx showUserChoice): the box opens as
         // when the run is done, and what is sent is the answer to the waiting
         // run (window.sendUserAnswer), then the box locks again: 'live'. A
         // question its run left waiting, asked again in a reopened chat
@@ -444,7 +444,7 @@
             if (stopBtnFrame) stopBtnFrame.classList.remove('active');
 
             if (agentStrip) agentStrip.classList.remove('active');
-            // A question the run was waiting on goes with it (user_choice/user_choice.tsx).
+            // A question the run was waiting on goes with it (popup/popup.tsx).
             if (window.hideUserChoice) window.hideUserChoice();
 
             const welcomeEl = document.getElementById('welcomeOverlay');

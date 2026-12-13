@@ -379,6 +379,7 @@ class AgentScreen:
         self._watchers = 0            # how many watch the film now
         self._apps = []               # (name, process id) of every app started here, in the order they came
         self._groups = None           # the file of the shell commands' process groups the program was told (see `own`)
+        self._lent = set()            # process ids of the person's apps lent to the agent (see `lend`)
         self._pace = threading.Lock() # the count above and the pace told to the program change together
         # The agent's mouse: the point of the display it is at, or goes to, in the points all screens share.
         # None until the display has its place; then in the middle.
@@ -697,15 +698,50 @@ class AgentScreen:
         return [int(other) for other in self.ask(f"copies {int(pid)}", _APPS_WAIT).split()[1:]]
 
     def pids(self):
-        """The process ids of the apps started on the Agent screen that still
-        run: the only processes the scan of it reads (mac/tree/element.py).
-        The program gives them. It knows an app by its id and the moment it
+        """The process ids of the agent's apps on the Agent screen that still
+        run: the only processes the scan of it reads (mac/tree/element.py),
+        and the only ones the screen tools act on there. Those started on it,
+        which the program gives (it knows an app by its id and the moment it
         was born, so a later process that macOS gave an ended app's id is not
-        one of them."""
+        one of them), and the person's apps lent to the agent (`lend`)."""
         try:
-            return {int(pid) for pid in self.ask("apps", _APPS_WAIT).split()[1:]}
+            return {int(pid) for pid in self.ask("apps", _APPS_WAIT).split()[1:]} | self.lent()
         except AgentScreenError:
             return set()  # it has ended, its apps with it, or it does not answer: no app is read
+
+    def hold(self):
+        """A command the person allowed starts (the agent's request_access,
+        mac/controller/view.py): the program leaves the windows of the
+        person's apps on the Agent screen alone until `lend`, so what the
+        command puts there is not sent back first (the order `hold`)."""
+        self.ask("hold", _APPS_WAIT)
+
+    def lend(self):
+        """That command has ended: the person's apps with a window on the
+        Agent screen now are lent to the agent, in place of those lent before
+        (the order `lend`). Their windows there stay there, and `pids` gives
+        them with the agent's own apps. Gives their process ids."""
+        self._lent = {int(pid) for pid in self.ask("lend", _APPS_WAIT).split()[1:]}
+        return set(self._lent)
+
+    def give_back(self):
+        """Every loan ends (the order `give_back`): the program puts the lent
+        windows back on the person's screen, where they were."""
+        self._lent = set()
+        self.ask("give_back", _APPS_WAIT)
+
+    def lent(self):
+        """The process ids of the person's apps lent to the agent that still run."""
+        here = set()
+        for pid in self._lent:
+            try:
+                os.kill(pid, 0)  # sends nothing: only asks whether the process is there
+            except ProcessLookupError:
+                continue         # it has ended
+            except OSError:
+                pass             # it is there, and not this user's to signal
+            here.add(pid)
+        return here
 
     def opened(self):
         """What is open on the Agent screen: the names of the apps started

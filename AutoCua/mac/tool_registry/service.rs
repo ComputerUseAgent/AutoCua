@@ -440,6 +440,16 @@ fn main_tools<'py>(
                 "Bring an app from <switch_app> on top, by its id there ([2], [3] and on). That is all it does: it opens and closes nothing. To open an app, use `shell`.\n",
                 "    1. Example: switch_app {\"id\": 2}",
             ))))?,
+        tool("request_access", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any()), ("command", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
+                "Agent screen only. Run one shell command on the user's own Mac, outside the Agent screen, once the user allows it: they see `value` and `command` in a pop-up and answer Yes or No.\n",
+                "    1. When: the task needs an app that is open on the user's screen, such as Finder (it has one copy only, the user's). The command puts a window of it on the Agent screen. When you are done with it, a second request_access with the reverse command puts it back on the user's screen: close a window the command opened, or move a window of the user's back to its `was` bounds.\n",
+                "    2. `value`: why you need it, one short line the user reads. `command`: the one shell command.\n",
+                "    3. While it runs, $AGENT_SCREEN and $USER_SCREEN hold room for a window on each screen, as \"left, top, right, bottom\": the order AppleScript's `bounds` takes.\n",
+                "    4. No: the reply is \"User denied the command.\" and nothing ran. Do not ask again for the same thing. Yes: the reply has the command's output and the user's apps that now have a window on the Agent screen. Use them there with the screen tools, as your own apps.\n",
+                "    5. Example:\n",
+                "      1. request_access {\"value\": \"To empty the Trash, I need Finder's Trash window on the Agent screen.\", \"command\": \"osascript -e 'tell application \\\"Finder\\\" to set bounds of (make new Finder window to trash) to {'\\\"$AGENT_SCREEN\\\"'}'\"}\n",
+                "      2. request_access {\"value\": \"Done with the Trash: its window closes.\", \"command\": \"osascript -e 'tell application \\\"Finder\\\" to close (every Finder window whose name is \\\"Trash\\\")'\"}",
+            ))))?,
         tool("wait", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "Pause execution to allow UI loading or to trigger a fresh screen scan.\n",
                 "    2. Example: wait {\"value\": \"2\"}",
@@ -758,6 +768,11 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     let screen_tools = PyTuple::new(py, [intern!(py, "left_click"), intern!(py, "right_click"), intern!(py, "input"), intern!(py, "typewrite"), intern!(py, "scroll"), intern!(py, "hotkey"), intern!(py, "screenshot"), intern!(py, "drag_drop"), intern!(py, "switch_app")])?;
     store(m, "SCREEN_TOOLS", screen_tools.as_any())?;
 
+    // The tools of an Agent screen run alone: in a run on your own screen the
+    // main driver takes them out of the tool list sent to the model and out of
+    // the names it may call (computer/service.rs).
+    store(m, "AGENT_SCREEN_TOOLS", PyTuple::new(py, [intern!(py, "request_access")])?.as_any())?;
+
     // def _main_tools(track: dict, notes: dict = None) -> list:
     define(m, "_main_tools", wrap_pyfunction!(main_tools, m)?)?;
 
@@ -787,6 +802,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
         ("drag_drop", display(py, &[("value", &empty)])?.as_any()),
         ("hotkey", display(py, &[("value", &empty)])?.as_any()),
         ("switch_app", display(py, &[("id", &zero)])?.as_any()),
+        ("request_access", display(py, &[("value", &empty), ("command", &empty)])?.as_any()),
         ("wait", display(py, &[("value", &empty)])?.as_any()),
         ("scan", display(py, &[("value", &empty)])?.as_any()),
         ("web", display(py, &[("value", &empty)])?.as_any()),

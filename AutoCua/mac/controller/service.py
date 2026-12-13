@@ -490,21 +490,36 @@ def _agent_screen_keyboard_watch(serials):
         logger.warning("Agent screen: the child that watches the keyboard list is not there: %s", error)
 
 
-def _agent_screen_keyboard_hold(agent_pids):
+def _agent_screen_keyboard_hold(agent_pids, target=None):
     """Before a click on the Agent screen: keep the keyboard with your own apps
     (the part above). Gives the apps put on the list, for
-    _agent_screen_keyboard_free. An app of the agent is never put on it. Raised
-    when macOS took none of yours: the click is then not made."""
+    _agent_screen_keyboard_free. An app of the agent is never put on it. An app
+    of yours lent to the agent (request_access) is still yours here, and a
+    click or keys for it (`target`) while it has your keyboard or is in front
+    are not made: its window on the Agent screen would take your typing.
+    Raised then, and when macOS took none of yours: the click is not made."""
+    from ...agent_screen.mac.service import running
+    screen = running()
+    lent = screen.lent() if screen is not None else set()
     keyboard, front, pid_of, put_on, _, listed = _agent_screen_keyboard_calls()
-    if listed():
-        return []                # the list is in use: it is not ours to change
-    yours = []
+    found = []                   # (process id, serial) of the app with your keyboard and of the front app
     for who in (lambda serial: keyboard(ctypes.byref(serial), ctypes.byref(ctypes.c_uint32())),
                 lambda serial: front(ctypes.byref(serial))):
         serial, pid = _Serial(), ctypes.c_int32()
-        if (who(serial) == 0 and pid_of(ctypes.byref(serial), ctypes.byref(pid)) == 0
-                and pid.value not in agent_pids and (serial.high, serial.low) not in yours):
-            yours.append((serial.high, serial.low))
+        if who(serial) == 0 and pid_of(ctypes.byref(serial), ctypes.byref(pid)) == 0:
+            found.append((pid.value, (serial.high, serial.low)))
+    if target in lent and any(pid == target for pid, _ in found):
+        from AppKit import NSRunningApplication
+        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(target)
+        name = str(app.localizedName() or "") if app is not None else ""
+        raise RuntimeError(f"'{name}' is in front on the user's screen now, so its window on the Agent screen "
+                           "would take their typing: nothing was done. Wait, then try again")
+    if listed():
+        return []                # the list is in use: it is not ours to change
+    yours = []
+    for pid, serial in found:
+        if (pid not in agent_pids or pid in lent) and serial not in yours:
+            yours.append(serial)
     if not yours:
         return []                # no app of yours is in front: there is no typing to keep
     _agent_screen_keyboard_watch(yours)
@@ -965,7 +980,7 @@ class ControllerService:
             if found is None:
                 raise RuntimeError(f"no window of the agent's apps is at {x:.0f},{y:.0f} on the Agent screen")
             window, pid, layer, left, top = found
-            held = _agent_screen_keyboard_hold(pids)     # from here the agent's app is refused the keyboard
+            held = _agent_screen_keyboard_hold(pids, pid)     # from here the agent's app is refused the keyboard
             shown = _agent_screen_popups(pid) if right else set()
             # A menu or another pop-up (layer above 0) is left as it is: its app follows it already.
             if layer == 0 and not (self._agent_screen_keys.get(pid) == window
@@ -1034,7 +1049,7 @@ class ControllerService:
                 raise RuntimeError(f"no window of the agent's apps and no desktop is at {x:.0f},{y:.0f} "
                                    "on the Agent screen")
             window, pid, layer, left, top = found
-            held = _agent_screen_keyboard_hold(pids)     # from here the agent's app is refused the keyboard
+            held = _agent_screen_keyboard_hold(pids, pid)     # from here the agent's app is refused the keyboard
             if layer == 0 and not (self._agent_screen_keys.get(pid) == window
                                    and ax_attr(AXUIElementCreateApplication(pid), "AXFrontmost") is not False):
                 _agent_screen_make_key(pid, window)
@@ -1152,12 +1167,45 @@ class ControllerService:
         logger.info(f"Screenshot saved: {path}")
         return {"status": "success", "action": "screenshot", "message": f"Image saved at: {path}", "path": str(path)}
 
+    def front_pid(self):
+        """The process id of the app in front on your screen, as the window
+        server tells it; None when it does not."""
+        _, front, pid_of = _agent_screen_keyboard_calls()[:3]
+        serial, pid = _Serial(), ctypes.c_int32()
+        if front(ctypes.byref(serial)) == 0 and pid_of(ctypes.byref(serial), ctypes.byref(pid)) == 0:
+            return pid.value
+        return None
+
+    def give_front_back(self, pid):
+        """After request_access's command: the app that was in front on your
+        screen (`pid`) is put in front again when the command took that from
+        it. By AppKit, and by the window server when that has not worked in half
+        a second, as switch_app does on your screen (tool/switch_app.rs)."""
+        from AppKit import NSRunningApplication
+        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid) if pid else None
+        if app is None or app.isTerminated() or self.front_pid() == pid:
+            return
+        logger.info("request_access: the command took the front app on your screen: it is given back")
+        app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
+        late = time.monotonic() + 0.5
+        while self.front_pid() != pid and time.monotonic() < late:
+            time.sleep(0.02)
+        if self.front_pid() != pid:
+            set_front = ctypes.CDLL(_SKYLIGHT)._SLPSSetFrontProcessWithOptions
+            set_front.argtypes = (ctypes.POINTER(_Serial), ctypes.c_uint32, ctypes.c_uint32)
+            set_front.restype = ctypes.c_int32
+            serial = _Serial()
+            if _agent_screen_calls()[2](pid, ctypes.byref(serial)) == 0:
+                set_front(ctypes.byref(serial), 0, 0x200)        # 0x200: kCPSUserGenerated
+
     def switch_app_on_agent_screen(self, app_id):
         """switch_app on the Agent screen: the app with that id in the last
         <switch_app> sent (the Agent screen's list, AgentScreenScanner's
         _switch_ids) gets its window on top of the other windows there: its
-        main window, else its first, raised through Accessibility, as the
-        Agent screen program raises an app it opens (`raise` in Mac_CUA.rs).
+        main window, else its first (of an app of yours lent to the agent by
+        request_access: of those on the Agent screen), raised through
+        Accessibility, as the Agent screen program raises an app it opens
+        (`raise` in Mac_CUA.rs).
         The app is not made the front app, so your front app and your keyboard
         stay yours. A hidden app is shown first (unhide brings nothing in
         front) and a minimized window comes back. Nothing is opened or closed;
@@ -1184,14 +1232,23 @@ class ControllerService:
         if app.isHidden():
             app.unhide()
         app_ax = AXUIElementCreateApplication(pid)
-        window = ax_attr(app_ax, "AXMainWindow") or next(iter(ax_attr(app_ax, "AXWindows") or []), None)
+        x, y, wide, high = screen.place
+        lent = screen.lent()
+
+        def here(window):          # its middle is on the Agent screen
+            frame = get_frame(window)
+            return bool(frame) and (x <= frame["x"] + frame["width"] / 2 < x + wide
+                                    and y <= frame["y"] + frame["height"] / 2 < y + high)
+
+        # A lent app (request_access) has windows on your screen too: of it, one on the Agent screen.
+        window = next((window for window in [ax_attr(app_ax, "AXMainWindow"), *(ax_attr(app_ax, "AXWindows") or [])]
+                       if window is not None and (pid not in lent or here(window))), None)
         if window is None:
             return {"status": "error", "action": "switch_app", "id": app_id, "app": name,
                     "message": f"'{name}' has no window to bring on top."}
         if ax_attr(window, "AXMinimized"):
             AXUIElementSetAttributeValue(window, "AXMinimized", False)
         AXUIElementPerformAction(window, "AXRaise")
-        x, y, wide, high = screen.place
         place = {"x": x, "y": y, "width": wide, "height": high}
         late = time.monotonic() + 1.0
         while True:
@@ -1215,7 +1272,7 @@ class ControllerService:
         if (self._agent_screen_keys.get(pid) == window
                 and ax_attr(AXUIElementCreateApplication(pid), "AXFrontmost") is not False):
             return
-        held = _agent_screen_keyboard_hold(pids)
+        held = _agent_screen_keyboard_hold(pids, pid)
         try:
             _agent_screen_make_key(pid, window)
             self._agent_screen_keys[pid] = window
@@ -1243,7 +1300,7 @@ class ControllerService:
             if self.stop_event and self.stop_event.is_set():
                 break
             if char in "\n\t":
-                held = _agent_screen_keyboard_hold(pids)
+                held = _agent_screen_keyboard_hold(pids, pid)
                 try:
                     _agent_screen_press(pid, *((_KEY_RETURN, "\r") if char == "\n" else (_KEY_TAB, "\t")))
                     _agent_screen_read(pid, _KEYBOARD_WAIT)
@@ -1359,7 +1416,7 @@ class ControllerService:
                 return {"status": "error", "action": "hotkey", "shortcut": shortcut,
                         "message": f"'{wanted}' is the app's menu item '{ax_attr(item, 'AXTitle') or ''}', and it "
                                    "is off in the app now: nothing was done"}
-            held_keyboard = _agent_screen_keyboard_hold(pids)
+            held_keyboard = _agent_screen_keyboard_hold(pids, pid)
             try:
                 if item is not None:
                     AXUIElementSetMessagingTimeout(item, 1.0)    # a menu item that opens a dialog answers late

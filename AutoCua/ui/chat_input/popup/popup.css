@@ -1,0 +1,252 @@
+/* The pop-up of the agent's questions (popup.tsx), inside the strip above the
+   chat box (chat_input.css, .agent-response-strip): a choice (the browser
+   agent's user_choice) or an approval (request_access on the Mac's Agent
+   screen), one frame and one look. The question shows on top of it until it
+   is answered, then in the ask container (container/ask/ask.css) with the
+   answer under it. While a question is on, the strip is .asking: its row
+   (Headful / Headless and the run's words) is folded away and the strip holds
+   the pop-up in its place, one white surface with the strip's own line and
+   round top, no line inside.
+   The slide up and down is popup.tsx's: the box and the row change height
+   together, so the strip grows and shrinks in one move. */
+.agent-response-strip.asking .pick-row {
+    height: 0;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+}
+/* Up over the chat, the strip is solid white (its own white lets a little
+   of the chat through). */
+.agent-response-strip:has(.popup) {
+    background: #fff;
+}
+/* While it shows, the chat column stands above the main grid: the strip is
+   in the grid's room, as with its picker open (chat_input.css lifts the
+   column for that too). The column itself still takes no clicks. */
+.chat-container-wrapper:has(.popup) {
+    z-index: 40;
+}
+
+/* The pop-up: the strip's own side padding around it already, so only room
+   above and below, its parts one under the other. */
+.popup {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: clamp(8px, 0.9vw, 10px);
+    overflow: hidden;
+    color: #1a1a1a;
+    outline: none;
+}
+/* Its parts keep their size while it slides: it clips them as one piece.
+   The room above and below is their margin, not its padding: the slide
+   (popup.tsx) sets its height, and with padding it ended that much taller,
+   then snapped back. */
+.popup > * {
+    flex-shrink: 0;
+}
+.popup > :first-child { margin-top: clamp(11px, 1.2vw, 14px); }
+.popup > :last-child { margin-bottom: clamp(8px, 0.9vw, 10px); }
+/* Sliding down after the answer: nothing to click any more. */
+.popup.closing {
+    pointer-events: none;
+}
+
+/* The question and the options are the agent's Markdown, drawn by the
+   shared .md rules (notes_stage.css). Here the text is not a monospace
+   column, so code gets a code font. */
+.popup .md code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+/* The heading on top: the question, or an approval's reason. In the ask
+   container's type (ask.css), set in a heading's weight. A long one scrolls
+   in place. */
+.popup-heading {
+    max-height: 30vh;
+    overflow-y: auto;
+    padding: 0 10px 0 6px;
+    font-size: clamp(13px, 1.3vw, 15px);
+    font-weight: 600;
+    line-height: 1.5;
+    color: rgba(40, 40, 40, 0.92);
+    overflow-wrap: anywhere;
+}
+
+/* The thin rounded box both kinds draw in: each option of a choice and its
+   own row, an approval's command. One thin line, no shadow. */
+.popup-box {
+    box-sizing: border-box;
+    border: 1px solid rgba(0, 0, 0, 0.1);
+    border-radius: 10px;
+}
+
+/* ---- a choice */
+.popup-options {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+/* An option: its number, then its words (or the user's own box). Picked, it
+   takes the agent-mode green tint, as a picked model does (chat_input.css),
+   its line turns green and its number fills in. */
+.popup-option {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: clamp(34px, 3.3vw, 38px);
+    padding: 5px 10px 5px 7px;
+    font-size: clamp(12.5px, 1.2vw, 13.5px);
+    line-height: 1.4;
+    color: rgba(30, 30, 30, 0.92);
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.popup-option:hover { background-color: rgba(0, 0, 0, 0.03); }
+.popup-option.selected {
+    background-color: rgba(29, 158, 117, 0.08);
+    border-color: rgba(29, 158, 117, 0.55);
+}
+.popup-option:focus-visible { outline: none; border-color: rgba(29, 158, 117, 0.55); }
+
+.popup-num {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    font-size: 11px;
+    font-weight: 600;
+    color: rgba(0, 0, 0, 0.5);
+    /* the thin line, drawn inside so the circle keeps its size */
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+    transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+.popup-option.selected .popup-num {
+    background-color: #1d9e75;
+    color: #fff;
+    box-shadow: none;
+}
+
+.popup-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: break-word;
+}
+
+/* Option 1, the one the agent recommends. */
+.popup-tag {
+    flex: none;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background-color: rgba(29, 158, 117, 0.1);
+    color: #168a66;
+    font-size: 10.5px;
+    font-weight: 600;
+}
+
+/* The last option: the user's own answer, typed in place. A text box that
+   grows with its lines (popup.tsx) up to three, then scrolls. */
+.popup-own { cursor: text; }
+.popup-input {
+    flex: 1;
+    min-width: 0;
+    display: block;
+    max-height: calc(3 * 1.4em);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    font: inherit;
+    line-height: 1.4;
+    color: inherit;
+    resize: none;
+    overflow-y: auto;
+    user-select: text;
+    -webkit-user-select: text;
+}
+.popup-input::placeholder { color: rgba(0, 0, 0, 0.38); }
+
+/* Submit, in the middle under the options. */
+.popup-foot {
+    display: flex;
+    justify-content: center;
+}
+
+/* ---- an approval */
+/* The command, as the agent wrote it, its lines kept: only its text
+   shimmers (.t-shimmer, thinking_orb/shimmer.css). A long one scrolls in
+   place. */
+.popup-command {
+    max-height: calc(6 * 1.5em + 18px);
+    overflow-y: auto;
+    padding: 8px 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: clamp(12px, 1.15vw, 13px);
+    line-height: 1.5;
+}
+.popup-command code {
+    display: block;
+    width: fit-content;
+    font: inherit;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    /* Its shimmer, the shared one (the strip's keeps its own colours): the
+       command in dark ink, readable, and a green band, the strip's green
+       (chat_input.css, .lk-plug), 90px wide whatever the command's length,
+       with 60px of rest on each side. The shared band is 4/5 of its text's
+       width: across a command that was most of the box (547px measured), so
+       the command stood grey, half of it black. Here the band's picture is
+       twice the command plus the band and the rests, the band in its middle,
+       so the shared sweep (100% to 0%) takes it from just off the left to
+       just off the right. */
+    --shimmer-base: #2b2b2b;
+    --shimmer-highlight: #10b981;
+    --shimmer-band: calc(200% + 2 * 45px + 2 * 60px);
+}
+.popup-command code::before {
+    background-image: linear-gradient(90deg, transparent calc(50% - 45px),
+        var(--shimmer-highlight) 50%, transparent calc(50% + 45px));
+}
+
+/* Yes on the left, No on the right, side by side in the middle, as Submit. */
+.popup-answers {
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+}
+
+/* ---- the buttons, small, in the size of the strip's own (chat_input.css,
+   .pick-option): Submit and Yes dark, No a thin rounded box like the
+   options. Grey while Submit has no answer to send. */
+.popup-button {
+    height: 26px;
+    min-width: 60px;
+    padding: 0 12px;
+    box-sizing: border-box;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background-color: #1a1a1a;
+    color: #fff;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.popup-button:hover:not(:disabled) { background-color: #333; }
+.popup-button:disabled {
+    background-color: rgba(0, 0, 0, 0.06);
+    color: rgba(0, 0, 0, 0.3);
+    cursor: default;
+}
+.popup-button:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(29, 158, 117, 0.35); }
+.popup-no {
+    border-color: rgba(0, 0, 0, 0.1);
+    background-color: transparent;
+    color: #1a1a1a;
+}
+.popup-no:hover:not(:disabled) { background-color: rgba(0, 0, 0, 0.04); }

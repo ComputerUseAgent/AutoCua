@@ -2682,22 +2682,28 @@ def _start_agent_run(data, via=None, hooks=None):
                 # asks=) so a reopened chat shows them as they were (chat.js).
                 run_asks = []
 
-                def ask_in_page(tool, question, options):
+                def ask_in_page(tool, question, options, command=""):
                     """The browser agent's user_choice / ask_user (controller/view.rs
-                    ask_user): the question in the strip above the chat box
-                    (chat_input/user_choice), and the run held, with no time limit,
-                    until the user answers there (/api/user-answer). Returns (row
-                    picked, text); None once the run is stopped; "paused" once
+                    ask_user), and Computer use's request_access on the Mac's Agent
+                    screen (mac/controller/view.py), which asks Yes or No about
+                    `command`: the question in the pop-up in the strip above the
+                    chat box (chat_input/popup), and the run held, with no time
+                    limit, until the user answers there (/api/user-answer). Returns
+                    (row picked, text); None once the run is stopped; "paused" once
                     the user left the question waiting (New chat, another chat,
                     the app closing): the chat then asks it again when opened
                     (chat.js), and the answer is its next request."""
                     global _question
                     waiting = {"event": threading.Event(), "answer": None, "paused": False, "stop": stop_event}
-                    asked = {"question": question, "options": list(options), "answer": None}
+                    # As the chat keeps it: request_access's command under its reason.
+                    kept = question + (f"\n\n```\n{command}\n```" if command else "")
+                    asked = {"question": kept, "options": list(options), "answer": None}
                     run_asks.append(asked)
                     with _question_lock:
                         _question = waiting
-                    box = {"question": md_render(question), "options": [md_render_inline(o) for o in options]}
+                    # request_access: an approval, its command in a box of its own (popup.tsx)
+                    box = {"question": md_render(question), "options": [md_render_inline(o) for o in options],
+                           "approve": tool == "request_access", "command": command}
                     if webview_window and run_is_current():
                         webview_window.evaluate_js(f"window.showUserChoice && window.showUserChoice({json.dumps(box)})")
                     try:
@@ -2708,7 +2714,7 @@ def _start_agent_run(data, via=None, hooks=None):
                                 return waiting["answer"]
                         if waiting["paused"]:
                             listed = "".join(f"\n{n}. {o}" for n, o in enumerate(options, 1))
-                            left_question.append(question + ("\n" + listed if listed else ""))
+                            left_question.append(kept + ("\n" + listed if listed else ""))
                             return "paused"
                         return None
                     finally:
@@ -2749,6 +2755,10 @@ def _start_agent_run(data, via=None, hooks=None):
                 # The page shows the phone in the iOS agent's box: no phone window
                 if run_pkg == 'mac':
                     agent.phone_window = False
+                # The Mac's Agent screen: request_access asks the user Yes or No in
+                # the same box as the browser's questions (mac/controller/view.py).
+                if run_pkg == 'mac' and agent_screen_run:
+                    agent.controller.ask = ask_in_page
 
                 # Browser: Chrome came up maximised during the construction
                 # above and took the screen with it. Hand the front back to the
