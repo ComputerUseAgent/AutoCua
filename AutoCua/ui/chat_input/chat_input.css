@@ -674,11 +674,12 @@ body.left-bar-animating .chat-container-wrapper {
    the chat box everywhere, also beside the chat box's round top corners,
    where a round bottom of its own would show.
 
-   In its row (.pick-row), from the left: the picker (.pick-options), then, only
-   while a run goes (.active, set by chat_input.js and script.js), the run's
-   words (.strip-run): the thinking orb, "Agent running…" and the agent's live
-   text. No opening and no closing: the strip stays, the words are there or
-   not.
+   In its row (.pick-row), in one place: the picker (.pick-options) or, while a
+   run goes (.active, set by chat_input.js and script.js), the run's words
+   (.strip-run): the thinking orb, "Agent running…" and the agent's live text.
+   They swap with a small move (below .strip-run): the picker goes up and the
+   words come up from below, and back when the run ends. The strip itself
+   stays: no opening and no closing.
 
    The picker is two rows (.pick-option, each --row high), and the strip shows
    the one that is on. A click brings the whole strip up a little (.open,
@@ -715,10 +716,14 @@ body.left-bar-animating .chat-container-wrapper {
     font-size: clamp(10px, 1vw, 11px);
     color: rgba(50, 50, 50, 0.95);
 }
+/* The picker and the run's words one over the other in one cell, at its
+   bottom; the row clips them, so each goes out and comes in at its edges. */
 .pick-row {
-    display: flex;
-    align-items: flex-end;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: end;
     min-width: 0;
+    overflow: hidden;
 }
 
 /* The picker's rows: the mode picker's own trigger (.agent-btn, agent_mode.css)
@@ -830,19 +835,52 @@ body.left-bar-animating .chat-container-wrapper {
 .chat-container-content:has(.chat-input.agent-active) .pick-option { pointer-events: none; }
 .chat-container-content:has(.chat-input.agent-active) .pick-chev { opacity: 0.35; }
 
-/* The run's words, right of the picker: there only while a run goes. */
+/* The run's words, in the picker's place (the orb where the picker's mark
+   is): there only while a run goes. */
 .strip-run {
-    display: none;
+    display: flex;
     align-items: center;
-    flex: 1 1 0;
     min-width: 0;
     height: var(--row);
-    margin-left: clamp(8px, 1vw, 12px);
+    padding-left: 8px;
 }
-.agent-response-strip.active .strip-run { display: flex; }
+
+/* The swap, in every mode, as a run starts and ends (.active): the picker
+   goes up a little and fades, and the run's words come up from below into its
+   place; when the run ends the words go down and the picker comes back down
+   from above. Only transform and opacity move. Hidden, a side takes no click
+   and no Tab: visibility, switched at once when it shows and at the end of
+   its move when it goes. */
+.pick-options,
+.strip-run {
+    grid-area: 1 / 1;
+    transition: transform 0.4s cubic-bezier(0.25, 0.8, 0.25, 1),
+                opacity 0.3s ease,
+                visibility 0s linear 0s;
+}
+.strip-run,
+.agent-response-strip.active .pick-options {
+    opacity: 0;
+    visibility: hidden;
+    transition: transform 0.4s cubic-bezier(0.25, 0.8, 0.25, 1),
+                opacity 0.3s ease,
+                visibility 0s linear 0.4s;
+}
+.strip-run { transform: translateY(50%); }
+.agent-response-strip.active .pick-options { transform: translateY(-50%); }
+.agent-response-strip.active .strip-run {
+    transform: none;
+    opacity: 1;
+    visibility: visible;
+    transition: transform 0.4s cubic-bezier(0.25, 0.8, 0.25, 1),
+                opacity 0.3s ease,
+                visibility 0s linear 0s;
+}
 
 @media (prefers-reduced-motion: reduce) {
     .pick-option, .pick-chev, .pick-tick { transition: none; }
+    .agent-response-strip .pick-options, .agent-response-strip .strip-run,
+    .agent-response-strip.active .pick-options, .agent-response-strip.active .strip-run { transition: none; }
     .pick-option.picked > svg { animation: none; }
 }
 
