@@ -1312,8 +1312,8 @@ body.settings-open #chatWrapper {
 }
 
 /* =====================================================================
-   Empty-state hero — centered "AutoCua / Agent with million moves." over
-   the main content area (same box as .main-grid). Shown on a fresh/new chat
+   Empty-state hero — "Made to do..." over the main content area (same box
+   as .main-grid), beside the mode's bot. Shown on a fresh/new chat
    (default at launch + after New chat); fades out the moment a task is sent
    or a saved chat is reopened. Toggled by window.show/hideWelcomeHero.
    ===================================================================== */
@@ -1339,7 +1339,16 @@ body.settings-open #chatWrapper {
     opacity: 0;
 }
 
+/* Beside the mode's bot, level with its middle (owner, 2026-12-13): the
+   middle of the bot (head to sweater hem) is 0.473 of its height
+   (mode_bot.css --mb-h) above the strip's top + 2px, and the strip's top is
+   about 18px under this box's bottom. */
 .welcome-hero-title {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: calc(0.473 * clamp(180px, 40vh, 320px) - 20px);
+    transform: translateY(50%);
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     font-size: clamp(34px, 5vw, 62px);
     font-weight: 600;
