@@ -10,6 +10,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 import objc
 import pyautogui
@@ -36,7 +37,7 @@ from Quartz import (
 from ApplicationServices import (AXIsProcessTrusted, AXUIElementPerformAction, AXUIElementCopyActionNames,
                                  AXUIElementCreateApplication, AXUIElementCreateSystemWide,
                                  AXUIElementSetMessagingTimeout, AXUIElementSetAttributeValue,
-                                 AXValueCreate, AXValueGetValue, kAXValueCFRangeType)
+                                 AXValueCreate, AXValueGetValue, kAXValueCFRangeType, kAXValueCGPointType)
 from Cocoa import (NSWorkspace, NSApplicationActivateIgnoringOtherApps, NSData,
                    NSPasteboard, NSPasteboardItem, NSPasteboardTypeString)
 from ..tree.element import get_screen, _find_topmost_app_on_screen, _apps_front_to_back, find_app, ax_attr, ax_attrs, get_frame, Rect
@@ -490,6 +491,17 @@ def _agent_screen_keyboard_watch(serials):
         logger.warning("Agent screen: the child that watches the keyboard list is not there: %s", error)
 
 
+class _Held(list):
+    """What _agent_screen_keyboard_hold gives: the serials of your apps it put
+    on the list, and `follow`: for a click or keys in an app of yours lent to
+    the agent, what the follow-up after them needs (_agent_screen_follow_start),
+    else None."""
+
+    def __init__(self, serials, follow):
+        super().__init__(serials)
+        self.follow = follow
+
+
 def _agent_screen_keyboard_hold(agent_pids, target=None):
     """Before a click on the Agent screen: keep the keyboard with your own apps
     (the part above). Gives the apps put on the list, for
@@ -497,7 +509,10 @@ def _agent_screen_keyboard_hold(agent_pids, target=None):
     of yours lent to the agent (request_access) is still yours here, and a
     click or keys for it (`target`) while it has your keyboard or is in front
     are not made: its window on the Agent screen would take your typing.
-    Raised then, and when macOS took none of yours: the click is not made."""
+    Raised then, and when macOS took none of yours: the click is not made.
+    For one in a lent app, its windows and your front app are noted for the
+    follow-up after it (the part "a window an app of yours lent to the agent
+    opens")."""
     from ...agent_screen.mac.service import running
     screen = running()
     lent = screen.lent() if screen is not None else set()
@@ -514,29 +529,34 @@ def _agent_screen_keyboard_hold(agent_pids, target=None):
         name = str(app.localizedName() or "") if app is not None else ""
         raise RuntimeError(f"'{name}' is in front on the user's screen now, so its window on the Agent screen "
                            "would take their typing: nothing was done. Wait, then try again")
+    follow = (target, _front_pid(), set(_lent_windows(target)), tuple(screen.place)) if target in lent else None
     if listed():
-        return []                # the list is in use: it is not ours to change
+        return _Held([], follow)          # the list is in use: it is not ours to change
     yours = []
     for pid, serial in found:
         if (pid not in agent_pids or pid in lent) and serial not in yours:
             yours.append(serial)
     if not yours:
-        return []                # no app of yours is in front: there is no typing to keep
+        return _Held([], follow)          # no app of yours is in front: there is no typing to keep
     _agent_screen_keyboard_watch(yours)
     held = [serial for serial in yours if put_on(ctypes.byref(_Serial(*serial))) == 0]
     if not held:
         _agent_screen_keyboard_watch([])
         raise RuntimeError("macOS did not keep the keyboard with your own app, so the click was not made")
-    return held
+    return _Held(held, follow)
 
 
 def _agent_screen_keyboard_free(held):
-    """After the click: your apps come off the list, and it is empty as before."""
+    """After the click: your apps come off the list, and it is empty as
+    before. After one in an app of yours lent to the agent, its follow-up
+    starts (_agent_screen_follow_start)."""
     if held:
         take_off = _agent_screen_keyboard_calls()[4]
         for serial in held:
             take_off(ctypes.byref(_Serial(*serial)))
         _agent_screen_keyboard_watch([])
+    if getattr(held, "follow", None):
+        _agent_screen_follow_start(*held.follow)
 
 
 def _agent_screen_popups(pid):
@@ -545,6 +565,171 @@ def _agent_screen_popups(pid):
     listed = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID) or []
     return {int(about[kCGWindowNumber]) for about in listed
             if int(about.get(kCGWindowOwnerPID, -1)) == pid and int(about.get(kCGWindowLayer, 0)) > 0}
+
+
+# ---- Agent screen: a window an app of yours lent to the agent opens. The
+# Agent screen program keeps the windows of the agent's own apps on the Agent
+# screen, a new one too (`keep` in Mac_CUA.rs). An app of yours lent to the
+# agent (request_access) is not one of those, so a window it opened after the
+# agent's click, keys or drag came up on your screen, where macOS puts it:
+# seen 2026-12-12 with Finder's question after "Delete Immediately…", which
+# also brought Finder in front of your app, with your keyboard. So after each
+# such action (_agent_screen_keyboard_free), for _LENT_FOLLOW seconds, a
+# window the app did not have before it, or one of the helper macOS runs for
+# it (an Open or Save panel), that comes up on a screen of yours is moved to
+# the middle of the Agent screen through Accessibility, and when the app took
+# the front from your app, your app gets it back. A window of the app that
+# was there before stays where it is: it is yours. One follow-up runs for an
+# app at a time, and each action makes it last _LENT_FOLLOW seconds from then.
+
+_LENT_FOLLOW = 3.0            # seconds a new window of the app is looked for, after the action
+_LENT_LAYERS = range(0, 20)   # ordinary windows up to utility panels: not a menu, the menu bar or a tooltip
+_lent_follows = {}            # the app's process id: [until, your front app], while its follow-up runs
+_lent_moved = set()           # ids of the windows moved, by any follow-up
+_lent_lock = threading.Lock()
+_responsible = None
+
+
+def _front_pid():
+    """The process id of the app in front on your screen, as the window
+    server tells it; None when it does not."""
+    _, front, pid_of = _agent_screen_keyboard_calls()[:3]
+    serial, pid = _Serial(), ctypes.c_int32()
+    if front(ctypes.byref(serial)) == 0 and pid_of(ctypes.byref(serial), ctypes.byref(pid)) == 0:
+        return pid.value
+    return None
+
+
+def _give_front_back(pid):
+    """The app `pid` put in front on your screen again, when it is not: by
+    the window server (SkyLight), and by AppKit when that has not worked in
+    0.3 seconds. Not AppKit first: measured 2026-12-13, with a lent app in
+    front, AppKit's activate from this process waited a whole second and did
+    not bring the app back, and the window server did it in 2 ms. True when
+    it was not in front."""
+    from AppKit import NSRunningApplication
+    app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid) if pid else None
+    if app is None or app.isTerminated() or _front_pid() == pid:
+        return False
+    serial = _Serial()
+    try:
+        set_front = ctypes.CDLL(_SKYLIGHT)._SLPSSetFrontProcessWithOptions
+        set_front.argtypes = (ctypes.POINTER(_Serial), ctypes.c_uint32, ctypes.c_uint32)
+        set_front.restype = ctypes.c_int32
+        if _agent_screen_calls()[2](pid, ctypes.byref(serial)) == 0:
+            set_front(ctypes.byref(serial), 0, 0x200)        # 0x200: kCPSUserGenerated
+    except AttributeError:
+        pass                                                # this macOS has no such call: AppKit's way only
+    late = time.monotonic() + 0.3
+    while _front_pid() != pid and time.monotonic() < late:
+        time.sleep(0.01)
+    if _front_pid() != pid:
+        app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
+    return True
+
+
+def _responsible_for(pid):
+    """The app macOS holds responsible for a process (for the helper that
+    shows an app's Open panel: that app), or None when this macOS does not
+    say."""
+    global _responsible
+    if _responsible is None:
+        try:
+            call = ctypes.CDLL(None).responsibility_get_pid_responsible_for_pid
+            call.argtypes, call.restype = (ctypes.c_int32,), ctypes.c_int32
+            _responsible = call
+        except AttributeError:
+            _responsible = False
+    found = _responsible(pid) if _responsible else -1
+    return found if found > 0 else None
+
+
+def _lent_windows(pid):
+    """The windows on show of the app `pid` and of the helpers macOS runs for
+    it: {window id: (process id, layer, (left, top, width, height))}."""
+    listed = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+                                        kCGNullWindowID) or []
+    theirs, found = {pid: True}, {}
+    for about in listed:
+        owner = int(about.get(kCGWindowOwnerPID, -1))
+        if owner not in theirs:
+            theirs[owner] = _responsible_for(owner) == pid
+        if theirs[owner]:
+            bounds = about.get(kCGWindowBounds) or {}
+            found[int(about[kCGWindowNumber])] = (owner, int(about.get(kCGWindowLayer, 0)), (
+                float(bounds.get("X", 0)), float(bounds.get("Y", 0)),
+                float(bounds.get("Width", 0)), float(bounds.get("Height", 0))))
+    return found
+
+
+def _move_window(pid, frame, to):
+    """The window of the process `pid` at `frame` (left, top, width, height)
+    moved to the point `to`, through Accessibility. True when it was."""
+    app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.5)        # an app that does not answer does not hold the follow-up up
+    left, top, wide, high = frame
+    for window in ax_attr(app, "AXWindows") or []:
+        now = get_frame(window)
+        if now and (abs(now["x"] - left) < 3 and abs(now["y"] - top) < 3
+                    and abs(now["width"] - wide) < 3 and abs(now["height"] - high) < 3):
+            return AXUIElementSetAttributeValue(window, "AXPosition", AXValueCreate(kAXValueCGPointType, to)) == 0
+    return False
+
+
+def _agent_screen_follow_start(pid, front, before, place):
+    """After the agent's click, keys or drag in `pid`, an app of yours lent to
+    it: its follow-up (the part above) runs on for _LENT_FOLLOW seconds from
+    now, on a thread of its own. `front`: your app in front then, `before`:
+    the ids of the app's windows then, `place`: the Agent screen's (left, top,
+    width, height)."""
+    with _lent_lock:
+        running = pid in _lent_follows
+        _lent_follows[pid] = [time.monotonic() + _LENT_FOLLOW, front]
+        if running:
+            return                  # it goes on longer, with your front app as it is now
+    threading.Thread(target=_agent_screen_follow_lent, args=(pid, before, place),
+                     name="agent-screen-lent-follow", daemon=True).start()
+
+
+def _agent_screen_follow_lent(pid, before, place):
+    """The follow-up itself (_agent_screen_follow_start). It looks every 20 ms
+    for a second, then every 50 ms."""
+    from AppKit import NSRunningApplication
+    x0, y0, wide, high = place
+    gave, started = 0, time.monotonic()
+    try:
+        while True:
+            with _lent_lock:
+                until, front = _lent_follows[pid]
+                if time.monotonic() > until:
+                    del _lent_follows[pid]
+                    return
+            windows = _lent_windows(pid)
+            for number, (owner, layer, frame) in windows.items():
+                left, top, w, h = frame
+                if (number in before or number in _lent_moved or layer not in _LENT_LAYERS or w < 40 or h < 30
+                        or (x0 <= left + w / 2 < x0 + wide and y0 <= top + h / 2 < y0 + high)):
+                    continue        # it was there, it was moved, it is no real window, or it is on the Agent screen
+                to = (x0 + max(0.0, (wide - w) / 2), y0 + max(40.0, (high - h) / 3))
+                if _move_window(owner, frame, to):
+                    _lent_moved.add(number)
+                    app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+                    logger.info("Agent screen: a window of '%s', lent to the agent, came up on your screen after "
+                                "the agent's action: it was moved onto the Agent screen",
+                                str(app.localizedName() or "") if app is not None else pid)
+            now = _front_pid()
+            if (front is not None and now not in (None, front) and gave < 3
+                    and (now == pid or any(owner == now for owner, _, _ in windows.values()))):
+                gave += 1
+                if _give_front_back(front):
+                    logger.info("Agent screen: an app lent to the agent came in front of your app after the "
+                                "agent's action: %s", "your app has the front back" if _front_pid() == front
+                                else "your app could not be put in front again")
+            time.sleep(0.02 if time.monotonic() - started < 1.0 else 0.05)
+    except Exception as error:      # a follow-up never ends the run
+        logger.warning("Agent screen: the follow-up of a lent app stopped: %s", error)
+        with _lent_lock:
+            _lent_follows.pop(pid, None)
 
 
 # ---- Agent screen: keys there (_type_on_agent_screen: typewrite on a canvas,
@@ -1170,33 +1355,15 @@ class ControllerService:
     def front_pid(self):
         """The process id of the app in front on your screen, as the window
         server tells it; None when it does not."""
-        _, front, pid_of = _agent_screen_keyboard_calls()[:3]
-        serial, pid = _Serial(), ctypes.c_int32()
-        if front(ctypes.byref(serial)) == 0 and pid_of(ctypes.byref(serial), ctypes.byref(pid)) == 0:
-            return pid.value
-        return None
+        return _front_pid()
 
     def give_front_back(self, pid):
         """After request_access's command: the app that was in front on your
         screen (`pid`) is put in front again when the command took that from
-        it. By AppKit, and by the window server when that has not worked in half
-        a second, as switch_app does on your screen (tool/switch_app.rs)."""
-        from AppKit import NSRunningApplication
-        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid) if pid else None
-        if app is None or app.isTerminated() or self.front_pid() == pid:
-            return
-        logger.info("request_access: the command took the front app on your screen: it is given back")
-        app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
-        late = time.monotonic() + 0.5
-        while self.front_pid() != pid and time.monotonic() < late:
-            time.sleep(0.02)
-        if self.front_pid() != pid:
-            set_front = ctypes.CDLL(_SKYLIGHT)._SLPSSetFrontProcessWithOptions
-            set_front.argtypes = (ctypes.POINTER(_Serial), ctypes.c_uint32, ctypes.c_uint32)
-            set_front.restype = ctypes.c_int32
-            serial = _Serial()
-            if _agent_screen_calls()[2](pid, ctypes.byref(serial)) == 0:
-                set_front(ctypes.byref(serial), 0, 0x200)        # 0x200: kCPSUserGenerated
+        it (_give_front_back)."""
+        if _give_front_back(pid):
+            logger.info("request_access: the command took the front app on your screen: %s",
+                        "it was given back" if _front_pid() == pid else "it could not be given back")
 
     def switch_app_on_agent_screen(self, app_id):
         """switch_app on the Agent screen: the app with that id in the last
