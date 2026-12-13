@@ -2,33 +2,34 @@
    Left Bar — persistent task-history panel (SHELL ONLY for now; contents
    are intentionally empty and will be filled in a later step).
 
-   Styled as a liquid-glass card matching the other components: an inset,
-   rounded rectangle that reuses the global .liquidGlass-effect / -tint /
-   -shine layers (defined in css/style.css). The horizontal space for the bar
+   A flat panel attached to the window's left edge, top and bottom, that
+   reuses the global .liquidGlass-effect / -tint / -shine layers (defined in
+   css/style.css). The horizontal space for the bar
    is reserved by `--left-bar-w` in css/style.css, which offsets the main app
    content to the right. Loaded via left_bar/left_bar.js + linked in index.html.
    ===================================================================== */
 
 .left-bar {
     position: fixed;
-    /* Very small gap from the window's left edge; taller than the chat card.
-       The RIGHT edge stays anchored at --left-bar-w (so content is unchanged):
-       shrinking the left gap is compensated by growing the width below. */
-    left: clamp(5px, 0.7vw, 9px);
-    top: clamp(5px, 0.7vw, 9px);
-    bottom: clamp(14px, 1.8vw, 22px);
-    /* Fill the reserved bar space minus the (small) left gap, so the right edge
-       lands at --left-bar-w and the gap before the main content is unchanged. */
-    width: calc(var(--left-bar-w) - clamp(5px, 0.7vw, 9px));
+    /* Attached to the window: its left edge, top and bottom. The RIGHT edge
+       stays at --left-bar-w (so the main content is unchanged), and what is
+       inside stays where it was: the gaps the bar used to leave to those
+       edges are in its content's padding now (.left-bar-content). */
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: var(--left-bar-w);
     z-index: 30;
     box-sizing: border-box;
 
-    /* Rounded rectangle in the app's exact background colour, so the bar
-       reads as one surface with the page/titlebar (see TITLEBAR_COLOR in
-       service.py). Flat, no shadow: only a thin edge line (the shine layer,
-       below) separates it from the background. */
-    background: #FFFFFF;
-    border-radius: var(--glass-radius);
+    /* Frosted glass in the app's white (see TITLEBAR_COLOR in service.py):
+       what is behind the bar, the mode's bot peeking out from behind it
+       (chat_input/mode_bot.css), shows through it blurred. Flat, no shadow,
+       square corners: only a thin line on its right edge (the shine layer,
+       below) separates it from the main area. */
+    background: rgba(255, 255, 255, 0.55);
+    -webkit-backdrop-filter: blur(14px) saturate(150%);
+    backdrop-filter: blur(14px) saturate(150%);
     overflow: hidden;
 
     display: flex;
@@ -49,10 +50,10 @@
     pointer-events: auto;
 }
 
-/* The bar is now a FLAT white panel. The grey glass tint would dull it
-   away from the exact #FFFFFF, and the blur + SVG displacement have nothing to
-   act on (blurring a flat colour returns the same colour) — they would only cost
-   GPU. Drop both here. Same reasoning as the setup card in setup/setup.css. */
+/* The bar is a FLAT frosted white panel: its own background and blur (the
+   .left-bar rule above) do the glass. The grey glass tint would dull it away
+   from the white, and the SVG displacement only costs GPU. Drop the layers'
+   own here. Same reasoning as the setup card in setup/setup.css. */
 .left-bar .liquidGlass-effect {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
@@ -61,12 +62,13 @@
 .left-bar .liquidGlass-tint {
     background: transparent;
 }
-/* Flat edge: the shine's glassy white rim becomes a plain 1px line (same
-   colour as the New chat button and GitHub pill borders). Inset, not a
-   border, so the header does not move by 1px and still lines up with its
-   copy in the Settings cover (.settings-corners). */
+/* Flat edge: the shine's glassy white rim becomes a plain 1px line on the
+   bar's right edge only, its other edges being the window's (same colour as
+   the New chat button and GitHub pill borders). Inset, not a border, so the
+   header does not move by 1px and still lines up with its copy in the
+   Settings cover (.settings-corners). */
 .left-bar .liquidGlass-shine {
-    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+    box-shadow: inset -1px 0 0 0 rgba(0, 0, 0, 0.08);
 }
 
 /* Content wrapper — top-aligned column (overrides the centered
@@ -78,7 +80,11 @@
     flex-direction: column;
     align-items: stretch;
     justify-content: flex-start;
-    padding: clamp(12px, 1.5vw, 18px);
+    /* Its padding, plus the gaps the bar used to leave to the window's left
+       edge, top and bottom: attached there now, the bar keeps the logo, the
+       chats and the cog where they were. */
+    padding: calc(clamp(5px, 0.7vw, 9px) + clamp(12px, 1.5vw, 18px)) clamp(12px, 1.5vw, 18px)
+             calc(clamp(14px, 1.8vw, 22px) + clamp(12px, 1.5vw, 18px)) calc(clamp(5px, 0.7vw, 9px) + clamp(12px, 1.5vw, 18px));
     gap: clamp(8px, 1vw, 12px);
 }
 
@@ -212,8 +218,9 @@ body.left-bar-collapsed .left-bar-toggle-icon {
 }
 
 body.left-bar-collapsed {
-    /* The bar's left gap + its padding on both sides + one icon circle (the
-       cog's size): the logo and the cog do not move, the icons sit centred. */
+    /* The bar's left padding (the gap it used to leave to the window
+       included) + its right padding + one icon circle (the cog's size): the
+       logo and the cog do not move. */
     --left-bar-w: calc(clamp(5px, 0.7vw, 9px) + 2 * clamp(12px, 1.5vw, 18px) + clamp(30px, 3vw, 36px));
 }
 body.left-bar-collapsed .left-bar .gh-link {
@@ -274,7 +281,8 @@ body.settings-open .left-bar-toggle {
                 visibility 0s linear 0.3s;
 }
 
-/* The bar's left/top gap plus its content padding: where its header sits. */
+/* Where the bar's header sits: its content padding, the gap the bar used to
+   leave to the window's left edge and top included. */
 .settings-corners {
     position: absolute;
     top: calc(clamp(5px, 0.7vw, 9px) + clamp(12px, 1.5vw, 18px));
