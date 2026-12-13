@@ -22,9 +22,10 @@
     transition: opacity 0.3s ease;
 }
 
-/* Hidden while a run is active (same moment the send orb morphs to stop). */
+/* While a run is active: read-only, as the model picker beside the orb. The box
+   keeps its shape during a run, so the picker stays in its place. */
 .input-area-wrapper:has(.chat-input.agent-active) .agent-mode-wrap {
-    opacity: 0;
+    opacity: 0.45;
     pointer-events: none;
 }
 

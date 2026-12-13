@@ -329,8 +329,8 @@
             if (agentStrip) {
                 agentStrip.classList.add('active');
                 chatInput.disabled = true;
-                chatInput.classList.add('agent-active');   // CSS: box shrinks + orbs crossfade
-                adjustHeight();                            // clear inline height so the collapse is clean
+                chatInput.classList.add('agent-active');   // CSS: box locked, same size + orbs crossfade
+                adjustHeight();                            // a sent draft's height: one line again
                 agentText.textContent = '';                // the strip says "Agent running..."; the agent's live text comes here
 
                 // Morph the orb: fade the grey send orb out, bring the glowing stop orb in.
@@ -440,7 +440,7 @@
             askGlowStop(false);
             askWait(false);
             chatInput.disabled = false;
-            chatInput.classList.remove('agent-active');   // CSS: box re-expands + orbs crossfade back
+            chatInput.classList.remove('agent-active');   // CSS: box unlocked + orbs crossfade back
 
             // Bring the grey send orb back (resumes its iconFlip); drop the stop orb's
             // pointer-events (it plays its own pop-vanish when agentComplete posts pcbtn:vanish).
