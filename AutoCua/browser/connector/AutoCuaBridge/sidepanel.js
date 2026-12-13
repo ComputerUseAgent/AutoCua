@@ -637,8 +637,8 @@ const endOf = () => {
   const bottom = last.offsetTop - messages.offsetTop - messages.clientTop + last.offsetHeight + parseFloat(getComputedStyle(messages).paddingBottom);
   return Math.max(0, bottom - messages.clientHeight);
 };
-// While the box folds or opens (a task starting or ending), the chat keeps its end in
-// view if it was there, so its last lines never go under the box.
+// While the box changes size as a task starts or ends (its text taken out or put back),
+// the chat keeps its end in view if it was there, so its last lines never go under the box.
 let holdUntil = 0;
 const holdEnd = () => {
   if (endOf() - messages.scrollTop < 4) holdUntil = performance.now() + 500;
@@ -689,9 +689,9 @@ const note = (t) => {
 let run = null;
 const newRun = (fields) => ({ sid: null, seq: 0, no: chatNo, stopping: false, fails: 0, timer: null, draft: "", toolN: 0, toolQ: [], toolTimer: null, held: 0, sent: false, gone: false, ended: false, stopTries: 0, bubble: null, back: "", ...fields });
 
-// The box locked, as the app's when its run starts (chat_input.js beginRun): it folds
-// to one row, the Model button dims, the picker holds still, and the send orb goes and
-// the stop orb comes (not for a task already stopping). A scan on show goes, back to the
+// The box locked, as the app's when its run starts (chat_input.js beginRun): it keeps
+// its size, the text is read-only, the Model button dims, the picker holds still, and the
+// send orb goes and the stop orb comes (not for a task already stopping). A scan on show goes, back to the
 // chat (Scan, which would take it away, is off now).
 const lockBox = (stopOrb = true) => {
   closeMenus();
@@ -709,18 +709,13 @@ const lockBox = (stopOrb = true) => {
 
 // And open again, as the app's when its run ends (restoreIdle, agentComplete): the stop
 // orb of a task that ran pops away (gone already after a Stop; one that never started
-// fades with its frame, as the app's) and the send orb comes back. The text shows once
-// the box has opened past the tools' row (folded, the Model button sits under the
-// text's line). The box takes the keys again, unless a menu's key box has them.
-let opening = null;
+// fades with its frame, as the app's) and the send orb comes back. The box takes the
+// keys again, unless a menu's key box has them.
 const restoreIdle = (started = true) => {
   holdEnd();
   text.disabled = false;
   scanBtn.disabled = scanBtn.classList.contains("scanning");
   form.classList.remove("agent-active");
-  form.classList.add("opening");
-  clearTimeout(opening);
-  opening = setTimeout(() => form.classList.remove("opening"), 120);
   strip.classList.remove("active");
   if (started) tell(stopFrame, "pcbtn:vanish");
   tell(sendFrame, "sendbtn:show");

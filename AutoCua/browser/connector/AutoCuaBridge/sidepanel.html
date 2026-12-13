@@ -159,7 +159,7 @@
      edge glows as the
      app's chat box does in Browser mode (ui/agent_mode/agent_mode.css), the mode the
      panel's tasks run in. */
-  form { position: relative; z-index: 1; margin: 0 10px 10px; padding: 7px 12px calc(7px + 34px + 4px); border-radius: 18px; background: var(--box); box-shadow: var(--shadow), var(--glow); transition: padding-bottom 0.34s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  form { position: relative; z-index: 1; margin: 0 10px 10px; padding: 7px 12px calc(7px + 34px + 4px); border-radius: 18px; background: var(--box); box-shadow: var(--shadow), var(--glow); }
   /* A question waiting: the glow breathes, as the app's box's does then (sidepanel.js
      askGlowStart): its rest (--glow) on one layer and the app's peak (ui/chat_input/
      chat_input.js ASK_GLOW_PEAK) on another, crossfaded by opacity, the box's own glow off
@@ -168,7 +168,7 @@
   form::before { box-shadow: var(--glow); }
   form::after { box-shadow: inset 0 16px 32px -12px rgba(176, 240, 92, 0.58), inset 16px 0 32px -12px rgba(176, 240, 92, 0.34), inset 0 -16px 32px -12px rgba(106, 204, 74, 0.51), inset -16px 0 32px -12px rgba(106, 204, 74, 0.34); }
   form.ask-glow { box-shadow: var(--shadow); }
-  textarea { display: block; width: 100%; box-sizing: border-box; height: 30px; min-height: 30px; max-height: 150px; margin: 0; padding: 4px; border: 0; outline: 0; resize: none; font: inherit; color: var(--ink); background: transparent; scrollbar-width: none; transition: min-height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1), max-height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  textarea { display: block; width: 100%; box-sizing: border-box; height: 30px; min-height: 30px; max-height: 150px; margin: 0; padding: 4px; border: 0; outline: 0; resize: none; font: inherit; color: var(--ink); background: transparent; scrollbar-width: none; }
   textarea::placeholder { color: var(--soft); }
   .tools { position: absolute; left: 12px; right: 12px; bottom: 7px; height: 34px; display: flex; align-items: center; gap: 6px; }
   /* The token meter, the desktop app's memory ring (ui/memory_bar/memory_bar.css; drawn by
@@ -195,16 +195,9 @@
   .model { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 6px 0 4px; border: 0; border-radius: 10px; background: transparent; color: var(--ink); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: background-color 0.2s ease, opacity 0.25s ease; }
   .model:hover { background: var(--hover); }
   .model svg { width: 14px; height: 14px; color: rgba(90, 90, 90, 0.65); }
-  /* A task running, as the app's chat box then (ui/chat_input/chat_input.css): the box is
-     locked and folds to one slim row, the row kept for the tools closing on the app's
-     0.34 s curve, so Model and the orb sit in the text's line (a draft of many lines
-     folds the same way); the Model button holds still, dimmed. */
-  form.agent-active { padding-bottom: 7px; }
-  form.agent-active textarea { min-height: 34px; max-height: 34px; transition: height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1), min-height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1), max-height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1); }
-  form.agent-active textarea::placeholder { color: transparent; }
-  /* Opening again, the text shows once the box is past the tools' row (sidepanel.js
-     restoreIdle): folded, the Model button sits under the text's line. */
-  form.opening textarea, form.opening textarea::placeholder { color: transparent; }
+  /* A task running, as the app's chat box then (ui/chat_input/chat_input.css): the box
+     keeps its size and is only locked: the text read-only (sidepanel.js lockBox), the
+     Model button dimmed and still. */
   form.agent-active .model { opacity: 0.45; pointer-events: none; }
   /* The orbs, the desktop app's own: the grey send orb (send_button.html) and, while a
      task runs, the glowing stop orb (pc_button.html), overlaid on one slot and
@@ -298,7 +291,7 @@
   /* While a task runs the picker holds still, as the app's does. */
   .strip.active .pick-option { pointer-events: none; }
   @media (prefers-reduced-motion: reduce) {
-    #messages, form, textarea, .orb iframe, .strip, .pick-option, .pick-chev, .pick-tick, .tool-box, .sphere, #scan-view { transition: none !important; }
+    #messages, .orb iframe, .strip, .pick-option, .pick-chev, .pick-tick, .tool-box, .sphere, #scan-view { transition: none !important; }
     .pick-option.picked > svg { animation: none; }
     .sphere > canvas, .tool .logo > *, .tool.out, .ask, .ask-options.out, .ask-answer, #scan .scan-line { animation: none !important; }
     .sphere > canvas.leaving, .tool .logo > .out, .tool.out, .ask-options.out { visibility: hidden; }
