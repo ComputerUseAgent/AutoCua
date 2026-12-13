@@ -10,7 +10,7 @@
 .chat-turn {
     --bl-pad-x: clamp(12px, 1.4vw, 16px);
     --bl-pad-y: clamp(8px, 1vw, 12px);
-    --bl-cut: 15%;                           /* it stops short of the right side (the user's message side) */
+    --bl-cut: 10%;                           /* it stops short of the right side (the user's message side) */
     --tf-icon: 24px;                         /* logo size — keep == ICON in agent.js */
     --tf-gap: clamp(10px, 1.9vh, 13px);      /* line-segment length / space between logos */
     --tr-label-h: calc(clamp(9.5px, 0.95vw, 11.5px) * 1.2);   /* the "Tool response" line */
