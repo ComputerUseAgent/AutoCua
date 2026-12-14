@@ -5,7 +5,9 @@
 // goes, with the app's stop orb, and the round head of the app's terminal mode is under
 // the message, with what the agent does in a box on its right (loading at first, then
 // thinking, or the tool it called); at the end the agent's reply comes in on the left and the head goes, or the
-// head goes and its question grows in that box, on the left. Under the text, the app's
+// head goes and its question grows in that box, on the left; one with options is asked in
+// a box that grows up out of the chat box instead, the chat box locked till it is answered
+// (askUp). Under the text, the app's
 // token meter. Each chat is saved in the app, and History brings one back. Scan shows
 // the page as the extension's scanner reads it, in a view of its own over the chat; Scan
 // again goes back to the chat.
@@ -502,8 +504,10 @@ const toEnd = (x) => {
 // when it gave some, HTML the app made from the agent's Markdown, ui/markdown.py): the head
 // goes, fading where it was, and its box takes the replies' line on the left, with the
 // tool that asked in it saying it waits for your reply, shining, for as long as it waits
-// (owner), and the question growing under them. The chat box opens for the answer (send):
-// what is typed there, or an option clicked. At most three options show, as in the app.
+// (owner). With no options (ask_user) the question grows under them and the chat box
+// opens for the answer (send). With options (user_choice) it is asked in a box that grows
+// up out of the chat box (askUp), as in the app, and comes into this one with its answer
+// (answer). At most three options show, as in the app.
 const WAITING = "Waiting for your reply";
 const askIn = ({ question, options: given }) => {
   sphereLast();
@@ -514,23 +518,11 @@ const askIn = ({ question, options: given }) => {
   const canvas = s.row.querySelector(":scope > canvas");
   const head = s.head;
   s.head = null;
-  const q = make("div", "ask");
-  q.append(make("div", "ask-question md", { innerHTML: String(question || "") }));
   const options = (Array.isArray(given) ? given : []).map(String).filter((o) => o.trim()).slice(0, 3);
-  if (options.length) {
-    const list = make("div", "ask-options");
-    options.forEach((html, i) => {
-      const b = make("button", "ask-option", { type: "button" });
-      const words = make("span", "text md", { innerHTML: html });
-      b.append(make("span", "num", { textContent: String(i + 1) }), words);
-      if (i === 0) b.append(make("span", "tag", { textContent: "Recommended" }));
-      // A link in the option opens its page, and answers nothing.
-      b.addEventListener("click", (e) => {
-        if (!e.target.closest("a")) send(words.textContent.trim(), html);
-      });
-      list.append(b);
-    });
-    q.append(list);
+  let q = null;
+  if (!options.length) {
+    q = make("div", "ask");
+    q.append(make("div", "ask-question md", { innerHTML: String(question || "") }));
   }
   glide(() => {
     s.asking = true;
@@ -543,11 +535,12 @@ const askIn = ({ question, options: given }) => {
       const line = s.say.lastElementChild;
       if (line) window.ToolLogo.shine(line);
     }, window.ToolLogo.LINE_MS);
-    box.append(q);
+    if (q) box.append(q);
     box.classList.add("on", "asking");
     toEnd(box);
   }, [box]);
   reveal(box, from);
+  if (options.length) askUp(String(question || ""), options);
   setTimeout(() => {
     if (head) head.dispose();
     canvas?.remove();
@@ -555,28 +548,30 @@ const askIn = ({ question, options: given }) => {
 };
 
 // The answer (send): under the question on the app's rounded L line (an option as the
-// app's Markdown made it, what was typed as it was typed). The box stays where it is with
-// the two, on the replies' line, the tool that asked and its line going (it waits no
-// more), and the task goes on: the head comes back under them with a new box, loading
-// first as at any task's start, as the app's ask box stays above its tool box and the
-// run's bot.
+// app's Markdown made it, what was written as it was written). A question asked in the
+// strip's box comes into this one with it, as that box goes, quickly (askDown). The box
+// stays where it is with the two, on the replies' line, the tool that asked and its line
+// going (it waits no more), and the task goes on: the head comes back under them with a
+// new box, loading first as at any task's start, as the app's ask box stays above its
+// tool box and the run's bot.
 const answer = (value, html) => {
   const s = sphere;
   const box = s.box;
   const from = box.offsetHeight;
   const a = html == null ? make("div", "ask-answer", { textContent: value }) : make("div", "ask-answer md", { innerHTML: html });
-  const q = box.querySelector(".ask");
+  let q = box.querySelector(".ask");
+  const also = q ? [box, q] : [box];
+  if (!q) {
+    q = make("div", "ask");
+    q.append(make("div", "ask-question md", { innerHTML: pop ? pop.question : "" }));
+  }
   const tool = box.querySelector(".tool");
-  const options = box.querySelector(".ask-options");
+  askDown(true);
   glide(() => {
     clearInterval(s.spin);
-    if (options) {
-      options.style.top = `${options.offsetTop}px`;
-      options.classList.add("out");
-      setTimeout(() => options.remove(), 200);
-    }
     tool.classList.add("out");
     setTimeout(() => tool.remove(), 200);
+    if (!q.isConnected) box.append(q);
     q.append(a);
     box.classList.replace("asking", "asked");
     messages.insertBefore(box, s.row);
@@ -584,8 +579,141 @@ const answer = (value, html) => {
     newBox(s);
     showTool({ name: LOADING });
     messages.scrollTop = endOf();
-  }, [box, q]);
+  }, also);
   reveal(box, from);
+};
+
+// A question with options, asked as the app asks it (ui/chat_input/popup/popup.tsx): a
+// box that grows up out of the chat box, the strip's row folding away as it comes, with
+// the question on top, the options under it (Recommended on the first), a 4th row to
+// write your own answer in, ready to type in at once, and Submit under them (owner,
+// 2026-12-14). A click picks a row, as do the keys 1 to 4 (Space on the row with the
+// focus); Submit, or Enter, sends it (send): the box holds still till the app has it,
+// then goes, quickly (askDown), and the question and the answer come into the chat
+// (answer). Not sent, it stays up. Meanwhile the chat box is locked: its text read-only
+// and no send orb. `pop`: the box while it is up, with the question for the chat.
+const ASK_FAST = 120; // the box going: quick, as the app's (owner: fast, not a slide)
+let pop = null;
+const slideH = (el, from, to, ms, hold = false) => el.animate(
+  [{ height: `${from}px`, opacity: from ? 1 : 0, overflow: "hidden" }, { height: `${to}px`, opacity: to ? 1 : 0, overflow: "hidden" }],
+  { duration: still() ? 0 : ms, easing: EASE, fill: hold ? "forwards" : "none" });
+const askUp = (question, options) => {
+  askDown(false);
+  const el = make("div", "ask-pop", { tabIndex: -1 });
+  el.setAttribute("role", "group");
+  el.setAttribute("aria-label", "The agent asks you");
+  if (question.trim()) el.append(make("div", "ask-pop-q md", { innerHTML: question }));
+  const list = make("div", "ask-pop-options");
+  list.setAttribute("role", "radiogroup");
+  list.setAttribute("aria-label", "Your answer");
+  const own = options.length + 1;
+  const input = make("textarea", "", { rows: 1, placeholder: "Your opinion" });
+  input.setAttribute("aria-label", "Your opinion");
+  const submit = make("button", "ask-pop-submit", { type: "button", textContent: "Submit", disabled: true });
+  const rows = [...options, null].map((html, i) => {
+    const r = make("div", "ask-option" + (html == null ? " own" : ""), { tabIndex: html == null ? -1 : 0 });
+    r.setAttribute("role", "radio");
+    r.setAttribute("aria-checked", "false");
+    r.dataset.row = String(i + 1);
+    r.append(make("span", "num", { textContent: String(i + 1) }));
+    if (html == null) r.append(input);
+    else r.append(make("span", "text md", { innerHTML: html }));
+    if (i === 0 && html != null) r.append(make("span", "tag", { textContent: "Recommended" }));
+    return r;
+  });
+  let picked = 0;
+  const ready = () => picked > 0 && (picked !== own || input.value.trim() !== "");
+  const choose = (n) => {
+    picked = n;
+    rows.forEach((r, i) => {
+      r.classList.toggle("selected", i + 1 === n);
+      r.setAttribute("aria-checked", i + 1 === n ? "true" : "false");
+    });
+    submit.disabled = !ready();
+  };
+  rows.forEach((r, i) => r.addEventListener("click", (e) => {
+    if (e.target.closest("a")) return; // a link in an option opens its page, and picks nothing
+    choose(i + 1);
+    if (i + 1 === own) input.focus();
+  }));
+  // The own row grows with its lines, up to three (its CSS max-height), then scrolls.
+  const grow = () => {
+    input.style.height = "auto";
+    input.style.height = `${input.scrollHeight}px`;
+  };
+  input.addEventListener("input", () => {
+    grow();
+    choose(own);
+  });
+  const go = () => {
+    if (!ready() || run) return;
+    if (picked === own) send(input.value.trim(), null, false);
+    else send(rows[picked - 1].querySelector(".text").textContent.trim(), options[picked - 1]);
+  };
+  submit.addEventListener("click", go);
+  // Enter sends; Alt or Shift+Enter in the own row is a new line there (put in here, so
+  // every web engine does the same).
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (!(e.altKey || e.shiftKey)) go();
+      else if (e.target === input) {
+        input.setRangeText("\n", input.selectionStart, input.selectionEnd, "end");
+        grow();
+        choose(own);
+      }
+      return;
+    }
+    if (e.target === input) return; // typing in the own row
+    if (e.key === " " && e.target.dataset.row) {
+      e.preventDefault();
+      choose(Number(e.target.dataset.row));
+      return;
+    }
+    const n = Number(e.key);
+    if (n >= 1 && n <= own) {
+      e.preventDefault();
+      choose(n);
+      if (n === own) input.focus();
+    }
+  });
+  list.append(...rows);
+  const foot = make("div", "ask-pop-foot");
+  foot.append(submit);
+  el.append(list, foot);
+  // Up: the box opens while the row folds, both at once, so the strip grows in one move,
+  // the chat keeping its end in view meanwhile (holdEnd), so the line that waits stays.
+  const row = strip.querySelector(":scope > .pick-row");
+  openStrip(false);
+  const rowH = row.getBoundingClientRect().height;
+  holdEnd();
+  strip.prepend(el);
+  strip.classList.add("asking");
+  slideH(el, 0, el.getBoundingClientRect().height, SLIDE_MS);
+  slideH(row, rowH, 0, SLIDE_MS);
+  pop = { el, question };
+  text.disabled = true;
+  tell(sendFrame, "sendbtn:hide");
+  input.focus({ preventScroll: true });
+};
+// The box goes: answered, quickly, its row coming back meanwhile; New chat or another
+// chat, at once. The chat box opens again, unless the answer's task runs now.
+const askDown = (animate) => {
+  const p = pop;
+  if (!p) return;
+  pop = null;
+  const row = strip.querySelector(":scope > .pick-row");
+  strip.classList.remove("asking");
+  if (!run) {
+    text.disabled = false;
+    tell(sendFrame, "sendbtn:show");
+  }
+  if (!animate || still()) return p.el.remove();
+  holdEnd();
+  p.el.classList.add("closing");
+  slideH(row, 0, row.getBoundingClientRect().height, ASK_FAST);
+  const end = () => p.el.remove();
+  slideH(p.el, p.el.getBoundingClientRect().height, 0, ASK_FAST, true).finished.then(end, end);
 };
 
 // The chat: the messages sent on the right in the purple bubble, the agent's replies on
@@ -677,17 +805,18 @@ const lockBox = (stopOrb = true) => {
 // And open again, as the app's when its run ends (restoreIdle, agentComplete): the stop
 // orb of a task that ran pops away (gone already after a Stop; one that never started
 // fades with its frame, as the app's) and the send orb comes back. The box takes the
-// keys again, unless a menu's key box has them.
+// keys again, unless a menu's key box has them. A question waiting in the strip's box
+// (askUp) keeps it locked, with no send orb, till it is answered.
 const restoreIdle = (started = true) => {
   holdEnd();
-  text.disabled = false;
+  text.disabled = !!pop;
   scanBtn.disabled = scanBtn.classList.contains("scanning");
   form.classList.remove("agent-active");
   strip.classList.remove("active");
   if (started) tell(stopFrame, "pcbtn:vanish");
-  tell(sendFrame, "sendbtn:show");
+  if (!pop) tell(sendFrame, "sendbtn:show");
   fit();
-  if (!document.activeElement?.closest(".menu")) text.focus();
+  if (!pop && !document.activeElement?.closest(".menu")) text.focus();
 };
 
 // The task's end (`s`, the app's status, null when the app is gone): the box opens,
@@ -762,15 +891,17 @@ const stopRun = (mine = run) => {
 };
 
 // A message taken back before it went: the box opens with it back in it, its bubble and
-// the head go, and a chat left empty shows its hint again.
+// the head go, and a chat left empty shows its hint again. An answer's question stays up.
 const unsend = (mine) => {
   run = null;
   mine.gone = true;
   clearTimeout(mine.timer);
   clearTimeout(mine.toolTimer);
   restoreIdle(false);
-  mine.bubble?.remove();
-  sphereOff();
+  if (mine.bubble) {
+    mine.bubble.remove();
+    sphereOff();
+  }
   if (!messages.querySelector(":scope > .msg, :scope > .note, :scope > .tool-box")) messages.prepend(hint);
   if (!text.value) {
     text.value = mine.back;
@@ -846,6 +977,7 @@ const afterDying = async (mine) => {
 // shows.
 const clearChat = () => {
   letGo();
+  askDown(false);
   closeScan();
   session = null;
   chatNo++;
@@ -1037,14 +1169,15 @@ const showChat = (c) => {
   window.showMemoryBar();
 };
 
-// A message sent: what is typed in the box, or an option of the question the last task
-// ended on (`html`, the option as the app made it; what the box had then is kept for
-// after). While that question is up, the message is its answer, which goes under it
+// A message sent: what is typed in the box (`typed`), or the answer given in the strip's
+// box to the question the last task ended on (askUp): an option (`html`, the option as the
+// app made it) or what was written in its own row; what the box had then is kept for
+// after. While that question is up, the message is its answer, which goes under it
 // (answer) instead of into a bubble, once the app has it: not sent, the question stays
 // up, and the box gets back what it had. The token meter shows from the chat's first
 // message, as the app's does. A task let go of still ending, the message waits for it
 // (afterDying), the box locked as for a task.
-const send = (value, html) => {
+const send = (value, html, typed = html == null) => {
   if (run) return; // the box is locked while a task runs
   const chosen = providers.find((x) => x.id === pick?.provider);
   if (chosen && !chosen.ready) {
@@ -1055,7 +1188,7 @@ const send = (value, html) => {
     note("Pick a model first.");
     return;
   }
-  const draft = html == null ? "" : text.value;
+  const draft = typed ? "" : text.value;
   const answering = !!sphere?.asking;
   let bubble = null;
   if (!answering) {
@@ -1064,7 +1197,7 @@ const send = (value, html) => {
   }
   text.value = "";
   window.showMemoryBar();
-  const mine = (run = newRun({ draft, bubble, back: html == null ? value : draft, held: answering ? 0 : performance.now() + TOOL_HOLD_MS }));
+  const mine = (run = newRun({ draft, bubble, back: typed ? value : draft, held: answering ? 0 : performance.now() + TOOL_HOLD_MS }));
   const msg = { type: "chat", text: value, provider: pick?.provider || null, model: pick?.model || null, speed };
   lockBox();
   afterDying(mine).then(() => {
@@ -1088,7 +1221,7 @@ const send = (value, html) => {
       run = null;
       restoreIdle(false);
       if (mine.no === chatNo) {
-        text.value = html == null ? value : draft;
+        text.value = typed ? value : draft;
         fit();
         note(`Not sent: ${r.ok ? "no answer from the app" : r.error}`);
         if (!answering) sphereOff();
@@ -1108,6 +1241,7 @@ const send = (value, html) => {
 };
 form.addEventListener("submit", (e) => {
   e.preventDefault();
+  if (pop) return; // locked: the question in the strip is answered there
   const value = text.value.trim();
   if (value) send(value);
 });

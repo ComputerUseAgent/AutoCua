@@ -73,27 +73,18 @@
   @keyframes roll-out { to { opacity: 0; transform: translateY(-8px); } }
   /* A task that ended on a question: the head gone, the box on the replies' line on the
      left (as wide as a reply at most), the tool that asked in its row saying it waits for
-     your reply, and the question under it with its options (the app's answer box's rows,
-     ui/chat_input/popup/popup.css: a number, the option, Recommended on the
-     first); the chat box opens for the answer. Answered, the box stays where it is with
-     the question and the answer, its row gone, and the head comes back under it with a
-     new box. */
+     your reply, and, with no options, the question under it, the chat box open for the
+     answer. One with options is asked in the strip's box instead (.ask-pop below).
+     Answered, the box stays where it is with the question and the answer, its row gone,
+     and the head comes back under it with a new box. */
   .tool-box.asking, .tool-box.asked { flex: none; width: 90%; }
-  .tool-box.asking { padding-bottom: 12px; }
+  .tool-box.asking:has(> .ask) { padding-bottom: 12px; }
   .tool-box.asking .ask { padding: 6px 0 0 7px; }
   .tool-box.asked { padding: 9px 12px 12px; }
   .ask { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; animation: fade-in 0.3s ease 0.06s both; }
   /* Answered, the box moves into the chat (sidepanel.js answer), which would play its
      fade again: the question stays as it is. */
   .tool-box.asked .ask { animation: none; }
-  .ask-options { display: flex; flex-direction: column; gap: 2px; margin: 8px -6px 0; }
-  .ask-options.out { position: absolute; left: 6px; right: 6px; margin: 0; pointer-events: none; animation: fade-out 0.2s ease both; }
-  .ask-option { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 32px; box-sizing: border-box; padding: 5px 8px 5px 6px; border: 0; border-radius: 10px; background: transparent; font: inherit; font-size: 12.5px; line-height: 1.4; color: rgba(30, 30, 30, 0.92); text-align: left; cursor: pointer; transition: background-color 0.15s ease; }
-  .ask-option:hover { background-color: rgba(0, 0, 0, 0.04); }
-  .ask-option:focus-visible { outline: none; box-shadow: inset 0 0 0 2px rgba(29, 158, 117, 0.3); }
-  .ask-option .num { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 600; color: rgba(0, 0, 0, 0.5); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14); }
-  .ask-option .text { flex: 1; min-width: 0; overflow-wrap: break-word; }
-  .ask-option .tag { flex: none; padding: 2px 8px; border-radius: 999px; background-color: rgba(29, 158, 117, 0.1); color: #168a66; font-size: 10.5px; font-weight: 600; }
   /* The question and its answer, as the app's ask box has them (ui/container/ask/
      ask.css): the answer under the question, indented, on a rounded L line. */
   .ask-question { min-width: 0; color: rgba(40, 40, 40, 0.92); }
@@ -205,6 +196,8 @@
   .orb iframe { position: absolute; top: 50%; left: 50%; width: 72px; height: 72px; transform: translate(-50%, -50%); border: 0; background: transparent; pointer-events: none; transition: opacity 0.3s cubic-bezier(0.25, 0.8, 0.25, 1); }
   #stop-orb { opacity: 0; }
   form.agent-active #orb { opacity: 0; }
+  /* A question waiting in the strip's box (sidepanel.js askUp): the box is locked, with no orb. */
+  .strip.asking + form #orb { opacity: 0; }
   form.agent-active #stop-orb { opacity: 1; }
   .orb-hit { position: absolute; top: 50%; left: 50%; z-index: 1; width: 42px; height: 42px; transform: translate(-50%, -50%); margin: 0; padding: 0; border: 0; border-radius: 50%; background: transparent; outline: none; cursor: pointer; }
   /* The AI provider, a small rounded box, first in the top row. Its list drops below the
@@ -286,11 +279,45 @@
   @keyframes pickPop { 0% { transform: scale(0.7); } 100% { transform: scale(1); } }
   /* While a task runs the picker holds still, as the app's does. */
   .strip.active .pick-option { pointer-events: none; }
+  /* A question with options (sidepanel.js askUp), as the app's (ui/chat_input/popup/
+     popup.css): the strip grows up out of the chat box with it, its row folded away, one
+     white surface with the strip's line and round top. The question on top, the options
+     under it in thin rounded boxes (a number, the option, Recommended on the first), the
+     4th a box to write your own answer in, and Submit in the middle under them. Picked, a
+     row takes the green tint, its line turns green and its number fills in. Its sides
+     even: the strip's right padding is 4 px more, for the picker's marks. It takes no
+     clicks while the answer goes, nor while it goes. */
+  .strip.asking .pick-row { height: 0; opacity: 0; overflow: hidden; pointer-events: none; }
+  .ask-pop { display: flex; flex-direction: column; gap: 8px; margin-right: -4px; overflow: hidden; color: #1a1a1a; outline: none; }
+  .ask-pop > * { flex-shrink: 0; }
+  .ask-pop > :first-child { margin-top: 11px; }
+  .ask-pop > :last-child { margin-bottom: 8px; }
+  .ask-pop.closing, .strip.active .ask-pop { pointer-events: none; }
+  .ask-pop .md code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .ask-pop-q { max-height: 30vh; overflow-y: auto; padding: 0 6px 0 4px; font-size: 13px; font-weight: 600; line-height: 1.5; color: rgba(40, 40, 40, 0.92); overflow-wrap: anywhere; }
+  .ask-pop-options { display: flex; flex-direction: column; gap: 6px; }
+  .ask-option { display: flex; align-items: center; gap: 10px; min-height: 34px; box-sizing: border-box; padding: 5px 10px 5px 7px; border: 1px solid rgba(0, 0, 0, 0.1); border-radius: 10px; font-size: 12.5px; line-height: 1.4; color: rgba(30, 30, 30, 0.92); cursor: pointer; user-select: none; transition: background-color 0.15s ease, border-color 0.15s ease; }
+  .ask-option:hover { background-color: rgba(0, 0, 0, 0.03); }
+  .ask-option.selected { background-color: rgba(29, 158, 117, 0.08); border-color: rgba(29, 158, 117, 0.55); }
+  .ask-option:focus-visible { outline: none; border-color: rgba(29, 158, 117, 0.55); }
+  .ask-option .num { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 600; color: rgba(0, 0, 0, 0.5); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14); transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease; }
+  .ask-option.selected .num { background-color: #1d9e75; color: #fff; box-shadow: none; }
+  .ask-option .text { flex: 1; min-width: 0; overflow-wrap: break-word; }
+  .ask-option .tag { flex: none; padding: 2px 8px; border-radius: 999px; background-color: rgba(29, 158, 117, 0.1); color: #168a66; font-size: 10.5px; font-weight: 600; }
+  /* The own row: a text box that grows with its lines (askUp) up to three, then scrolls. */
+  .ask-option.own { cursor: text; }
+  .ask-option.own textarea { flex: 1; width: auto; min-width: 0; height: auto; min-height: 0; max-height: calc(3 * 1.4em); padding: 0; line-height: 1.4; color: inherit; overflow-y: auto; user-select: text; }
+  .ask-option.own textarea::placeholder { color: rgba(0, 0, 0, 0.38); }
+  .ask-pop-foot { display: flex; justify-content: center; }
+  .ask-pop-submit { height: 26px; min-width: 60px; padding: 0 12px; box-sizing: border-box; border: 0; border-radius: 8px; background-color: #1a1a1a; color: #fff; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; transition: background-color 0.15s ease, color 0.15s ease; }
+  .ask-pop-submit:hover:not(:disabled) { background-color: #333; }
+  .ask-pop-submit:disabled { background-color: rgba(0, 0, 0, 0.06); color: rgba(0, 0, 0, 0.3); cursor: default; }
+  .ask-pop-submit:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(29, 158, 117, 0.35); }
   @media (prefers-reduced-motion: reduce) {
     #messages, .orb iframe, .strip, .pick-option, .pick-chev, .pick-tick, .tool-box, .sphere, #scan-view { transition: none !important; }
     .pick-option.picked > svg { animation: none; }
-    .sphere > canvas, .tool .logo > *, .tool.out, .ask, .ask-options.out, .ask-answer, #scan .scan-line { animation: none !important; }
-    .sphere > canvas.leaving, .tool .logo > .out, .tool.out, .ask-options.out { visibility: hidden; }
+    .sphere > canvas, .tool .logo > *, .tool.out, .ask, .ask-answer, #scan .scan-line { animation: none !important; }
+    .sphere > canvas.leaving, .tool .logo > .out, .tool.out { visibility: hidden; }
     .memory-ring.compressing .memory-ring-arc { animation: none; opacity: 0.5; }
   }
 </style>
