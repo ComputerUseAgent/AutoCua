@@ -36,6 +36,7 @@
     };
     var OUT = 700;                             // out from behind the bar, till half shows
     var BACK = 450;                            // back behind it
+    var FADE = 250;                            // in as it starts out, away as it ends back
     var WAKE_AT = 320, WAKE = 600;             // the eyes open (the splash's hero's)
     var BLINK_AT = 1120, BLINK = 300;          // and blink
     var REST_AT = 1500;                        // then it stays (a fresh chat) or goes back
@@ -308,6 +309,9 @@
         var back = p.bot.animate([{ transform: at }, { transform: HIDDEN }],
                                  { duration: BACK, easing: EASE_IN, fill: 'forwards' });
         anims.push(back);
+        // and fades away as it ends there, so it never goes all at once (out)
+        anims.push(p.bot.animate([{ opacity: 1 }, { opacity: 0 }],
+                                 { delay: BACK - FADE, duration: FADE, easing: 'ease-in', fill: 'forwards' }));
         back.onfinish = function () { gone(p); };
     }
 
@@ -367,6 +371,9 @@
         glide = p.bot.animate([{ transform: HIDDEN }, { transform: 'none' }],
                               { duration: OUT, easing: EASE_SETTLE });
         anims.push(glide);
+        // Its half behind the bar shows blurred through it (left_bar.css): it
+        // fades in as it starts out, so it is never there all at once.
+        anims.push(p.bot.animate([{ opacity: 0 }, { opacity: 1 }], { duration: FADE, easing: 'ease-out' }));
         anims.push(wake(p.eyes));
         timer = setTimeout(function () {
             if (stay) landed(p);
