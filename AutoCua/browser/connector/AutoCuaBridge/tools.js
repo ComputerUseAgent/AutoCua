@@ -308,6 +308,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   toolsReopenedTabs.delete(tabId);
   toolsOpenedBy.delete(tabId);
   toolsFreshTabs.delete(tabId);
+  if (toolsGiven === tabId) toolsGiven = null;
   for (const done of [...(toolsLoadWaiters.get(tabId) || [])]) done(false);
   toolsLoadWaiters.delete(tabId);
   toolsDialogGone(tabId);
@@ -1501,7 +1502,71 @@ async function toolsAgentTabs() {
       }
     }
   }
-  return tabs.filter((t) => mine.has(t.id));
+  return tabs.filter((t) => mine.has(t.id)).map((t) => (t.id === toolsGiven ? { ...t, given: true } : t));
+}
+
+/// The side panel's Include tab (sidepanel.js, background.js include_tab): the tab the
+/// person has on show in the panel's window, one of theirs outside the AutoCua group,
+/// goes into the group, so an agent may take it, and the next task starts in it (owner,
+/// 2026-12-14: "user is working in now, want AI to continue on this one"). Only that tab
+/// moves. A pinned tab is unpinned (a group takes none), a tab in a group of theirs
+/// leaves it, and a new tab of theirs stays in (toolsGuard). It is the given tab
+/// (toolsGiven) till an agent puts it on show (toolsActivate) or it closes:
+/// toolsAgentTabs says so, and browser.rs start() drives it from a run's first step.
+/// One at a time: the last one given. Its page waves as it goes in (toolsIncludeWave).
+let toolsGiven = null;
+
+async function toolsInclude(windowId) {
+  const [tab] = await chrome.tabs.query({ active: true, windowId });
+  if (!tab) throw new Error("no tab on show in this window");
+  if (String(tab.url || tab.pendingUrl || "").startsWith(chrome.runtime.getURL(""))) {
+    throw new Error("open a web page in this window first");
+  }
+  // its picture is taken meanwhile: the tab strip is not in it
+  const shot = toolsIncludeShot(tab.id, windowId);
+  toolsFreshTabs.delete(tab.id);
+  await toolsTabEdit(async () => {
+    const now = await chrome.tabs.get(tab.id);
+    if (now.pinned) await chrome.tabs.update(tab.id, { pinned: false });
+    if (now.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE) return;
+    const group = await chrome.tabGroups.get(now.groupId).catch(() => null);
+    if (!group || group.title !== TOOLS_GROUP_TITLE) await chrome.tabs.ungroup(tab.id);
+  });
+  toolsGroup(tab.id);
+  await toolsGrouping;
+  const now = await chrome.tabs.get(tab.id);
+  const group = now.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE ? null
+    : await chrome.tabGroups.get(now.groupId).catch(() => null);
+  if (!group || group.title !== TOOLS_GROUP_TITLE) throw new Error("the tab could not go into the AutoCua group");
+  toolsGiven = tab.id;
+  shot.then((pic) => pic && toolsIncludeWave(tab.id, pic)).catch(() => {});
+  return { id: tab.id };
+}
+
+/// The page given, as the person sees it, or null when there is no picture of it in time
+/// (Chrome's own pages give none) or the tab is no longer on show. Chrome takes two such
+/// pictures a second (measured: a third is refused for
+/// MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND), so one refused is asked again once, a
+/// second later.
+function toolsIncludeShot(tabId, windowId) {
+  const take = async () => {
+    if (!(await chrome.tabs.get(tabId)).active) return null;
+    return chrome.tabs.captureVisibleTab(windowId, { format: "jpeg", quality: 92 });
+  };
+  return Promise.race([
+    take().catch(() => toolsSleep(1000).then(take)).catch(() => null),
+    toolsSleep(2500).then(() => null),
+  ]);
+}
+
+/// The wave of the app's chat box (ui/chat_input/chat_input.tsx PairWave) over the page
+/// given, up from its bottom right, by the panel's chat box (tab_wave.js, with the
+/// library in wave_lib.js). Decoration: a page the extension may not script (Chrome's
+/// own, the Web Store) has none.
+async function toolsIncludeWave(tabId, pic) {
+  const target = { tabId };
+  await chrome.scripting.executeScript({ target, files: ["wave_lib.js", "tab_wave.js"], injectImmediately: true });
+  await chrome.scripting.executeScript({ target, func: (p) => self.AutoCuaTabWave(p), args: [pic], injectImmediately: true });
 }
 
 /// browser.rs open_tab_impl(): a tab in the background, so the browser stays where the
@@ -1532,6 +1597,7 @@ async function toolsActivate(tabId, waitLoad, line, full) {
     await toolsNotWholeScreen(await chrome.windows.get(tab.windowId).catch(() => null), true);
   }
   toolsOurs.set(tabId, line || toolsOurs.get(tabId) || null);
+  if (toolsGiven === tabId) toolsGiven = null; // taken (toolsInclude)
   toolsGroup(tabId);
   toolsRing(toolsOurs.get(tabId), tabId);
   if (!toolsUnreachable(tab.url || tab.pendingUrl)) await toolsAttach(tabId).catch(() => {});

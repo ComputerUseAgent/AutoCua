@@ -325,6 +325,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return true; // sendResponse is called later
 });
 
+// ============================================================ Include tab (sidepanel.js)
+
+// The side panel's Include tab: the tab on show in the panel's window goes into the
+// AutoCua group, for the agent (tools.js toolsInclude). Only this extension's own pages
+// may ask.
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || msg.type !== "include_tab") return false;
+  if (sender.id !== chrome.runtime.id || !String(sender.url || "").startsWith(chrome.runtime.getURL(""))) return false;
+  toolsInclude(Number(msg.windowId)).then(
+    (result) => sendResponse({ ok: true, result }),
+    (e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
+  return true; // sendResponse is called later
+});
+
 // ============================================================ Scan (sidepanel.js)
 
 // The side panel's Scan button: scan the page beside the panel with the extension's own

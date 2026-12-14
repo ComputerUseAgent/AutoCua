@@ -2770,7 +2770,7 @@ impl ScannerInner {
                 let id = t.get("id")?.as_i64()?;
                 let text = |k: &str| t.get(k).and_then(Value::as_str).unwrap_or("");
                 let url = if text("url").is_empty() { text("pendingUrl") } else { text("url") };
-                Some(json!({
+                let mut tab = json!({
                     "id": id.to_string(),
                     "url": url,
                     "title": text("title"),
@@ -2778,7 +2778,12 @@ impl ScannerInner {
                     "active": t.get("active").cloned().unwrap_or(Value::Bool(false)),
                     "windowId": t.get("windowId").cloned().unwrap_or(Value::Null),
                     "index": t.get("index").cloned().unwrap_or(Value::Null),
-                }))
+                });
+                // the tab the person gave the agent (tools.js toolsInclude): see start
+                if t.get("given").and_then(Value::as_bool) == Some(true) {
+                    tab["given"] = Value::Bool(true);
+                }
+                Some(tab)
             })
             .collect())
     }
@@ -2988,6 +2993,35 @@ impl ScannerInner {
                 alive = tab_in(&targets, self.tab_id.as_deref());
             } else if now.is_some() {
                 self.browser = now;
+            }
+        }
+        // Extension mode: the person gave the agent a tab of theirs (the side
+        // panel's Include tab, tools.js toolsInclude), so a run starts in it,
+        // on its first step: before a blank tab and before the tab the chat's
+        // last request drove, whose tabs come back all the same (owner,
+        // 2026-12-14). Not in parallel mode, where each agent has its own tab.
+        if self.tab_id.is_none() && self.bridged() && !self.single_tab {
+            let given = targets
+                .iter()
+                .find(|t| t.get("given").and_then(Value::as_bool) == Some(true))
+                .map(|t| {
+                    let url = t.get("url").and_then(Value::as_str).unwrap_or("");
+                    (target_id_of(t).to_string(), url.to_string())
+                })
+                .filter(|(id, _)| !id.is_empty());
+            if let Some((id, url)) = given {
+                if self.restore {
+                    // keep_tabs below drives it, as the chat's last tab
+                    match self.saved_tabs.iter().position(|(t, _)| *t == id) {
+                        Some(i) => self.saved_current = i,
+                        None => {
+                            self.saved_tabs.push((id, url));
+                            self.saved_current = self.saved_tabs.len() - 1;
+                        }
+                    }
+                } else if self.bind(&id, false).is_ok() {
+                    alive = true;
+                }
             }
         }
         // A follow-up request in the same chat: its tabs back as the last

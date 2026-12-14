@@ -186,6 +186,26 @@
      keeps its size and is only locked: the text read-only (sidepanel.js lockBox), the
      Model button dimmed and still. */
   form.agent-active .model { opacity: 0.45; pointer-events: none; }
+  /* Include tab (sidepanel.js), right of the Model button: the tab on show goes into the
+     AutoCua group for the agent. Off, as the Model button; on (the tab on show is in the
+     group) it is green, Tab included with a tick, and takes no clicks. Dimmed and still
+     while a task runs, as the Model button. Where its words do not fit, a narrow panel or
+     a long model name, it is its icon alone (.tight, sidepanel.js fitInclude), and the
+     model's name keeps its one line. */
+  .include { display: inline-flex; align-items: center; gap: 5px; flex: 0 100 auto; min-width: 29px; height: 30px; padding: 0 8px 0 6px; border: 0; border-radius: 10px; background: transparent; color: var(--ink); font: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; cursor: pointer; user-select: none; transition: background-color 0.2s ease, color 0.2s ease, opacity 0.25s ease; }
+  .include span { overflow: hidden; }
+  .include.tight { gap: 0; padding: 0 7px; }
+  .include.tight span { display: none; }
+  .include:hover { background-color: rgba(0, 0, 0, 0.05); }
+  .include:focus-visible { outline: none; box-shadow: inset 0 0 0 2px rgba(29, 158, 117, 0.3); }
+  .include svg { width: 15px; height: 15px; flex-shrink: 0; color: rgba(90, 90, 90, 0.75); transition: color 0.2s ease; }
+  .include .include-tick, .include.done .include-plus { display: none; }
+  .include.done .include-tick { display: inline; }
+  .include.done { color: #1d9e75; background-color: rgba(29, 158, 117, 0.1); }
+  .include.done svg { color: #1d9e75; }
+  .include.popped svg { animation: pickPop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1); }
+  .include:disabled { cursor: default; pointer-events: none; }
+  .include:disabled:not(.done), form.agent-active .include { opacity: 0.45; pointer-events: none; }
   /* The orbs, the desktop app's own: the grey send orb (send_button.html) and, while a
      task runs, the glowing stop orb (pc_button.html), overlaid on one slot and
      crossfaded, so the one round shape reads as one orb changing. Their frames are big
@@ -314,8 +334,8 @@
   .ask-pop-submit:disabled { background-color: rgba(0, 0, 0, 0.06); color: rgba(0, 0, 0, 0.3); cursor: default; }
   .ask-pop-submit:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(29, 158, 117, 0.35); }
   @media (prefers-reduced-motion: reduce) {
-    #messages, .orb iframe, .strip, .pick-option, .pick-chev, .pick-tick, .tool-box, .sphere, #scan-view { transition: none !important; }
-    .pick-option.picked > svg { animation: none; }
+    #messages, .orb iframe, .strip, .pick-option, .pick-chev, .pick-tick, .include, .include svg, .tool-box, .sphere, #scan-view { transition: none !important; }
+    .pick-option.picked > svg, .include.popped svg { animation: none; }
     .sphere > canvas, .tool .logo > *, .tool.out, .ask, .ask-answer, #scan .scan-line { animation: none !important; }
     .sphere > canvas.leaving, .tool .logo > .out, .tool.out { visibility: hidden; }
     .memory-ring.compressing .memory-ring-arc { animation: none; opacity: 0.5; }
@@ -364,6 +384,7 @@
       <button class="model" id="model" type="button" aria-haspopup="listbox" aria-label="Model"><span id="model-name">Model</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg></button>
       <div class="menu up" id="model-menu" role="listbox" hidden></div>
     </div>
+    <button class="include" id="include" type="button" title="Put this tab in the AutoCua group: the agent works in it from your next task"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path class="include-plus" d="M12 12v5M9.5 14.5h5"/><path class="include-tick" d="M9 14.5l2 2 4-4"/></svg><span>Include tab</span></button>
     <div class="orb">
       <iframe id="orb" src="send_button.html" title="Send" scrolling="no" tabindex="-1"></iframe>
       <iframe id="stop-orb" src="pc_button.html" title="Stop" scrolling="no" tabindex="-1"></iframe>

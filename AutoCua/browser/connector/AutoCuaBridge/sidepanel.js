@@ -274,6 +274,65 @@ strip.querySelectorAll(".pick-option").forEach((row) => row.addEventListener("cl
 }));
 paintSpeed();
 
+// Include tab, right of the Model button (owner, 2026-12-14): the tab beside the panel,
+// the one on show in its window, goes into the AutoCua group for the agent, and the next
+// task starts in it (background.js include_tab, tools.js toolsInclude); its page waves
+// as it goes in. On (green, Tab included, with a tick) while the tab on show is one of
+// the group (tools.js TOOLS_GROUP_TITLE); off again for a tab that is not, a new one
+// say, which a click includes in its turn. Still while a task runs (lockBox), as the
+// Model button.
+const includeBtn = $("include");
+let panelWindow = null;
+let including = false;
+const paintInclude = async () => {
+  if (panelWindow === null) return;
+  const [tab] = await chrome.tabs.query({ active: true, windowId: panelWindow }).catch(() => []);
+  const group = tab && tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE
+    ? await chrome.tabGroups.get(tab.groupId).catch(() => null) : null;
+  const done = !!group && group.title === "AutoCua";
+  const mine = !tab || String(tab.url || tab.pendingUrl || "").startsWith(chrome.runtime.getURL(""));
+  includeBtn.classList.toggle("done", done);
+  includeBtn.disabled = done || mine || including;
+  includeBtn.lastElementChild.textContent = done ? "Tab included" : "Include tab";
+  fitInclude();
+};
+// Its icon alone (.tight) where its words do not fit or would push the model's name onto
+// a second line: a narrow panel, a long model name. Looked at again when either changes.
+const fitInclude = () => {
+  includeBtn.classList.remove("tight");
+  const words = includeBtn.lastElementChild;
+  if (words.scrollWidth > words.clientWidth + 0.5 || $("model-name").offsetHeight > 20) includeBtn.classList.add("tight");
+};
+new ResizeObserver(fitInclude).observe(includeBtn.parentElement);
+new ResizeObserver(fitInclude).observe($("model-name"));
+chrome.windows.getCurrent().then((w) => {
+  panelWindow = w.id;
+  paintInclude();
+}, () => {});
+chrome.tabs.onActivated.addListener(({ windowId }) => {
+  if (windowId === panelWindow) paintInclude();
+});
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+  if (tab.windowId === panelWindow && tab.active && ("groupId" in change || "url" in change)) paintInclude();
+});
+chrome.tabGroups.onUpdated.addListener((group) => {
+  if (group.windowId === panelWindow) paintInclude();
+});
+includeBtn.addEventListener("click", async () => {
+  if (includeBtn.disabled || panelWindow === null || form.classList.contains("agent-active")) return;
+  including = true;
+  includeBtn.disabled = true;
+  const r = await ask({ type: "include_tab", windowId: panelWindow });
+  including = false;
+  await paintInclude();
+  if (!r.ok) return note(`Include tab: ${r.error}`);
+  // its tick springs once, as the picker's mark
+  includeBtn.classList.remove("popped");
+  void includeBtn.offsetWidth;
+  includeBtn.classList.add("popped");
+  setTimeout(() => includeBtn.classList.remove("popped"), 450);
+});
+
 $("provider").addEventListener("click", () => openMenu($("provider-menu"), fillProviders));
 $("model").addEventListener("click", () => openMenu($("model-menu"), fillModels));
 // A click outside the menus closes them. Inside is read from the click's own path:
