@@ -76,6 +76,11 @@ declare global {
 // The slide: the composer's own curve and time (chat_input.css, 0.34s).
 const EASE = 'cubic-bezier(0.25, 0.8, 0.25, 1)';
 const TIME = 340;
+// The close is quick (owner, 2026-12-14): with the Agent screen open big
+// (live_view.js) the box going, the question coming into the chat and the
+// chat going down all move the big screen at once, and over a long slide
+// they showed fighting. What comes into the ask container with it comes as quickly.
+const FAST = 120;
 
 // What the box shows, kept outside React so a call made before the page is
 // drawn is not lost. Each show gets a new seq, so a new question starts with
@@ -99,8 +104,8 @@ const subscribe = (l: () => void) => {
 // there with its answer, or alone when the box goes without one. An
 // approval's command goes with it, under its reason.
 let held = '';
-const release = () => {
-    if (held) askAdd(held);
+const release = (time?: number) => {
+    if (held) askAdd(held, time);
     held = '';
 };
 
@@ -143,7 +148,7 @@ window.hideUserChoice = () => {
     waiting = false;
     // At once: a turn moved up right after takes the question along
     // (chat_input.js beginRun, a saved question's answer sent).
-    flushSync(release);
+    flushSync(() => release(FAST));
     if (state.choice && !state.closing) set({ choice: state.choice, closing: true });
 };
 // The slide down is over: the box goes, unless another question came meanwhile.
@@ -199,7 +204,7 @@ function PopupBox({ choice, closing }: { choice: Shown; closing: boolean }) {
         el.focus({ preventScroll: true });
     }, []);
 
-    // Down: the box closes while the row comes back, then it goes.
+    // Down, quickly: the box closes while the row comes back, then it goes.
     useLayoutEffect(() => {
         if (!closing) return;
         const el = box.current;
@@ -207,9 +212,9 @@ function PopupBox({ choice, closing }: { choice: Shown; closing: boolean }) {
         const { strip, row } = parts(el);
         const h = el.getBoundingClientRect().height;
         if (strip) strip.classList.remove('asking');
-        if (row) slide(row, 0, row.getBoundingClientRect().height);
+        if (row) slide(row, 0, row.getBoundingClientRect().height, false, FAST);
         const end = () => gone(choice.seq);
-        slide(el, h, 0, true).finished.then(end, end);
+        slide(el, h, 0, true, FAST).finished.then(end, end);
     }, [closing]);
 
     // An answer, of either kind: to the waiting run, up to the ask container
@@ -223,8 +228,8 @@ function PopupBox({ choice, closing }: { choice: Shown; closing: boolean }) {
             return;
         }
         post(n, text);
-        release();
-        askAnswer(shown);
+        release(FAST);
+        askAnswer(shown, FAST);
         document.dispatchEvent(new CustomEvent('userchoice:submit', { detail: { pick: n, text } }));
         window.hideUserChoice();
     };
@@ -347,14 +352,14 @@ function parts(el: HTMLElement) {
 
 // One height change of the slide, clipped while it runs. `hold` keeps the
 // end (the box at 0 until it goes); otherwise the CSS takes over at the end.
-function slide(el: HTMLElement, from: number, to: number, hold = false) {
+function slide(el: HTMLElement, from: number, to: number, hold = false, time = TIME) {
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     return el.animate(
         [
             { height: from + 'px', opacity: from ? 1 : 0, overflow: 'hidden' },
             { height: to + 'px', opacity: to ? 1 : 0, overflow: 'hidden' },
         ],
-        { duration: still ? 0 : TIME, easing: EASE, fill: hold ? 'forwards' : 'none' },
+        { duration: still ? 0 : time, easing: EASE, fill: hold ? 'forwards' : 'none' },
     );
 }
 

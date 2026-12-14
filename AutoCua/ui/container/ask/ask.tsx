@@ -10,9 +10,10 @@
 // use's request_access (the Mac's Agent screen). user_choice's
 // question shows in that box and comes here with its answer (or alone, when
 // the run stops first); ask_user's comes at once and its answer later:
-//   askAdd(question): a new question, HTML that ui/markdown.py made from the
-//     agent's Markdown, escaped there.
-//   askAnswer(answer): the user's answer to the last one.
+//   askAdd(question, time?): a new question, HTML that ui/markdown.py made
+//     from the agent's Markdown, escaped there.
+//   askAnswer(answer, time?): the user's answer to the last one.
+//   time: how long it slides in (the pop-up's quick close passes its own).
 // window.clearAsks(): empty it (chat_input.js resetChatUi: a new task, New
 // chat, another chat). A sent task's turn keeps its copy (chat_scroll.js
 // archiveLive).
@@ -51,12 +52,17 @@ const subscribe = (l: () => void) => {
     return () => { listeners.delete(l); };
 };
 
-export function askAdd(question: string) {
+// How long the next change slides.
+let next = TIME;
+export function askAdd(question: string, time = TIME) {
+    next = time;
     set([...asks, { question, answer: null }]);
 }
-export function askAnswer(answer: Answer) {
+export function askAnswer(answer: Answer, time = TIME) {
     const last = asks[asks.length - 1];
-    if (last && !last.answer) set([...asks.slice(0, -1), { ...last, answer }]);
+    if (!last || last.answer) return;
+    next = time;
+    set([...asks.slice(0, -1), { ...last, answer }]);
 }
 // At once, so the turn is measured without it right after (chat_scroll.js toLive).
 window.clearAsks = () => {
@@ -98,7 +104,7 @@ export function AskContainer() {
                 { height: from + 'px', opacity: from ? 1 : 0, overflow: 'hidden' },
                 { height: to + 'px', opacity: 1, overflow: 'hidden' },
             ],
-            { duration: still ? 0 : TIME, easing: EASE },
+            { duration: still ? 0 : next, easing: EASE },
         );
     }, [list]);
 
