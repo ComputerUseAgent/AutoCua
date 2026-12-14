@@ -48,7 +48,8 @@
         window.addEventListener('resize', adjustHeight);
         adjustHeight();
 
-        // ask_user's question (user_choice.tsx showUserChoice): the box opens as
+        // ask_user's question, or request_access's with no command (popup.tsx
+        // showUserChoice): the box opens as
         // when the run is done, and what is sent is the answer to the waiting
         // run (window.sendUserAnswer), then the box locks again: 'live'. A
         // question its run left waiting, asked again in a reopened chat
@@ -57,7 +58,7 @@
 
         // Meanwhile the box's inner glow breathes, as an iPhone's pairing breathes
         // its own (ios_session.js): the rest frame is the steady Browser glow
-        // (agent_mode.css; ask_user is only in Browser mode), and a stop lets the
+        // (agent_mode.css; so it breathes in Browser mode only), and a stop lets the
         // breath in flight end on it, so the glow settles with no snap.
         const ASK_BREATHE_MS = 1800;
         const ASK_GLOW_REST = '0 2px 10px rgba(0,0,0,0.05), ' +
@@ -103,7 +104,10 @@
 
         window.chatAnswerOpen = (saved) => {
             answering = saved ? 'saved' : 'live';
-            askGlowStart();
+            // The breath's frames are Browser's glow: in Computer use (a question
+            // of request_access on the Agent screen) the box keeps its own glow.
+            const answerMode = document.getElementById('agentModeWrap');
+            if (!answerMode || answerMode.dataset.mode === 'browser') askGlowStart();
             askWait(true);
             chatInput.disabled = false;
             chatInput.classList.remove('agent-active');
@@ -120,15 +124,38 @@
             chatInput.focus();
         };
         // A chat reopened on a question its run left waiting (chat.js): it asks
-        // again as it did live, the bot with the waiting bubble beside it and
-        // the box open and glowing; the answer is the chat's next request.
-        window.chatAskSaved = (html, bot) => {
+        // again as it did live, the bot with the waiting bubble beside it. A
+        // choice or an approval (`ask`, with its options: service.py
+        // _render_exchange_html) in the pop-up again, an approval with its
+        // command and on the Agent screen it was asked on; ask_user's question
+        // with the box open and glowing. The answer is the chat's next request
+        // (chatSendSaved for the pop-up).
+        window.chatAskSaved = (html, bot, ask) => {
             if (bot && window.chainBot) {
                 window.chainBot.reserve();
                 window.chainBot.enter(bot);
             }
-            if (window.showUserChoice) window.showUserChoice({ question: html, options: [], saved: true });
+            if (!window.showUserChoice) return;
+            const options = (ask && Array.isArray(ask.options_html)) ? ask.options_html : [];
+            if (options.length) {
+                if (ask.approve && window.agentControlSet) window.agentControlSet('agent_screen');
+                window.showUserChoice({
+                    question: ask.approve ? (ask.reason_html || '') : (ask.question_html || html),
+                    options: options,
+                    approve: !!ask.approve,
+                    command: ask.approve ? String(ask.command || '') : '',
+                    saved: true,
+                });
+                return;
+            }
+            window.showUserChoice({ question: html, options: [], saved: true });
         };
+        // A saved question's answer picked in the pop-up (popup.tsx): the chat's
+        // next request, sent as if typed here, the box's own words left as they
+        // are. `approved`: the command a saved approval said Yes to, which that
+        // run then does not ask about again (service.py ask_in_page). False when
+        // it cannot be sent now (no model picked yet...): the pop-up stays.
+        window.chatSendSaved = (text, approved) => startAgent({ text: text, approved: approved || '' });
         function sendAnswer() {
             const text = chatInput.value.trim();
             if (!text || !window.sendUserAnswer) return;
@@ -169,19 +196,22 @@
 
         // Start the agent. Shared by Enter and the send orb's 'sendbtn:clicked' message.
         // Guard mirrors the old Enter behaviour: needs a message + a live provider/model.
-        function startAgent() {
+        // `saved`: a saved question's answer from the pop-up (chatSendSaved),
+        // {text, approved}, sent in place of the box's words. Returns whether
+        // it was sent.
+        function startAgent(saved) {
             // The run is waiting on ask_user: this message is its answer.
-            if (answering === 'live') {
+            if (answering === 'live' && !saved) {
                 sendAnswer();
-                return;
+                return false;
             }
             // A phone pairing, or not paired yet, holds the box read only
             // (ios_session.js, android_session.js): nothing is sent till it is.
-            if (chatInput.readOnly) return;
-            const message = chatInput.value.trim();
+            if (chatInput.readOnly) return false;
+            const message = saved ? String(saved.text || '').trim() : chatInput.value.trim();
             // Live (provider, model) selection lives in script.js (Settings writes it).
             const sel = window.getModelSelection ? window.getModelSelection() : {};
-            if (!message || !sel.provider || !sel.model) return;
+            if (!message || !sel.provider || !sel.model) return false;
 
             // Agent mode at send time from the picker's DOM mirror (#agentModeWrap
             // data-mode/data-sub — correct even before interaction or after reverts).
@@ -190,9 +220,9 @@
             const agentSub = (modeWrap && modeWrap.dataset.sub !== 'none') ? modeWrap.dataset.sub : null;
             // Mobile use with no device picked yet (e.g. a reopened mobile chat
             // before re-pairing) — the user must select iOS/Android first.
-            if (agentMode === 'mobile' && !agentSub) return;
+            if (agentMode === 'mobile' && !agentSub) return false;
             // Coder on Manual: the terminal is the input, not this box (agent_mode.js).
-            if (agentMode === 'coder' && modeWrap.dataset.shellInput === 'manual') return;
+            if (agentMode === 'coder' && modeWrap.dataset.shellInput === 'manual') return false;
 
             // A question its run left waiting (chatAskSaved): this message is
             // the chat's next request, and the turn with the question stays above.
@@ -239,13 +269,17 @@
                     // Browser: Headless runs Chrome with no window.
                     headless: !!(agentMode === 'browser' && window.agentHeadless && window.agentHeadless()),
                     // Mobile use: 'hardware' (the paired phone) or 'simulation'.
-                    device: (agentMode === 'mobile' && window.agentDevice) ? window.agentDevice() : 'hardware'
+                    device: (agentMode === 'mobile' && window.agentDevice) ? window.agentDevice() : 'hardware',
+                    // A saved approval's Yes: its command (service.py ask_in_page).
+                    approved_command: (saved && saved.approved) || ''
                 })
             })
             .then(response => response.json())
             .then(data => {
                 if (data.status === 'started') {
-                    chatInput.value = '';   // box is collapsed; restored on teardown
+                    // box is collapsed; restored on teardown. A saved answer came
+                    // from the pop-up: the box's own words stay.
+                    if (!saved) chatInput.value = '';
                     runStarted(data, run);
                 } else if (data.error) {
                     const agentText = document.getElementById('agentText');
@@ -273,6 +307,7 @@
                 // Not on its way over (the run never started): the mode's bot goes.
                 if (window.modeBot) window.modeBot.drop();
             });
+            return true;
         }
 
         // The page's side of a task that starts: the hero and the mode's bot go,
@@ -309,6 +344,10 @@
             const chatGoesOn = agentMode !== 'coder' && !!window.chatScroll;
             // A reopen still loading must not paint over this task's turn.
             if (window.chatOpenCancel) window.chatOpenCancel();
+            // A saved question still in the pop-up (chatAskSaved) goes up into
+            // its turn's ask box, unanswered, as the chat keeps it, before that
+            // turn moves up; the pop-up slides away.
+            if (window.hideUserChoice) window.hideUserChoice();
             const lastTurn = chatGoesOn ? window.chatScroll.archiveLive() : null;
 
             const agentStrip = document.getElementById('agentResponseStrip');
@@ -325,8 +364,8 @@
             if (agentStrip) {
                 agentStrip.classList.add('active');
                 chatInput.disabled = true;
-                chatInput.classList.add('agent-active');   // CSS: box shrinks + orbs crossfade
-                adjustHeight();                            // clear inline height so the collapse is clean
+                chatInput.classList.add('agent-active');   // CSS: box locked, same size + orbs crossfade
+                adjustHeight();                            // a sent draft's height: one line again
                 agentText.textContent = '';                // the strip says "Agent running..."; the agent's live text comes here
 
                 // Morph the orb: fade the grey send orb out, bring the glowing stop orb in.
@@ -368,6 +407,15 @@
             return { runBot: runBot, chatGoesOn: chatGoesOn, agentMode: agentMode };
         }
 
+        // Done once the run's Agent screen is up (/api/agent_screen/made), at
+        // most 3 s after it is asked.
+        function agentScreenMade() {
+            return Promise.race([
+                fetch('/api/agent_screen/made').then(r => r.json()).catch(() => null),
+                new Promise(done => setTimeout(done, 3000)),
+            ]);
+        }
+
         // The run is on (the backend said 'started'): adopt its chat and run
         // ids, bring the run's bot in, lock the mode.
         function runStarted(data, run) {
@@ -388,7 +436,10 @@
                 // tool box is marked LIVE, and a click on that shows that
                 // screen big (live_view.js).
                 if (window.screenLive) window.screenLive(data.control === 'agent_screen');
-                if (window.chainBot) window.chainBot.enter(runBot);
+                // There the chat box's bot flies over once that screen is up:
+                // macOS adding its display stopped the whole screen for about
+                // 0.3 s (measured 2026-12-14), and the flight jumped in it.
+                if (window.chainBot) window.chainBot.enter(runBot, data.control === 'agent_screen' ? agentScreenMade() : null);
             }
             // First run commits the chat to this mode — lock the picker.
             // Coder included: the lock fires only on a STARTED run (this
@@ -436,7 +487,7 @@
             askGlowStop(false);
             askWait(false);
             chatInput.disabled = false;
-            chatInput.classList.remove('agent-active');   // CSS: box re-expands + orbs crossfade back
+            chatInput.classList.remove('agent-active');   // CSS: box unlocked + orbs crossfade back
 
             // Bring the grey send orb back (resumes its iconFlip); drop the stop orb's
             // pointer-events (it plays its own pop-vanish when agentComplete posts pcbtn:vanish).
@@ -444,7 +495,7 @@
             if (stopBtnFrame) stopBtnFrame.classList.remove('active');
 
             if (agentStrip) agentStrip.classList.remove('active');
-            // A question the run was waiting on goes with it (user_choice/user_choice.tsx).
+            // A question the run was waiting on goes with it (popup/popup.tsx).
             if (window.hideUserChoice) window.hideUserChoice();
 
             const welcomeEl = document.getElementById('welcomeOverlay');
@@ -475,7 +526,10 @@
             if (window.hideRunReply) window.hideRunReply();
             // ...and the sub-agents' boxes under it, at once (sub_agents.js).
             if (window.subAgents) window.subAgents.clear();
-            // ...and the agent's questions above it (container/ask/ask.tsx).
+            // ...and the agent's questions above it (container/ask/ask.tsx),
+            // the pop-up's too: a saved question asked again (chatAskSaved)
+            // goes with its chat (another chat opened).
+            if (window.hideUserChoice) window.hideUserChoice();
             if (window.clearAsks) window.clearAsks();
             answering = false;
             askGlowStop(false);

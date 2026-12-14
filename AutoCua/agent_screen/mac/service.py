@@ -378,6 +378,8 @@ class AgentScreen:
         self._came = threading.Condition()  # a picture came, or the mouse was sent somewhere: told to all who watch
         self._watchers = 0            # how many watch the film now
         self._apps = []               # (name, process id) of every app started here, in the order they came
+        self._groups = None           # the file of the shell commands' process groups the program was told (see `own`)
+        self._lent = set()            # process ids of the person's apps lent to the agent (see `lend`)
         self._pace = threading.Lock() # the count above and the pace told to the program change together
         # The agent's mouse: the point of the display it is at, or goes to, in the points all screens share.
         # None until the display has its place; then in the middle.
@@ -537,22 +539,37 @@ class AgentScreen:
         finally:
             self._watched(-1)
 
-    def mouse_to(self, x, y):
+    def mouse_to(self, x, y, press=True):
         """Send the agent's mouse to a point of the display (the points all
         screens share, as a scan gives them) and press it there, for a click:
         the live views show it travel there and go down. Gives the seconds
         until the click may go out, for the click to wait: then the arrow is
         down. It takes them whether anybody watches or not. Once the click is
-        done (or did not happen), mouse_up() lets the arrow come up again."""
+        done (or did not happen), mouse_up() lets the arrow come up again.
+        With `press` False it only travels there, for a scroll: the seconds
+        are until it is there, and it needs no mouse_up()."""
         with self._came:
             at, _, _ = self._mouse()
             now = time.monotonic()
             self._travel = (at, now) if at is not None else None
             self._pointer = (float(x), float(y))
-            self._down, self._up = now + _MOUSE_TRAVEL, None
+            self._down, self._up = (now + _MOUSE_TRAVEL if press else None), None
             self._came.notify_all()
         self._new.set()
-        return _MOUSE_TRAVEL + _MOUSE_PRESS
+        return _MOUSE_TRAVEL + (_MOUSE_PRESS if press else 0.0)
+
+    def mouse_drag_to(self, x, y):
+        """Send the agent's mouse, pressed by mouse_to(), on to another point
+        with the press held, for a drag: the live views show it travel there
+        down. Gives the seconds until it is there. mouse_up() lets it come up
+        again."""
+        with self._came:
+            at, _, _ = self._mouse()
+            self._travel = (at, time.monotonic()) if at is not None else None
+            self._pointer = (float(x), float(y))
+            self._came.notify_all()
+        self._new.set()
+        return _MOUSE_TRAVEL
 
     def mouse_up(self):
         """The click is done, or did not happen: the agent's mouse comes up
@@ -640,16 +657,91 @@ class AgentScreen:
             self._apps.append((Path(str(app)).name.removesuffix(".app") or str(app), pid))
         return pid
 
+    def open(self, app=None, bundle=None, files=(), links=(), words=(), new_copy=False, text=False):
+        """Open files and links with an app on the Agent screen (the order
+        `open` of Mac_CUA.rs). The app is given by its name or the path of
+        its .app, by its bundle id, or as the one that edits plain text
+        (`text`); with none of the three it is the app macOS opens the first
+        file or link with. An app that runs there already takes them and
+        gets no second copy, unless `new_copy`. `words` go to the app's
+        start. Gives the app's process id and its name."""
+        def field(letter, value):
+            return f"{letter}={str(value).encode('utf-8', 'replace').hex()}"
+        fields = ([field("a", app)] if app else []) + ([field("b", bundle)] if bundle else [])
+        fields += [field("f", one) for one in files] + [field("u", one) for one in links]
+        fields += [field("w", one) for one in words]
+        fields += (["t=1"] if text else []) + (["n=1"] if new_copy else [])
+        answer = self.ask("open " + " ".join(fields), _RUN_WAIT).split(None, 2)
+        pid, name = int(answer[1]), (answer[2] if len(answer) > 2 else "")
+        if all(pid != known for _, known in self._apps):
+            self._apps.append((name or Path(str(app or "")).name.removesuffix(".app"), pid))
+        return pid, name
+
+    def own(self, groups):
+        """Tell the program the file the shell tool writes the process group
+        of each of its commands to (the order `groups` of Mac_CUA.rs). What
+        such a command starts by itself (a program run by its path, a window
+        a script makes) is then the agent's too: its windows are moved onto
+        the Agent screen and it ends with it. The program is told once and
+        reads the file as it grows."""
+        groups = str(groups)
+        if self._groups != groups:
+            self.ask("groups " + groups.encode("utf-8", "replace").hex(), _APPS_WAIT)
+            self._groups = groups
+
+    def others(self, pid):
+        """The copies of an app of the Agent screen (by its process id there)
+        that run and are not the agent's: the person's own. The program gives
+        their process ids (the order `copies` of Mac_CUA.rs). A script that
+        names the app cannot say which copy it means, so the shell tool runs
+        none for it while there is one (mac/controller/tool/shell.rs)."""
+        return [int(other) for other in self.ask(f"copies {int(pid)}", _APPS_WAIT).split()[1:]]
+
     def pids(self):
-        """The process ids of the apps started on the Agent screen that still
-        run: the only processes the scan of it reads (mac/tree/element.py).
-        The program gives them. It knows an app by its id and the moment it
+        """The process ids of the agent's apps on the Agent screen that still
+        run: the only processes the scan of it reads (mac/tree/element.py),
+        and the only ones the screen tools act on there. Those started on it,
+        which the program gives (it knows an app by its id and the moment it
         was born, so a later process that macOS gave an ended app's id is not
-        one of them."""
+        one of them), and the person's apps lent to the agent (`lend`)."""
         try:
-            return {int(pid) for pid in self.ask("apps", _APPS_WAIT).split()[1:]}
+            return {int(pid) for pid in self.ask("apps", _APPS_WAIT).split()[1:]} | self.lent()
         except AgentScreenError:
             return set()  # it has ended, its apps with it, or it does not answer: no app is read
+
+    def hold(self):
+        """A command the person allowed starts (the agent's request_access,
+        mac/controller/view.py): the program leaves the windows of the
+        person's apps on the Agent screen alone until `lend`, so what the
+        command puts there is not sent back first (the order `hold`)."""
+        self.ask("hold", _APPS_WAIT)
+
+    def lend(self):
+        """That command has ended: the person's apps with a window on the
+        Agent screen now are lent to the agent, in place of those lent before
+        (the order `lend`). Their windows there stay there, and `pids` gives
+        them with the agent's own apps. Gives their process ids."""
+        self._lent = {int(pid) for pid in self.ask("lend", _APPS_WAIT).split()[1:]}
+        return set(self._lent)
+
+    def give_back(self):
+        """Every loan ends (the order `give_back`): the program puts the lent
+        windows back on the person's screen, where they were."""
+        self._lent = set()
+        self.ask("give_back", _APPS_WAIT)
+
+    def lent(self):
+        """The process ids of the person's apps lent to the agent that still run."""
+        here = set()
+        for pid in self._lent:
+            try:
+                os.kill(pid, 0)  # sends nothing: only asks whether the process is there
+            except ProcessLookupError:
+                continue         # it has ended
+            except OSError:
+                pass             # it is there, and not this user's to signal
+            here.add(pid)
+        return here
 
     def opened(self):
         """What is open on the Agent screen: the names of the apps started

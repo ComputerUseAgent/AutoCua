@@ -394,8 +394,8 @@ fn upto_200_bytes(text: &str) -> String {
 /// alone).
 ///
 /// macOS-specific vs the Windows registry: `input`/`typewrite` carry `value`
-/// (not `text`), and `applescript` (app + value) and `drag_drop` exist here
-/// only.
+/// (not `text`), and `drag_drop` exists here only. There is no applescript
+/// tool: an AppleScript runs through `shell` (osascript), see its point 6.
 ///
 /// While the dataset recorder is on, live_tools withholds the tools a
 /// recorded run must not teach (data_extraction.OFF_TOOLS).
@@ -436,6 +436,27 @@ fn main_tools<'py>(
     };
     let actions = PyList::new(py, [
         // -- <Tool_Capability> ------------------------------------------------
+        tool("switch_app", &|| Ok(display(py, &[("id", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
+                "Bring an app from <switch_app> on top, by its id there ([2], [3] and on). That is all it does: it opens and closes nothing. To open an app, use `shell`.\n",
+                "    1. Example: switch_app {\"id\": 2}",
+            ))))?,
+        tool("request_access", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any()), ("command", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
+                "Agent screen only. Two uses, by `command`: the user's Yes or No to one shell command, or, with `command` empty, a question the user answers in their own words. The run holds here, with no time limit, until they answer.\n",
+                "    1. A command: run that one shell command on the user's own Mac, outside the Agent screen, once they allow it. They see `value` and `command` in a pop-up and answer Yes or No.\n",
+                "      1. When: the task needs an app that is open on the user's screen, such as Finder (it has one copy only, the user's). The command puts a window of it on the Agent screen. When you are done with it, a second request_access with the reverse command puts it back on the user's screen: close a window the command opened, or move a window of the user's back to its `was` bounds.\n",
+                "      2. While it runs, $AGENT_SCREEN and $USER_SCREEN hold room for a window on each screen, as \"left, top, right, bottom\": the order AppleScript's `bounds` takes.\n",
+                "      3. No: the reply is \"User denied the command.\" and nothing ran. Do not ask again for the same thing. Yes: the reply has the command's output and the user's apps that now have a window on the Agent screen. Use them there with the screen tools, as your own apps.\n",
+                "    2. A question (`command` \"\"): the user sees `value` above the chat box and writes the answer there. Nothing runs.\n",
+                "      1. You are not a chat bot: ask only for what blocks <user_request> and only the user can settle. Something missing that only they know (which of several files, a name, a code). A request that can be read more than one way, when the screen cannot settle it. Their yes to a step that cannot be undone (delete for good, send, pay) that <user_request> does not ask for: what it asks for, you do without asking. Everything else you settle yourself, from the request and the screen.\n",
+                "      2. Be specific: one question per call, with everything they need to answer it in one message, in the screen's own names and numbers. When you can see the likely answers, name them in the question.\n",
+                "      3. The reply is ground truth: \"User replied: ...\". It fills the gap and nothing more: go on with the same <user_request> from where you stopped. When it says to stop or not to do it, do not: end with `done`. Never ask again about what is answered, nor the same thing in other words, and never a chain of guesses: when something is still open after the reply, settle it yourself or end with `done` saying what is missing.\n",
+                "      4. A step of its own: no other action with it.\n",
+                "    3. `value`: Markdown (the chat renders it), one short line: why you need the command, or the question. `command`: the one shell command, or \"\" for a question.\n",
+                "    4. Examples:\n",
+                "      1. request_access {\"value\": \"To empty the Trash, I need Finder's Trash window on the Agent screen.\", \"command\": \"osascript -e 'tell application \\\"Finder\\\" to set bounds of (make new Finder window to trash) to {'\\\"$AGENT_SCREEN\\\"'}'\"}\n",
+                "      2. request_access {\"value\": \"You asked me to delete **the first file**. Do you mean **report.pdf**, first in the Trash, or **notes.txt**, first on the Desktop?\", \"command\": \"\"}\n",
+                "      3. request_access {\"value\": \"Done with the Trash: its window closes.\", \"command\": \"osascript -e 'tell application \\\"Finder\\\" to close (every Finder window whose name is \\\"Trash\\\")'\"}",
+            ))))?,
         tool("wait", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "Pause execution to allow UI loading or to trigger a fresh screen scan.\n",
                 "    2. Example: wait {\"value\": \"2\"}",
@@ -457,7 +478,7 @@ fn main_tools<'py>(
                 "Start a sub-agent on a task. It works in parallel while you carry on. It takes the first empty slot of its type in <sub_agents>, and the result names its id. When every slot of its type is busy, nothing starts: wait for one of them to finish (agent_wait).\n",
                 "    1. `agent_type`:\n",
                 "      1. `coder_agent`: complex coding and multi-step shell work. Up to 4 at once (ids 1-4).\n",
-                "      2. `browser_agent`: acts on websites in its own Chrome browser (navigate, click, fill forms). Up to 4 at once (ids 5-8), each in a tab of its own. Its Chrome window opens in front of your screen. Check <sub_agents>: while a browser_agent reads running, never touch that window, and bring your own app forward with shell (`open -a`). It runs on the agent's own Chrome profile, not the person's browser, so the person's signed-in accounts are not there: buying and anything that needs their accounts stay with you.\n",
+                "      2. `browser_agent`: acts on websites in its own Chrome browser (navigate, click, fill forms). Up to 4 at once (ids 5-8), each in a tab of its own. Its Chrome window opens in front of your screen. Check <sub_agents>: while a browser_agent reads running, never touch that window, and bring your own app back on top with switch_app (or shell `open -a`). It runs on the agent's own Chrome profile, not the person's browser, so the person's signed-in accounts are not there: buying and anything that needs their accounts stay with you.\n",
                 "      3. `ios_agent`: works on the person's real iPhone or iPad, plugged into this Mac by cable: opens its apps, taps, types, scrolls and reads its screen. One slot: id 9 or 10, as <sub_agents> shows it. Only while it reads empty; `connecting` means the phone is still being connected.\n",
                 "      4. `android_agent`: works on the person's Android phone, plugged into this Mac by USB: opens its apps, taps, types, scrolls and reads its screen. One slot: id 9 or 10, as <sub_agents> shows it. Only while it reads empty; `connecting` means the phone is still being checked.\n",
                 "    2. `value`: the full instruction. It is all the sub-agent gets, so make it self-contained.\n",
@@ -480,7 +501,7 @@ fn main_tools<'py>(
                 "      1. Find it: `mdfind \"kMDItemContentType == 'com.apple.application-bundle'\" | grep -i spotify` lists the installed apps with that text in their name, each with its path (/Applications/Spotify.app).\n",
                 "      2. Start it by its name, the file name without .app: `open -a \"Spotify\"`\n",
                 "      3. It prints nothing when it works: wait 3 seconds for the app to load. \"Unable to find application named ...\" means the name is not exact: find it first.\n",
-                "    2. Already open, or behind another window: the same `open -a` line brings it in front. It starts no second copy.\n",
+                "    2. Already open, or behind another window: bring it on top with switch_app when it is in <switch_app>, otherwise the same `open -a` line brings it in front. It starts no second copy.\n",
                 "    3. Finder: `open ~/Downloads` opens that folder in a Finder window.\n",
                 "    4. Example:\n",
                 "      1. shell {\"value\": \"open -a \\\"Calculator\\\"\"}\n",
@@ -494,12 +515,11 @@ fn main_tools<'py>(
                 "      5. If the next screenshot shows no change, the app has nothing to press at that point (e.g., a drawing canvas): use keys or the menu instead.\n",
                 "      6. The first use may ask to let AutoCua control System Events: accept it, then rerun.\n",
                 "      7. Judge it on the next screenshot by the target itself (the piece on its new square, the field showing the value), never by a side sign such as the window title.\n",
-                "      8. Click a piece, then its square: shell {\"value\": \"osascript -l JavaScript -e 'ObjC.import(`AppKit`);ObjC.import(`CoreGraphics`);var d=$.CGMainDisplayID();ObjC.unwrap($.NSScreen.screens).forEach(function(s){var n=ObjC.unwrap(s.deviceDescription.objectForKey(`NSScreenNumber`));if($.CGDisplayIsBuiltin(n))d=n});var r=$.CGDisplayBounds(d),se=Application(`System Events`);function click(x,y){return se.click(null,{at:[Math.round(r.origin.x+x*r.size.width/1000),Math.round(r.origin.y+y*r.size.height/1000)]})}click(426,595);delay(0.5);click(427,512)'\"}",
-            ))))?,
-        tool("applescript", &|| Ok(display(py, &[("app", display(py, &[("type", intern!(py, "string").as_any())])?.as_any()), ("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
-                "Run a complete AppleScript on any macOS app. Wrap in `tell application \"X\" ... end tell`. Do NOT include `activate`/`launch` - runtime handles activation. End with `return` for verification.\n",
-                "    1. Safari: use `make new tab` (never `make new document`); always `set current tab to newTab`.\n",
-                "    2. Example: applescript {\"app\": \"Safari\", \"value\": \"tell application \\\"Safari\\\"\\n  tell front window to set newTab to make new tab with properties {URL:\\\"https://youtube.com\\\"}\\n  tell front window to set current tab to newTab\\nend tell\"}",
+                "      8. Click a piece, then its square: shell {\"value\": \"osascript -l JavaScript -e 'ObjC.import(`AppKit`);ObjC.import(`CoreGraphics`);var d=$.CGMainDisplayID();ObjC.unwrap($.NSScreen.screens).forEach(function(s){var n=ObjC.unwrap(s.deviceDescription.objectForKey(`NSScreenNumber`));if($.CGDisplayIsBuiltin(n))d=n});var r=$.CGDisplayBounds(d),se=Application(`System Events`);function click(x,y){return se.click(null,{at:[Math.round(r.origin.x+x*r.size.width/1000),Math.round(r.origin.y+y*r.size.height/1000)]})}click(426,595);delay(0.5);click(427,512)'\"}\n",
+                "    6. AppleScript: `osascript -e '<script>'` runs a complete AppleScript on any macOS app.\n",
+                "      1. Wrap it in `tell application \"X\" ... end tell`, with `activate` as its first line: it starts the app when needed and brings it in front. End with `return` for verification.\n",
+                "      2. Safari: use `make new tab` (never `make new document`); always `set current tab to newTab`.\n",
+                "      3. Example: shell {\"value\": \"osascript -e 'tell application \\\"Safari\\\"\\nactivate\\ntell front window to set newTab to make new tab with properties {URL:\\\"https://youtube.com\\\"}\\ntell front window to set current tab to newTab\\nend tell'\"}",
             ))))?,
         tool("todo_list", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, "Create the ToDo task list (iteration 1 by default; you may also create/expand it later if complexity emerges). See <todo_capability>.")))?,
         tool("update_todo", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
@@ -752,8 +772,13 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     // The tools that act on the screen. While the main driver's scan is off
     // (the `scan` tool) they are taken out of the tool list sent to the model and
     // out of the names it may call, and they come back with scan on.
-    let screen_tools = PyTuple::new(py, [intern!(py, "left_click"), intern!(py, "right_click"), intern!(py, "input"), intern!(py, "typewrite"), intern!(py, "scroll"), intern!(py, "hotkey"), intern!(py, "screenshot"), intern!(py, "drag_drop"), intern!(py, "applescript")])?;
+    let screen_tools = PyTuple::new(py, [intern!(py, "left_click"), intern!(py, "right_click"), intern!(py, "input"), intern!(py, "typewrite"), intern!(py, "scroll"), intern!(py, "hotkey"), intern!(py, "screenshot"), intern!(py, "drag_drop"), intern!(py, "switch_app")])?;
     store(m, "SCREEN_TOOLS", screen_tools.as_any())?;
+
+    // The tools of an Agent screen run alone: in a run on your own screen the
+    // main driver takes them out of the tool list sent to the model and out of
+    // the names it may call (computer/service.rs).
+    store(m, "AGENT_SCREEN_TOOLS", PyTuple::new(py, [intern!(py, "request_access")])?.as_any())?;
 
     // def _main_tools(track: dict, notes: dict = None) -> list:
     define(m, "_main_tools", wrap_pyfunction!(main_tools, m)?)?;
@@ -782,8 +807,9 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
         ("typewrite", display(py, &[("value", &empty)])?.as_any()),
         ("scroll", display(py, &[("id", &zero), ("direction", intern!(py, "down").as_any())])?.as_any()),
         ("drag_drop", display(py, &[("value", &empty)])?.as_any()),
-        ("applescript", display(py, &[("app", &empty), ("value", &empty)])?.as_any()),
         ("hotkey", display(py, &[("value", &empty)])?.as_any()),
+        ("switch_app", display(py, &[("id", &zero)])?.as_any()),
+        ("request_access", display(py, &[("value", &empty), ("command", &empty)])?.as_any()),
         ("wait", display(py, &[("value", &empty)])?.as_any()),
         ("scan", display(py, &[("value", &empty)])?.as_any()),
         ("web", display(py, &[("value", &empty)])?.as_any()),

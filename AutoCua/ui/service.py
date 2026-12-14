@@ -2034,6 +2034,35 @@ def agent_screen_opened():
     return jsonify({'apps': apps})
 
 
+AGENT_SCREEN_MADE_WAIT = 5.0   # seconds /api/agent_screen/made waits at most
+
+
+@app.route('/api/agent_screen/made')
+def agent_screen_made():
+    """Answers once the Agent screen a run makes is up: {"made": true}, or
+    {"made": false} when none came within AGENT_SCREEN_MADE_WAIT seconds. One
+    made already answers at once; asking never makes one. The page holds the
+    run's bot till then (chat_input.js, mode_bot.js): macOS adding the
+    Agent screen's display stopped the whole screen for about 0.3 s
+    (measured 2026-12-14), and the bot's flight jumped in that stop. On
+    macOS and Windows."""
+    one = None
+    if IS_MAC or IS_WINDOWS:
+        try:
+            if IS_MAC:
+                from AutoCua.agent_screen.mac.service import running
+            else:
+                from AutoCua.agent_screen.windows.service import running
+            end = time.monotonic() + AGENT_SCREEN_MADE_WAIT
+            one = running()
+            while one is None and time.monotonic() < end:
+                time.sleep(0.05)
+                one = running()
+        except Exception:
+            debug_exception("agent screen made")
+    return jsonify({'made': one is not None})
+
+
 # =============================================================================
 # Frontend push callbacks (agent -> webview)
 # =============================================================================
@@ -2149,6 +2178,12 @@ def _render_exchange_html(exchanges):
                     continue
                 options = [str(o) for o in (a.get('options') or [])]
                 a['question_html'] = md_render(str(a.get('question') or ''))
+                # For a question asked again (chat.js -> chatAskSaved): its
+                # options as the live pop-up has them, and an approval's reason
+                # without its command (the pop-up shows that in its own box).
+                a['options_html'] = [md_render_inline(o) for o in options]
+                if a.get('approve'):
+                    a['reason_html'] = md_render(str(a.get('reason') or ''))
                 answer = a.get('answer') if isinstance(a.get('answer'), dict) else None
                 if answer:
                     pick = answer.get('pick')
@@ -2435,6 +2470,11 @@ def _start_agent_run(data, via=None, hooks=None):
         # there the run is refused, never run on the screen.
         agent_screen_asked = (data.get('control') or '').strip().lower() == 'agent_screen'
         agent_screen_run = agent_mode == 'computer' and agent_screen_asked
+        # A saved approval's Yes (popup.tsx, a reopened chat): the command it
+        # said Yes to. This run's request_access asking that same command is
+        # answered Yes at once, once (ask_in_page), so it is not asked twice.
+        approved = [str(data.get('approved_command') or '').strip()] if agent_screen_run else []
+        approved = [c for c in approved if c]
         if agent_screen_run and not (IS_WINDOWS or IS_MAC):
             return jsonify({'error': 'Agent screen runs on Windows and macOS only for now. '
                                      'Pick Full control to run on this computer.'}), 400
@@ -2682,22 +2722,40 @@ def _start_agent_run(data, via=None, hooks=None):
                 # asks=) so a reopened chat shows them as they were (chat.js).
                 run_asks = []
 
-                def ask_in_page(tool, question, options):
+                def ask_in_page(tool, question, options, command=""):
                     """The browser agent's user_choice / ask_user (controller/view.rs
-                    ask_user): the question in the strip above the chat box
-                    (chat_input/user_choice), and the run held, with no time limit,
-                    until the user answers there (/api/user-answer). Returns (row
-                    picked, text); None once the run is stopped; "paused" once
+                    ask_user), and Computer use's request_access on the Mac's Agent
+                    screen (mac/controller/view.py), which asks Yes or No about
+                    `command`, or with no command (and no options) asks as ask_user
+                    does: the question in the pop-up in the strip above the
+                    chat box (chat_input/popup), and the run held, with no time
+                    limit, until the user answers there (/api/user-answer). Returns
+                    (row picked, text); None once the run is stopped; "paused" once
                     the user left the question waiting (New chat, another chat,
                     the app closing): the chat then asks it again when opened
                     (chat.js), and the answer is its next request."""
                     global _question
+                    # Its command was said Yes to already, in this chat's saved
+                    # question (`approved`): no pop-up, and nothing kept, as the
+                    # page shows none.
+                    if tool == "request_access" and command and approved and command.strip() == approved[0]:
+                        approved.clear()
+                        return (1, "Yes")
                     waiting = {"event": threading.Event(), "answer": None, "paused": False, "stop": stop_event}
-                    asked = {"question": question, "options": list(options), "answer": None}
+                    # As the chat keeps it: request_access's command under its reason.
+                    kept = question + (f"\n\n```\n{command}\n```" if command else "")
+                    asked = {"question": kept, "options": list(options), "answer": None}
+                    # An approval keeps its parts apart too, so a chat reopened on
+                    # it asks it again in the same pop-up (chat.js -> chatAskSaved):
+                    # its reason, its command, Yes and No.
+                    if tool == "request_access" and command:
+                        asked.update({"approve": True, "reason": question, "command": command})
                     run_asks.append(asked)
                     with _question_lock:
                         _question = waiting
-                    box = {"question": md_render(question), "options": [md_render_inline(o) for o in options]}
+                    # request_access with a command: an approval, its command in a box of its own (popup.tsx)
+                    box = {"question": md_render(question), "options": [md_render_inline(o) for o in options],
+                           "approve": tool == "request_access" and bool(command), "command": command}
                     if webview_window and run_is_current():
                         webview_window.evaluate_js(f"window.showUserChoice && window.showUserChoice({json.dumps(box)})")
                     try:
@@ -2708,7 +2766,7 @@ def _start_agent_run(data, via=None, hooks=None):
                                 return waiting["answer"]
                         if waiting["paused"]:
                             listed = "".join(f"\n{n}. {o}" for n, o in enumerate(options, 1))
-                            left_question.append(question + ("\n" + listed if listed else ""))
+                            left_question.append(kept + ("\n" + listed if listed else ""))
                             return "paused"
                         return None
                     finally:
@@ -2749,6 +2807,11 @@ def _start_agent_run(data, via=None, hooks=None):
                 # The page shows the phone in the iOS agent's box: no phone window
                 if run_pkg == 'mac':
                     agent.phone_window = False
+                # The Mac's Agent screen: request_access asks the user Yes or No in
+                # the same box as the browser's questions, and a question with no
+                # command in the chat box, as ask_user (mac/controller/view.py).
+                if run_pkg == 'mac' and agent_screen_run:
+                    agent.controller.ask = ask_in_page
 
                 # Browser: Chrome came up maximised during the construction
                 # above and took the screen with it. Hand the front back to the
@@ -3371,7 +3434,13 @@ def _ext_open(sid):
     at that task's end (`html`, as its status gives it: _ext_reply rendered
     by ui/markdown.py) and how it ended (`running`: its task running now, no
     reply yet), and its token meter as it was left. None for no such chat,
-    or one of the app's."""
+    or one of the app's.
+
+    A chat whose last task ended on a question (`waiting`) has it on that
+    turn (`ask`, as the status of a task that ends on one gives it: the
+    question and its options in HTML), so the panel asks it again and the
+    next message is its answer; a chat saved before its questions were has
+    the reply as the question, with no options."""
     data = _ext_chat(sid)
     if not data:
         return None
@@ -3383,6 +3452,13 @@ def _ext_open(sid):
         status = str(x.get("status") or "success")
         turns.append({"task": str(x.get("task") or ""), "status": status,
                       "html": md_render(_ext_reply(status, _ext_said(x.get("done_message"))))})
+    last = exchanges[-1] if exchanges and isinstance(exchanges[-1], dict) else None
+    if turns and last and turns[-1]["status"] == "waiting":
+        asks = [a for a in (last.get("asks") or []) if isinstance(a, dict)]
+        left = asks[-1] if asks and not asks[-1].get("answer") else None
+        turns[-1]["ask"] = ({"question": md_render(str(left.get("question") or "")),
+                             "options": [md_render_inline(str(o)) for o in (left.get("options") or [])]}
+                            if left else {"question": turns[-1]["html"], "options": []})
     # Its task running now, not saved yet (a task is saved at its end): its request
     # last, with no reply, as when the panel's New chat let go of it and the chat was
     # opened again before it had ended.
@@ -3390,6 +3466,9 @@ def _ext_open(sid):
         run = (_ext_sessions.get(sid) or {}).get("run")
         if (run and run["running"] and sid == _ext_current and _ext_running()
                 and len(exchanges) == run["turn"]):
+            # (the question it ended on, if any, is answered by this one)
+            if turns:
+                turns[-1].pop("ask", None)
             turns.append({"task": run["task"], "status": "running", "html": ""})
     # The meter as the app's reopen gives it (get_chat): 0 for a cap never
     # saved, which the ring takes as its fixed budget.
@@ -3532,6 +3611,9 @@ def _ext_session_run(sid, provider, model, task, speed, run, prior, context) -> 
                 context_cap=tracker.cap if tracker else None,
                 agent_mode=_EXT_MODE,
                 tabs=getattr(agent, "tabs", None),
+                # the question it ended on, which the chat asks again (_ext_open)
+                asks=([{"question": asked[-1]["question"], "options": asked[-1]["options"], "answer": None}]
+                      if outcome.get("status") == "waiting" and asked else None),
             )
         except Exception:
             debug_exception("extension chat save")
@@ -5511,9 +5593,9 @@ def _run_ai_browser():
     the way a terminal runs it: the person's own Chrome with the AutoCua
     extension, taken as a run takes it (Bridge.take_chrome), and the app's
     line that answers the extension's side panel (_start_idle_bridge), for
-    as long as that Chrome is open. No Flask, no Telegram. A second start
-    while one runs brings Chrome forward and ends; so does a click on its
-    Dock icon on macOS (a reopen). What it prints goes to its log
+    as long as that Chrome is open. No Flask, no Telegram. A click on its
+    icon while it runs takes Chrome again (take): a reopen on macOS, a second
+    start elsewhere. What it prints goes to its log
     (ai_browser.log beside launch.py). `--profile DIR`: Chrome on that user
     data folder in place of the person's own (tests)."""
     from AutoCua.ai_browser import (bring_chrome_forward, chrome_running, hold_instance,
@@ -5521,10 +5603,45 @@ def _run_ai_browser():
     profile = None
     if "--profile" in sys.argv[:-1]:
         profile = sys.argv[sys.argv.index("--profile") + 1]
+    taking = threading.Lock()
+
+    def take():
+        # A click on the icon while an AI Browser runs: Chrome in front at once
+        # when open, then with the extension, as the start takes it and the app's
+        # Browser mode at each run (Bridge.take_chrome): one open without it (from
+        # the Dock, say) quit and started again with its tabs, started when closed
+        # (both come forward). It used to only bring forward whatever Chrome ran:
+        # a Chrome opened from the Dock in the seconds after the AI Browser's
+        # closed kept it alive with no extension, and a click in those seconds
+        # found no Chrome (measured 2026-12-12 and 14). Not while the panel's task
+        # runs: its Chrome has the extension. One at a time; until_chrome_closes
+        # waits for it.
+        if not taking.acquire(blocking=False):
+            return
+        try:
+            if chrome_running(profile):
+                bring_chrome_forward(profile)
+            if not _ext_running():
+                from AutoCua.browser.agent import Bridge
+                Bridge().take_chrome(profile)
+        except Exception as e:
+            print(f"AI Browser: Chrome could not open with the extension: {e}", flush=True)
+            show_error("AI Browser", f"Chrome could not open with the AutoCua extension.\n\n{e}")
+        finally:
+            taking.release()
+
     if not hold_instance():
-        if chrome_running(profile):
-            bring_chrome_forward(profile)
-        return
+        # Another one runs (a second start). With its Chrome closed it ends within
+        # seconds (until_chrome_closes): this one starts in its place.
+        for _ in range(60):
+            if chrome_running(profile):
+                take()
+                return
+            time.sleep(0.5)
+            if hold_instance():
+                break
+        else:
+            return
     _ai_browser_log(log_file())
     _opt_out_of_app_nap()
     try:
@@ -5546,12 +5663,15 @@ def _run_ai_browser():
 
     def until_chrome_closes():
         # Gone at three looks in a row, 2 s apart: a run that quits Chrome and
-        # starts it again (take_chrome) has not closed it. Then the extension's
-        # task stops (its chat is saved) and the line goes.
+        # starts it again (take_chrome) has not closed it, nor has a click taking
+        # it (take). Then the extension's task stops (its chat is saved) and the
+        # line goes; a click from then on is for the next start.
         gone = 0
-        while gone < 3:
+        while True:
             time.sleep(2)
-            gone = 0 if chrome_running(profile) else gone + 1
+            gone = 0 if taking.locked() or chrome_running(profile) else gone + 1
+            if gone >= 3 and taking.acquire(blocking=False):
+                break
         print("AI Browser: Chrome closed.", flush=True)
         _extension_stop({"session_id": _ext_current})
         task = _ext_thread
@@ -5567,13 +5687,9 @@ def _run_ai_browser():
     from AppKit import NSApplication, NSObject
 
     class AIBrowserReopen(NSObject):
-        # A click on the Dock icon while this runs.
+        # A click on the Dock icon while this runs (take, off the main thread).
         def applicationShouldHandleReopen_hasVisibleWindows_(self, ns_app, visible):
-            try:
-                if chrome_running(profile):
-                    bring_chrome_forward(profile)
-            except Exception as e:
-                print(f"AI Browser: Chrome could not come forward: {e}", flush=True)
+            threading.Thread(target=take, daemon=True).start()
             return False
 
     ns_app = NSApplication.sharedApplication()

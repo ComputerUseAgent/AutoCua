@@ -4,14 +4,16 @@
 // the tool box (the screen and the tool chain): it pushes that box and the
 // run's bot down, and stays for the rest of the run. ask.css draws it.
 //
-// Who fills it: the question box in the strip above the chat box
-// (chat_input/user_choice/user_choice.tsx), for the browser agent's
-// user_choice and ask_user tools (a Browser run from the app). user_choice's
+// Who fills it: the pop-up in the strip above the chat box
+// (chat_input/popup/popup.tsx), for the browser agent's
+// user_choice and ask_user tools (a Browser run from the app) and Computer
+// use's request_access (the Mac's Agent screen). user_choice's
 // question shows in that box and comes here with its answer (or alone, when
 // the run stops first); ask_user's comes at once and its answer later:
-//   askAdd(question): a new question, HTML that ui/markdown.py made from the
-//     agent's Markdown, escaped there.
-//   askAnswer(answer): the user's answer to the last one.
+//   askAdd(question, time?): a new question, HTML that ui/markdown.py made
+//     from the agent's Markdown, escaped there.
+//   askAnswer(answer, time?): the user's answer to the last one.
+//   time: how long it slides in (the pop-up's quick close passes its own).
 // window.clearAsks(): empty it (chat_input.js resetChatUi: a new task, New
 // chat, another chat). A sent task's turn keeps its copy (chat_scroll.js
 // archiveLive).
@@ -34,7 +36,7 @@ declare global {
     }
 }
 
-// The slide: the question box's own curve and time (user_choice.tsx), so
+// The slide: the pop-up's own curve and time (popup.tsx), so
 // the two move together.
 const EASE = 'cubic-bezier(0.25, 0.8, 0.25, 1)';
 const TIME = 340;
@@ -50,12 +52,17 @@ const subscribe = (l: () => void) => {
     return () => { listeners.delete(l); };
 };
 
-export function askAdd(question: string) {
+// How long the next change slides.
+let next = TIME;
+export function askAdd(question: string, time = TIME) {
+    next = time;
     set([...asks, { question, answer: null }]);
 }
-export function askAnswer(answer: Answer) {
+export function askAnswer(answer: Answer, time = TIME) {
     const last = asks[asks.length - 1];
-    if (last && !last.answer) set([...asks.slice(0, -1), { ...last, answer }]);
+    if (!last || last.answer) return;
+    next = time;
+    set([...asks.slice(0, -1), { ...last, answer }]);
 }
 // At once, so the turn is measured without it right after (chat_scroll.js toLive).
 window.clearAsks = () => {
@@ -97,7 +104,7 @@ export function AskContainer() {
                 { height: from + 'px', opacity: from ? 1 : 0, overflow: 'hidden' },
                 { height: to + 'px', opacity: 1, overflow: 'hidden' },
             ],
-            { duration: still ? 0 : TIME, easing: EASE },
+            { duration: still ? 0 : next, easing: EASE },
         );
     }, [list]);
 

@@ -19,8 +19,8 @@ export function LeftBar() {
                 <div className="liquidGlass-tint"></div>
                 <div className="liquidGlass-shine"></div>
                 <div className="liquidGlass-content left-bar-content">
-                    {/* Header: AutoCua logo (top-left). Brand mark: AutoCua's logo shape
-                        (logo/logo.html) in grey (left_bar.css draws it from left_bar/logo_mark.svg). */}
+                    {/* Header: AutoCua logo (top-left). Brand mark: the owner's logo image
+                        (left_bar.css draws it from left_bar/logo.webp). */}
                     <div className="left-bar-header" id="leftBarHeader">
                         <span className="left-bar-logo" role="img" aria-label="AutoCua"></span>
                     </div>

@@ -13,10 +13,9 @@ from pathlib import Path
 from .service import ControllerService
 from .task_tracker.service import TaskTrackerService
 from .scratchpad.service import ScratchpadService
-from .tool import ShellService, AppleScriptService, AgentScreenShell
+from .tool import ShellService, AgentScreenShell, ScreenshotService, answer_permission_questions, switch_app
 from .hotkey.service import HotkeyService
 from AutoCua.universal_tool.web import WebService
-from .tool.screenshot import ScreenshotService
 try:
     from app import debug_log, app_data_dir
 except ImportError:
@@ -27,6 +26,27 @@ except ImportError:
 
 # Configure logger
 logger = logging.getLogger(__name__)
+
+
+def _windows():
+    """The ordinary windows (layer 0) on the screens now, by macOS's own list:
+    {window id: (process id, app name, title, (left, top, right, bottom))}.
+    For request_access: which of the person's windows its command put on the
+    Agent screen, and where they were before."""
+    from Quartz import (CGWindowListCopyWindowInfo, kCGWindowListOptionOnScreenOnly,
+                        kCGWindowListExcludeDesktopElements, kCGNullWindowID, kCGWindowNumber,
+                        kCGWindowOwnerPID, kCGWindowOwnerName, kCGWindowName, kCGWindowLayer, kCGWindowBounds)
+    found = {}
+    for about in CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+                                            kCGNullWindowID) or []:
+        if int(about.get(kCGWindowLayer, 0)) == 0:
+            bounds = about.get(kCGWindowBounds) or {}
+            left, top = float(bounds.get("X", 0)), float(bounds.get("Y", 0))
+            found[int(about[kCGWindowNumber])] = (
+                int(about.get(kCGWindowOwnerPID, -1)), str(about.get(kCGWindowOwnerName) or ""),
+                str(about.get(kCGWindowName) or ""),
+                (left, top, left + float(bounds.get("Width", 0)), top + float(bounds.get("Height", 0))))
+    return found
 
 
 # Agent types the `sub_agent` tool can start on this platform, each with its
@@ -106,7 +126,6 @@ class ControllerView:
         self.hotkey_service = HotkeyService(stop_event=stop_event)
         self.shell_service = ShellService()
         self._full_shell = self.shell_service.sandbox   # what runs its commands on your screen (see `control`)
-        self.applescript_service = AppleScriptService()
         self.screenshot_service = ScreenshotService(self.controller_service, sandbox_workspace=str(self.shell_service.sandbox.sandbox_root))
         self.provider = provider
         self.model = model
@@ -142,6 +161,12 @@ class ControllerView:
         self.speed = None             # The main agent's speed, so a browser agent runs the same way
         self.scan_on = True           # The `scan` tool's switch; the main driver reads it each step
         self._control = 'full'        # The Agent screen or your own: the main driver sets `control`
+        # request_access's question to the person, Yes or No about a command, or with no command and no
+        # options a question they answer in their own words: ask(tool, question, options, command) gives
+        # (row picked, its words), None once the run is stopped, "paused", or "nobody" (a terminal
+        # run: a question is asked in the app only). Set by the app (ui/service.py ask_in_page) and
+        # by a terminal run (agent_launcher.py) on the Agent screen only; None where nobody can answer.
+        self.ask = None
 
     @property
     def control(self):
@@ -149,8 +174,12 @@ class ControllerView:
         its own, agent_screen/mac/service.py) or 'full' (the person's own
         screen, the default). The main driver sets it. On the Agent screen the
         shell tool runs its commands through AgentScreenShell (tool/shell.rs),
-        so `open -a` opens an app there, a screen tool does its work there by
-        the Agent screen branch in the tool itself (none so far), and the
+        so `open` opens an app, a file or a link there and an AppleScript
+        (`osascript`) works on the apps there, a screen tool does its work there by
+        the Agent screen branch in the tool itself (left_click, right_click, input, typewrite, scroll and
+        drag_drop; hotkey by ControllerService.hotkey_on_agent_screen, screenshot by
+        ControllerService.screenshot_on_agent_screen and switch_app by
+        ControllerService.switch_app_on_agent_screen), and the
         person's pointer, keys and buttons are never touched, on Stop either."""
         return self._control
 
@@ -163,8 +192,7 @@ class ControllerView:
 
     # The tools that touch the screen, the pointer or the keyboard and have no
     # Agent screen branch yet. One leaves this list when its branch is written.
-    _NOT_ON_AGENT_SCREEN = ("left_click", "input", "typewrite", "right_click", "scroll", "hotkey", "drag_drop",
-                             "screenshot", "applescript")
+    _NOT_ON_AGENT_SCREEN = ()
 
     def _not_on_agent_screen(self, action_item):
         """An Agent screen run: the refusal for a tool that does not work on the
@@ -174,13 +202,144 @@ class ControllerView:
         browser."""
         kind = action_item.get("type")
         if kind in self._NOT_ON_AGENT_SCREEN:
-            message = f"{kind} does not work on the Agent screen yet. shell works there so far."
+            message = f"{kind} does not work on the Agent screen yet."
         elif kind == "sub_agent" and action_item.get("agent_type", "coder_agent") in ("coder_agent", "browser_agent"):
             message = (f"The {action_item.get('agent_type', 'coder_agent')} sub-agent does not work on the "
                        "Agent screen yet: it would work on the person's own screen.")
         else:
             return None
         return {"status": "error", "action": kind, "message": message}
+
+    def request_access(self, why, command):
+        """request_access, on the Agent screen only: one shell command on the
+        person's own Mac, run once they say Yes to it. It is for an app that is
+        open on their screen, such as Finder: the command puts a window of it
+        on the Agent screen, and later the reverse command puts it back. `why`
+        and the command are shown to them with Yes and No (`ask`: the question
+        box of the app, or y/N in the terminal). No: "User denied the command."
+        and nothing runs. Yes: it runs in their own shell (`_full_shell`, not
+        AgentScreenShell), with AGENT_SCREEN and USER_SCREEN set to a window's
+        room on each screen, "left, top, right, bottom" (AppleScript's
+        `bounds`), while the Agent screen program leaves their windows there
+        alone (AgentScreen.hold). Then their apps with a window on the Agent
+        screen are lent to the agent (AgentScreen.lend): the scan and the screen
+        tools take them as the agent's there, until a later command takes their
+        windows away or the run ends (give_back_lent). When the command took
+        the front app on their screen, it is given back.
+
+        With an empty command it is a question to them (`why`), asked as the
+        browser agent's ask_user is: the app opens its chat box and what they
+        write there is the answer (a terminal run asks none). Nothing runs,
+        and the reply is "User replied: ..."."""
+        from Quartz import CGDisplayBounds, CGMainDisplayID
+        from ...agent_screen.mac.service import running, AgentScreenError
+
+        def refused(message):
+            return {"status": "error", "action": "request_access", "message": message}
+
+        command = str(command or "").strip()
+        why = str(why or "").strip()
+        if self._control != 'agent_screen':
+            return refused("request_access is for the Agent screen only: on the user's screen, use `shell`.")
+        if not command and not why:
+            return refused("Nothing to ask: write the question in `value`, and the one shell command, if one "
+                           "is to run, in `command`.")
+        if self.ask is None:
+            return refused("Not run: nobody is here to answer in this run.")
+        screen = running() if command else None
+        if command and screen is None:
+            return refused("Not run: the Agent screen is not on.")
+        # A question has no options: the app opens its chat box for the answer, as for ask_user.
+        answer = self.ask("request_access", why, ["Yes", "No"] if command else [], command)
+        if answer is None:
+            return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
+        if answer == "paused":     # left waiting (ui/service.py ask_in_page): the answer is the chat's next request
+            return {"status": "stopped", "action": "request_access", "message":
+                    "The user has not answered yet: the run paused here, and their answer comes as the next request."}
+        if answer == "nobody":     # a terminal run (agent_launcher.py): a question is asked in the app only
+            return refused("No question asked: nobody is here to answer one in this run.")
+        if not command:
+            reply = str(answer[1] or "").strip()
+            if not reply:
+                return refused("The user sent no answer.")
+            logger.info("request_access: the user answered the question")
+            return {"status": "success", "action": "request_access",
+                    "message": f'User replied: "{reply}". Keep this answer in mind.'}
+        if answer[0] != 1:
+            logger.info("request_access: the user said No")
+            return refused("User denied the command.")
+
+        logger.info("request_access: the user said Yes")
+        x, y, wide, high = screen.place
+        main = CGDisplayBounds(CGMainDisplayID())
+        rooms = {"AGENT_SCREEN": (x, y, wide, high),
+                 "USER_SCREEN": (main.origin.x, main.origin.y, main.size.width, main.size.height)}
+        # inside the screen's edges and below its menu bar
+        rooms = {name: f"{round(left) + 20}, {round(top) + 40}, {round(left + w) - 20}, {round(top + h) - 20}"
+                 for name, (left, top, w, h) in rooms.items()}
+        front = self.controller_service.front_pid()
+        before = _windows()
+        try:
+            screen.hold()
+        except AgentScreenError as error:
+            return refused(f"Not run: the Agent screen did not answer ({error}).")
+        kept = {name: os.environ.get(name) for name in rooms}
+        os.environ.update(rooms)
+        shell, self.shell_service.sandbox = self.shell_service.sandbox, self._full_shell
+        try:
+            if "osascript" in command:
+                # A script that drives an app for the first time makes macOS ask for
+                # permission, and osascript waits for the answer: accepted while it runs.
+                result = answer_permission_questions(lambda: self.shell_service.run(command))
+            else:
+                result = self.shell_service.run(command)
+        finally:
+            self.shell_service.sandbox = shell
+            for name, value in kept.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+            time.sleep(0.3)            # a window the command moved is at its new place in macOS's list
+            try:
+                lent = screen.lend()
+            except AgentScreenError:
+                lent = set()
+            self.controller_service.give_front_back(front)
+
+        def on_agent_screen(box):
+            return x <= (box[0] + box[2]) / 2 < x + wide and y <= (box[1] + box[3]) / 2 < y + high
+
+        result = dict(result)
+        result["action"] = "request_access"
+        result["lent"] = []
+        for number, (pid, app, title, box) in _windows().items():
+            menu_bar = box[3] - box[1] <= 60 and (box[0], box[1], box[2] - box[0]) == (x, y, wide)
+            if pid in lent and on_agent_screen(box) and not menu_bar:
+                window = {"app": app, "window": title}
+                if number in before and not on_agent_screen(before[number][3]):
+                    window["was"] = ", ".join(str(round(n)) for n in before[number][3])
+                result["lent"].append(window)
+        if result["lent"]:
+            result["message"] = (
+                "On the Agent screen now, lent to you there: "
+                + ", ".join(f"{w['app']}" + (f" ('{w['window']}')" if w["window"] else "") for w in result["lent"])
+                + ". Before you finish, put it back with request_access and the reverse command: close a window "
+                  "the command opened, and move a window that has `was` back to those bounds.")
+        else:
+            result["message"] = "No app of the user's has a window on the Agent screen now."
+        return result
+
+    def give_back_lent(self):
+        """The run's end, however it ended: the person's apps lent to the agent
+        (request_access) go back to their screen, each window where it was."""
+        from ...agent_screen.mac.service import running, AgentScreenError
+        screen = running()
+        if screen is not None and screen.lent():
+            try:
+                screen.give_back()
+            except AgentScreenError as error:
+                logger.warning("request_access: the lent windows were not given back: %s", error)
 
     def _web_loading_animation(self):
         """Display animated loading indicator for web search.
@@ -750,9 +909,35 @@ class ControllerView:
 
                 elif action_type == "hotkey":
                     combo_value = action_item.get("value")
-                    result = self.hotkey_service.send(combo_value)
+                    # An Agent screen run: pressed in the agent's app there
+                    # (ControllerService.hotkey_on_agent_screen), never on the
+                    # person's keyboard, which the hotkey service presses.
+                    if self._control == 'agent_screen':
+                        result = self.controller_service.hotkey_on_agent_screen(combo_value)
+                    else:
+                        result = self.hotkey_service.send(combo_value)
                     results.append(result)
                     if result.get("status") == "error":
+                        return result
+
+                elif action_type == "switch_app":
+                    # An app of <switch_app> on top, by its id there: on your screen made the front app
+                    # (tool/switch_app.rs), on the Agent screen its window raised over the agent's other
+                    # windows there (ControllerService.switch_app_on_agent_screen).
+                    if self._control == 'agent_screen':
+                        result = self.controller_service.switch_app_on_agent_screen(action_item.get("id"))
+                    else:
+                        result = switch_app(action_item.get("id"))
+                    results.append(result)
+                    if result.get("status") == "error":
+                        return result
+
+                elif action_type == "request_access":
+                    # The Agent screen only: one shell command on the person's own Mac, run once
+                    # they said Yes to it (the method request_access).
+                    result = self.request_access(action_item.get("value"), action_item.get("command"))
+                    results.append(result)
+                    if result.get("status") in ("error", "stopped"):
                         return result
                         
                 elif action_type == "screenshot":
@@ -770,7 +955,14 @@ class ControllerView:
                     element_info = self.controller_service.elements_mapping[element_id]
                     rect = element_info.get('visible_rect') or element_info['rect']
                     
-                    result = self.screenshot_service.capture_element(rect, element_id)
+                    # An Agent screen run: cut from the Agent screen's picture
+                    # (ControllerService.screenshot_on_agent_screen), into the
+                    # same folder the screenshot service saves in.
+                    if self._control == 'agent_screen':
+                        result = self.controller_service.screenshot_on_agent_screen(
+                            rect, element_id, self.screenshot_service.sandbox_workspace)
+                    else:
+                        result = self.screenshot_service.capture_element(rect, element_id)
                     result["index"] = element_id
                     results.append(result)
                     if result.get("status") == "error":
@@ -1323,31 +1515,6 @@ class ControllerView:
                             "message": "Could not add scratchpad entry"
                         }
                         
-                elif action_type == "applescript":
-                    app_name = action_item.get("app", "")
-                    script_value = action_item.get("value", "")
-                    logger.info(f"Executing AppleScript on {app_name}: {script_value[:80]}")
-
-                    # Signal frontend: terminal card appears with "AppleScript" label
-                    if self.shell_callback:
-                        display_cmd = f"{app_name}: {script_value[:80]}" if app_name else script_value[:80]
-                        self.shell_callback("start", display_cmd, "AppleScript")
-
-                    result = self.applescript_service.execute(app_name, script_value)
-
-                    # Signal frontend: show success/fail result
-                    if self.shell_callback:
-                        as_status = result.get("status", "error")
-                        as_output = result.get("output", result.get("message", ""))
-                        self.shell_callback("result", {"status": as_status, "output": as_output or ""})
-                        time.sleep(2)
-                        self.shell_callback("end")
-                        time.sleep(0.7)
-
-                    results.append(result)
-                    if result.get("status") == "error":
-                        return result
-
                 elif action_type == "done":
                     summary = action_item.get("value")
                     
@@ -1380,7 +1547,12 @@ class ControllerView:
                     if self.shell_callback:
                         self.shell_callback("start", command)
                     
-                    result = self.shell_service.run(command)
+                    if "osascript" in str(command):
+                        # A script that drives an app for the first time makes macOS ask for
+                        # permission, and osascript waits for the answer: accepted while it runs.
+                        result = answer_permission_questions(lambda: self.shell_service.run(command))
+                    else:
+                        result = self.shell_service.run(command)
                     
                     # Signal frontend: show success/fail result
                     if self.shell_callback:

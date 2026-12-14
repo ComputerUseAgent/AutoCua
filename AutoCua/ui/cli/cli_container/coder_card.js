@@ -1746,12 +1746,12 @@
             print: function (text, cls, mode) { outStream.push(text, cls, mode, (mode === 'html' || mode === 'typehtml') ? text : null); outStream.settle(); markOut(); },
             // the chat glides to its end (your message just went in)
             toEnd: function () { outStream.toEnd(); },
-            // Coder: a new chat's hello, typed on the live line (it shows there until the
-            // chat has a line of its own; coder_card.css).
+            // Coder: a new chat's hello, written whole on the live line at once (it shows
+            // there until the chat has a line of its own; coder_card.css).
             hello: function (t) {
                 if (!thinkStream) return;
                 thinkStream.clear();
-                thinkStream.push(String(t || ''));
+                thinkStream.push(String(t || ''), '', 'instant');
                 thinkStream.settle();
             },
             // An empty terminal (a reopened chat's, before its rows).

@@ -21,6 +21,7 @@ import os
 import re
 import io
 import time
+import json
 import base64
 import threading
 from collections import namedtuple
@@ -34,6 +35,7 @@ from Quartz import (
     CGDisplayIsBuiltin, CGGetActiveDisplayList, CGDisplayBounds,
     CGWindowListCopyWindowInfo, kCGWindowListOptionOnScreenOnly,
     kCGWindowListExcludeDesktopElements,
+    CGWindowLevelForKey, kCGPopUpMenuWindowLevelKey,
 )
 from Cocoa import (
     NSWorkspace, NSScreen, NSBitmapImageRep, NSPNGFileType,
@@ -43,6 +45,7 @@ from ApplicationServices import (
     AXUIElementCreateSystemWide, AXUIElementCreateApplication,
     AXUIElementCopyAttributeValue, AXUIElementSetAttributeValue,
     AXUIElementCopyMultipleAttributeValues, AXUIElementSetMessagingTimeout,
+    AXUIElementCopyElementAtPosition,
     AXValueGetType, kAXValueAXErrorType,
     AXIsProcessTrusted, kAXErrorSuccess,
 )
@@ -889,6 +892,34 @@ def _find_topmost_app_on_screen(screen):
     return topmost, window_stack
 
 
+def _apps_front_to_back(screen, pids=None):
+    """The apps with a window on `screen`, front to back as macOS's window
+    list orders the windows (their z order), each app once, by its front
+    window there: [(pid, name, title)]. The windows are those
+    _find_topmost_app_on_screen takes, so the first app is the one a scan
+    reads. With `pids`, only those apps (the Agent screen's own). The
+    <switch_app> list (UIElementScanner.switch_app_text) and the switch_app
+    tool's look on the Agent screen use it."""
+    flags = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements
+    skip_owners = {"Window Server", "Dock", "SystemUIServer", "Control Center", "Notification Center"}
+    apps, seen = [], set()
+    for w in CGWindowListCopyWindowInfo(flags, kCGNullWindowID) or []:
+        pid = int(w.get("kCGWindowOwnerPID", 0))
+        owner = w.get("kCGWindowOwnerName", "") or ""
+        if pid in seen or (pids is not None and pid not in pids) or owner in skip_owners:
+            continue
+        if w.get("kCGWindowLayer", -1) != 0:
+            continue
+        bounds = w.get("kCGWindowBounds") or {}
+        wx, wy = bounds.get("X", 0), bounds.get("Y", 0)
+        ww, wh = bounds.get("Width", 0), bounds.get("Height", 0)
+        if ww < 50 or wh < 50 or not _rect_overlaps(wx, wy, ww, wh, screen):
+            continue
+        seen.add(pid)
+        apps.append((pid, str(owner), str(w.get("kCGWindowName", "") or "").strip()))
+    return apps
+
+
 def _build_full_occluder_stack(screen):
     """Front-to-back list of every on-screen window (all layers).
 
@@ -1297,6 +1328,69 @@ def _walk_open_menus(mb, results, screen, pid):
         pass
 
 
+# The window layer macOS gives an open menu (a right-click menu, a pop-up
+# button's list, a submenu).
+_MENU_WINDOW_LAYER = CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey)
+
+
+def _menu_of_window(app_ax, wf):
+    """The AXMenu shown in the menu window `wf` of the app, or None. The app is
+    asked what lies at up to three points down the window's middle: that
+    element or one of its parents is the menu."""
+    x = wf["x"] + wf["width"] / 2
+    inset = min(12, wf["height"] / 4)
+    for y in (wf["y"] + wf["height"] / 2, wf["y"] + inset, wf["y"] + wf["height"] - inset):
+        try:
+            err, node = AXUIElementCopyElementAtPosition(app_ax, x, y, None)
+        except Exception:
+            continue
+        steps = 0
+        while err == kAXErrorSuccess and node is not None and steps < 6:
+            if str(ax_attr(node, "AXRole") or "") == "AXMenu":
+                mf = get_frame(node)
+                # This window's menu: a submenu's window can lie over the point.
+                if mf and (mf["x"] >= wf["x"] - 20 and mf["y"] >= wf["y"] - 20
+                           and mf["x"] + mf["width"] <= wf["x"] + wf["width"] + 20
+                           and mf["y"] + mf["height"] <= wf["y"] + wf["height"] + 20):
+                    return node
+                break
+            node, steps = ax_attr(node, "AXParent"), steps + 1
+    return None
+
+
+def _walk_menu_windows(app_ax, pid, results, screen, is_browser=False):
+    """Walk the app's open menus (a right-click menu, a pop-up button's list,
+    their submenus), each from its own window. Returns those windows' frames.
+
+    An open menu is a window of its own, on top of the app's window. Reached
+    through the app's window, its items carried that window as their owner, so
+    the occlusion pass saw the menu's window lying over them and dropped every
+    one (measured, TextEdit: 15 of 15), and an item below the app window's
+    edge was clipped by it. A browser does not list the menu under its window
+    at all. So the menu is taken from its window: the items get the menu's
+    window as their clip and their owner, and only a window above the menu
+    (a submenu) covers them. The copies reached through the app's window are
+    dropped by the occlusion pass, as before."""
+    flags = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements
+    read = []
+    for w in CGWindowListCopyWindowInfo(flags, kCGNullWindowID) or ():    # front to back
+        if w.get("kCGWindowOwnerPID", 0) != pid or w.get("kCGWindowLayer", 0) != _MENU_WINDOW_LAYER:
+            continue
+        b = w.get("kCGWindowBounds")
+        if not b:
+            continue
+        wf = {"x": b.get("X", 0), "y": b.get("Y", 0),
+              "width": b.get("Width", 0), "height": b.get("Height", 0)}
+        if wf["width"] <= 0 or wf["height"] <= 0 or not _on_screen(wf, screen):
+            continue
+        menu = _menu_of_window(app_ax, wf)
+        if menu is not None:
+            walk(menu, results, 0, screen, clip=wf, is_browser=is_browser,
+                 window_clip=wf, pid=pid)
+            read.append(wf)
+    return read
+
+
 def prepare_scan(screen):
     """Scan phase 1: every operation that can change on-screen pixels.
 
@@ -1413,6 +1507,9 @@ def collect_elements(screen, ctx):
                 for win in windows:
                     walk(win, results, 0, screen, clip=screen_clip, is_browser=is_browser,
                          window_clip=screen_clip, pid=top["pid"])
+
+        # The app's open menus, each read from its own window.
+        _walk_menu_windows(ctx["app_ax"], top["pid"], results, screen, is_browser)
 
         if window_stack:
             # Find overlay/dialog windows from other processes that actually
@@ -2514,6 +2611,34 @@ class UIElementScanner:
                 plain.save(buf, format="JPEG", quality=FRONTEND_IMAGE_QUALITY)
                 self.frontend_callback(base64.b64encode(buf.getvalue()).decode('utf-8'))
 
+    # <switch_app> in the agent's packet (computer/service.rs puts it right before <element_tree>): the apps
+    # with a window on the screen, front to back (their z order, _apps_front_to_back). The switch_app tool
+    # brings one of them on top by its id in the last list sent (_switch_ids, id -> process id; on your
+    # screen mac/controller/tool/switch_app.rs, on the Agent screen ControllerService.switch_app_on_agent_screen).
+    # One list for your screen (this class) and one for the Agent screen (AgentScreenScanner's own).
+    _switch_ids = {}
+
+    def switch_app_text(self):
+        """<switch_app>'s body, after scan_elements: {"selected": the app this
+        scan is of, by the tree's name for it}, then the other apps with a
+        window on the screen, from [2] front to back, each by its name and the
+        title of its front window. Its ids are kept for the switch_app tool
+        (_switch_ids)."""
+        return self._switch_text(get_screen(), None)
+
+    def _switch_text(self, screen, pids):
+        apps = _apps_front_to_back(screen, pids)
+        lines = [json.dumps({"selected": self.application_name}, ensure_ascii=False)]
+        self._switch_ids.clear()                       # this list's ids, for the switch_app tool
+        selected = apps[0][0] if apps and apps[0][1] == self.application_name else None
+        for pid, name, title in apps:
+            if pid == selected:
+                continue
+            number = len(lines) + 1
+            self._switch_ids[number] = pid
+            lines.append(f"[{number}]: {name} - {title}" if title and title != name else f"[{number}]: {name}")
+        return "\n".join(lines)
+
     def get_scan_data(self):
         """Get scan data for use by AgentService.
         
@@ -2812,10 +2937,15 @@ def _agent_screen_shows_nothing(system, stack, at, screen, read):
     return asked > 0
 
 
-def _agent_screen_cover(results, screen, stack):
+def _agent_screen_cover(results, screen, stack, menus=()):
     """The scanner's cover pass (_apply_window_occlusion) on the Agent screen,
     without the windows that show nothing. `stack` is
     _build_full_occluder_stack's. Gives (the elements, the windows that show).
+
+    `menus` are the menu windows that were read ((process, frame),
+    _walk_menu_windows). A menu shows its items, so its window is a cover and
+    the question below is not put to it: asked at a point of it, macOS names
+    an item whose top window is the app's own, which read as "shows nothing".
 
     The pass counts every window of macOS's list as a cover, by its frame. A
     window that shows nothing is in that list too: TextEdit keeps one, 280 x
@@ -2827,8 +2957,10 @@ def _agent_screen_cover(results, screen, stack):
     # lifted again.
     AXUIElementSetMessagingTimeout(system, 1.0)
     try:
-        nothing = {at for at in range(len(stack))
-                   if _agent_screen_shows_nothing(system, stack, at, screen, read)}
+        nothing = {at for at, window in enumerate(stack)
+                   if not any(pid == window["pid"] and _agent_screen_same_frame(wf, window["frame"])
+                              for pid, wf in menus)
+                   and _agent_screen_shows_nothing(system, stack, at, screen, read)}
     finally:
         AXUIElementSetMessagingTimeout(system, 0)
     shown = [window for at, window in enumerate(stack) if at not in nothing]
@@ -2846,6 +2978,28 @@ def _agent_screen_cover(results, screen, stack):
     return results, shown
 
 
+def _agent_screen_desktop(clip, screen, results):
+    """The desktop on the Agent screen: its icons, read when no app of the
+    agent's shows a window there, as collect_elements reads the desktop when no
+    app is in front of your screen. The desktop is a window of Finder's that
+    spans every display: it is walked with the Agent screen (`clip`) as its
+    clip, so only the icons on the Agent screen are read. A window of Finder's
+    that shows a folder is not read: it is yours."""
+    finder = find_app("com.apple.finder")
+    if not finder:
+        return
+    pid = finder.processIdentifier()
+    finder_ax = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(finder_ax, 1.0)     # hang guard, as for the agent's apps
+    try:
+        for win in ax_attr(finder_ax, "AXWindows") or ():
+            wf = get_frame(win)
+            if wf and _contains(wf, clip):
+                walk(win, results, 0, screen, clip=clip, window_clip=clip, pid=pid)
+    finally:
+        AXUIElementSetMessagingTimeout(finder_ax, 0)
+
+
 def _agent_screen_collect(screen, apps):
     """Scan phase 2 on the Agent screen, as collect_elements is for the person's
     screen: it only reads, so it runs beside the OCR. Gives (the elements, the
@@ -2854,13 +3008,16 @@ def _agent_screen_collect(screen, apps):
     The agent's app in front is read (`apps` holds that one), by the rules
     collect_elements has for the app it reads: the window in front by its own
     frame and then the app's other windows, or all of them by the screen when
-    macOS's front window is none of the app's own (a sheet). The person's
-    menu bar, status items, desktop and Dock are not read: they are not the
+    macOS's front window is none of the app's own (a sheet), and then its open
+    menus, each from its own window. With no app of the agent's there (`apps`
+    empty) the desktop is read, its icons on the Agent screen, as
+    collect_elements reads it when no app is in front of your screen. The
+    person's menu bar, status items and Dock are not read: they are not the
     agent's."""
-    if not apps:
-        return [], []
-    results = []
+    results, menus = [], []
     screen_clip = {"x": screen["x"], "y": screen["y"], "width": screen["width"], "height": screen["height"]}
+    if not apps:
+        _agent_screen_desktop(screen_clip, screen, results)
     for app in apps:
         pid, is_browser, windows = app["pid"], app["is_browser"], app["windows"]
         if not windows:
@@ -2880,8 +3037,9 @@ def _agent_screen_collect(screen, apps):
             for win in windows:
                 walk(win, results, 0, screen, clip=screen_clip, is_browser=is_browser,
                      window_clip=screen_clip, pid=pid)
+        menus += [(pid, wf) for wf in _walk_menu_windows(app["app_ax"], pid, results, screen, is_browser)]
 
-    results, stack = _agent_screen_cover(results, screen, _build_full_occluder_stack(screen))
+    results, stack = _agent_screen_cover(results, screen, _build_full_occluder_stack(screen), menus)
 
     # One element per name, kind and place, and the helper keys taken off: as collect_elements.
     seen, unique = set(), []
@@ -2923,11 +3081,20 @@ class AgentScreenScanner(UIElementScanner):
 
     One app is read, as on the person's screen: the app in front there, of
     those the Agent screen started (_agent_screen_prepare). The words the OCR
-    reads may come from an app behind it, an element never. No app is brought
-    in front, and the person's menu bar, desktop and Dock are not read.
+    reads may come from an app behind it, an element never. With no app of the
+    agent's there, the desktop is read, as on the person's screen. No app is
+    brought in front, and the person's menu bar and Dock are not read.
 
     The app's screen box does not get the scan's picture: it gets the Agent
     screen live (`AgentScreen.watch`), from the moment the scanner is made."""
+
+    _switch_ids = {}                # <switch_app>'s ids for the Agent screen, apart from your screen's
+
+    def switch_app_text(self):
+        """<switch_app>'s body on the Agent screen: as on your screen, from the
+        windows there of the apps the Agent screen started, front to back."""
+        x, y, wide, high = self.agent_screen.place
+        return self._switch_text({"x": x, "y": y, "width": wide, "height": high}, self.agent_screen.pids())
 
     def __init__(self, config=None, frontend_callback=None):
         super().__init__(config or ELEMENT_CONFIG, frontend_callback=None)
@@ -2959,7 +3126,8 @@ class AgentScreenScanner(UIElementScanner):
 
         # Phase 1: what can change the picture. Without the Accessibility
         # permission no app is read: the scan gives the picture alone.
-        apps = _agent_screen_prepare(screen, pids) if AXIsProcessTrusted() else []
+        trusted = AXIsProcessTrusted()
+        apps = _agent_screen_prepare(screen, pids) if trusted else []
         stack = []
         try:
             # The picture: the Agent screen's own, one for the OCR, the boxes
@@ -2968,7 +3136,7 @@ class AgentScreenScanner(UIElementScanner):
                 self._screenshot = self.agent_screen.picture()
             if self._screenshot is not None:
                 self._scale = screen["scale"] = self._screenshot.width / wide if wide else 1.0
-                if OCR and apps:
+                if OCR and trusted:
                     self.ocr_scanner = OCRScanner(
                         _agent_screen_cg_image(self._screenshot), self._scale, (x0, y0),
                         recognition_level=OCR_RECOGNITION_LEVEL,
@@ -3009,12 +3177,16 @@ class AgentScreenScanner(UIElementScanner):
         # The OCR reads the whole picture, the menu bar along its top too. Only
         # the words in a window of the agent's apps are elements, those of an
         # app behind the one in front too: a line stays when the window on top
-        # at its middle is one of theirs.
+        # at its middle is one of theirs. When the desktop was read (no app of
+        # theirs shows), a word on the desktop stays too: one with no window on
+        # top, below the menu bar's strip (40 points, as _scan_menu_bar's).
         mine = []
         for line in self.ocr_words:
             cx, cy = (line["left"] + line["right"]) / 2, (line["top"] + line["bottom"]) / 2
             on_top = next((window for window in stack if _point_in_rect(cx, cy, window["frame"])), None)
             if on_top is not None and on_top["pid"] in pids:
+                mine.append(line)
+            elif on_top is None and not apps and cy > y0 + 40:
                 mine.append(line)
         self.ocr_words = mine
         drawn = len(self.elements_to_draw)

@@ -227,12 +227,10 @@
     // duration of a cli_await.
     var coderPinned = false;      // Coder selected?
     var awaitActive = false;      // a cli_await is in flight?
-    var heroWasVisible = false;   // was the "Made to do…" hero up before Coder hid it?
 
     // ---- the Coder terminal's own lines ----------------------------------------
     var GREETING = 'Hi! How can I help you!';
     var pendingHistory = null;    // a reopened chat's rows, waiting for its terminal (cliCoderHistory)
-    var pendingGreet = null;      // a fresh terminal whose hello waits for the bot's entrance
     var runEnded = true;          // the latest run's ending (answer / stop) is already printed
     var runChat = null;           // the chat a running command was sent in
 
@@ -245,13 +243,10 @@
         card.print('<div class="cc-user-text">' + esc(text) + '</div>', 'cc-user', 'html');
     }
 
-    // A fresh chat says hello on its live line, once the bot has come in (mode_bot.js; it
-    // types where you can see it).
+    // A fresh chat says hello on its live line, written there at once (owner,
+    // 2026-12-14: "instant on code, just the bot lands").
     function greet(card) {
-        if (!card || !card.hello) return;
-        if (document.body.classList.contains('mode-intro')) { pendingGreet = card; return; }
-        pendingGreet = null;
-        card.hello(GREETING);
+        if (card && card.hello) card.hello(GREETING);
     }
 
     // The Coder card on screen: the running one, else the waiting one.
@@ -278,7 +273,6 @@
     // answer under it (Markdown already rendered by markdown.py), all at once. None: hello.
     function fillHistory(card, rows) {
         if (!card || !card.clear) return;
-        pendingGreet = null;
         card.clear();
         if (!rows || !rows.length) { greet(card); return; }
         rows.forEach(function (x) {
@@ -348,29 +342,14 @@
             injectPanel();
             document.body.classList.add('cli-stage');
             mountIdle();
-            // The terminal IS this mode's empty state, so the "Made to do…" hero has
-            // nothing to say and would just sit behind it. Remember whether it was up,
-            // so leaving the mode restores exactly what was there — a hero already
-            // hidden by a sent task or a reopened chat must STAY hidden.
-            var hero = document.getElementById('welcomeHero');
-            heroWasVisible = !!hero && !hero.classList.contains('hidden');
-            if (window.hideWelcomeHero) window.hideWelcomeHero();
+            // "Made to do…" stays as it is: it is in every new chat (owner, 2026-12-14).
         } else {
-            pendingGreet = null;
             pendingHistory = null;        // the chat they were for is not the one open now
             unmountIdle();
             document.body.classList.remove('cli-typing');   // no prompt outside Coder
             // left Coder — but never yank the stage out from under a live run's card
             // (an empty one would just hide the chat: Computer use's coders are boxes in it)
-            if (!awaitActive || !cards.size) {
-                document.body.classList.remove('cli-stage');
-                // no terminal in this mode: the hero is the empty state again. Skipped
-                // mid-run (guarded above), and skipped when a CHAT is open (leaving
-                // Coder because a saved chat was reopened — the hero would bleed
-                // through the transparent grid over that chat's history).
-                if (heroWasVisible && !window.currentSessionId && window.showWelcomeHero) window.showWelcomeHero();
-                heroWasVisible = false;
-            }
+            if (!awaitActive || !cards.size) document.body.classList.remove('cli-stage');
         }
     }
 
@@ -397,16 +376,7 @@
             // chat was opened, ends its stage as before)
             if (!coderPinned && !awaitActive && window.subAgents) return;
             awaitActive = false;
-            if (!coderPinned) {
-                document.body.classList.remove('cli-stage');
-                // A New chat / mode switch DURING the live run deferred the hero
-                // hand-off (the un-pin branch skips it while awaitActive) — the
-                // stage is really going away now, so finish it here.
-                if (heroWasVisible && !window.currentSessionId && window.showWelcomeHero) {
-                    window.showWelcomeHero();
-                    heroWasVisible = false;
-                }
-            }
+            if (!coderPinned) document.body.classList.remove('cli-stage');
             clearTimeout(clearTimer);
             clearTimer = setTimeout(clearAll, 600);   // clear cards after the slide-down finishes
         };
@@ -479,12 +449,6 @@
             unmountIdle();
             if (c) { c.innerHTML = ''; c.classList.remove('n2', 'n3'); }
             mountIdle();                                   // brand-new bare `>_` terminal
-            // the fresh terminal IS this mode's empty state — startNewChat just
-            // showed the hero, which would bleed through the transparent panel;
-            // re-hide it (same synchronous dispatch, so it never flashes) and
-            // remember it belongs to this fresh chat if the user leaves Coder.
-            if (window.hideWelcomeHero) window.hideWelcomeHero();
-            heroWasVisible = true;
         });
         // ...and another chat opened (sub_agents.js cleared the boxes with the live turn)
         document.addEventListener('chat:opened', function () { boxes.clear(); boxSubagents.clear(); });
@@ -620,7 +584,6 @@
             if (!coderPinned) return;
             runEnded = false;
             runChat = window.currentSessionId || null;
-            pendingGreet = null;                       // you spoke first: no hello under it
             var card = currentCard();
             if (!card) return;
             if (card.leaveTyping) card.leaveTyping();
@@ -667,13 +630,6 @@
             if (!manual) { if (idleCard.leaveTyping) idleCard.leaveTyping(); return; }
             var cmd = idleCard.el && idleCard.el.querySelector('.cc-cmd');
             if (idleCard.el && idleCard.el._focusPrompt && document.activeElement !== cmd) idleCard.el._focusPrompt();
-        });
-
-        // The bot's entrance is over (mode_bot.js): a fresh terminal says hello now.
-        document.addEventListener('modebot:intro-end', function () {
-            var card = pendingGreet;
-            pendingGreet = null;
-            if (card && card === idleCard && !card.el.classList.contains('cc-has-out')) greet(card);
         });
 
         // Live output from a HAND-TYPED command (service.py's _ManualTerminal). Lines

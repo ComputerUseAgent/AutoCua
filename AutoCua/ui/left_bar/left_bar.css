@@ -2,33 +2,34 @@
    Left Bar — persistent task-history panel (SHELL ONLY for now; contents
    are intentionally empty and will be filled in a later step).
 
-   Styled as a liquid-glass card matching the other components: an inset,
-   rounded rectangle that reuses the global .liquidGlass-effect / -tint /
-   -shine layers (defined in css/style.css). The horizontal space for the bar
+   A flat panel attached to the window's left edge, top and bottom, that
+   reuses the global .liquidGlass-effect / -tint / -shine layers (defined in
+   css/style.css). The horizontal space for the bar
    is reserved by `--left-bar-w` in css/style.css, which offsets the main app
    content to the right. Loaded via left_bar/left_bar.js + linked in index.html.
    ===================================================================== */
 
 .left-bar {
     position: fixed;
-    /* Very small gap from the window's left edge; taller than the chat card.
-       The RIGHT edge stays anchored at --left-bar-w (so content is unchanged):
-       shrinking the left gap is compensated by growing the width below. */
-    left: clamp(5px, 0.7vw, 9px);
-    top: clamp(5px, 0.7vw, 9px);
-    bottom: clamp(14px, 1.8vw, 22px);
-    /* Fill the reserved bar space minus the (small) left gap, so the right edge
-       lands at --left-bar-w and the gap before the main content is unchanged. */
-    width: calc(var(--left-bar-w) - clamp(5px, 0.7vw, 9px));
+    /* Attached to the window: its left edge, top and bottom. The RIGHT edge
+       stays at --left-bar-w (so the main content is unchanged), and what is
+       inside stays where it was: the gaps the bar used to leave to those
+       edges are in its content's padding now (.left-bar-content). */
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: var(--left-bar-w);
     z-index: 30;
     box-sizing: border-box;
 
-    /* Rounded rectangle in the app's exact background colour, so the bar
-       reads as one surface with the page/titlebar (see TITLEBAR_COLOR in
-       service.py). Flat, no shadow: only a thin edge line (the shine layer,
-       below) separates it from the background. */
-    background: #FFFFFF;
-    border-radius: var(--glass-radius);
+    /* Frosted glass in the app's white (see TITLEBAR_COLOR in service.py):
+       what is behind the bar, the mode's bot peeking out from behind it
+       (chat_input/mode_bot.css), shows through it blurred. Flat, no shadow,
+       square corners: only a thin line on its right edge (the shine layer,
+       below) separates it from the main area. */
+    background: rgba(255, 255, 255, 0.55);
+    -webkit-backdrop-filter: blur(14px) saturate(150%);
+    backdrop-filter: blur(14px) saturate(150%);
     overflow: hidden;
 
     display: flex;
@@ -49,10 +50,10 @@
     pointer-events: auto;
 }
 
-/* The bar is now a FLAT white panel. The grey glass tint would dull it
-   away from the exact #FFFFFF, and the blur + SVG displacement have nothing to
-   act on (blurring a flat colour returns the same colour) — they would only cost
-   GPU. Drop both here. Same reasoning as the setup card in setup/setup.css. */
+/* The bar is a FLAT frosted white panel: its own background and blur (the
+   .left-bar rule above) do the glass. The grey glass tint would dull it away
+   from the white, and the SVG displacement only costs GPU. Drop the layers'
+   own here. Same reasoning as the setup card in setup/setup.css. */
 .left-bar .liquidGlass-effect {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
@@ -61,47 +62,54 @@
 .left-bar .liquidGlass-tint {
     background: transparent;
 }
-/* Flat edge: the shine's glassy white rim becomes a plain 1px line (same
-   colour as the New chat button and GitHub pill borders). Inset, not a
-   border, so the header does not move by 1px and still lines up with its
-   copy in the Settings cover (.settings-corners). */
+/* Flat edge: the shine's glassy white rim becomes a plain 1px line on the
+   bar's right edge only, its other edges being the window's (same colour as
+   the New chat button and GitHub pill borders). Inset, not a border, so the
+   header does not move by 1px and still lines up with its copy in the
+   Settings cover (.settings-corners). */
 .left-bar .liquidGlass-shine {
-    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+    box-shadow: inset -1px 0 0 0 rgba(0, 0, 0, 0.08);
 }
 
-/* Content wrapper — top-aligned column (overrides the centered
-   .liquidGlass-content). Body fills the space; footer pins to the bottom. */
+/* Content wrapper — top-aligned (overrides the centered .liquidGlass-content).
+   Body fills the space; footer pins to the bottom. A grid, so the body and
+   the collapsed rail share one cell and the collapse crossfades one into the
+   other in place (below). */
 .left-bar .left-bar-content {
     /* border-box so width:100% (from .liquidGlass-content) INCLUDES the padding;
        otherwise the wrapper overflows right and flex-end clips the cog. */
     box-sizing: border-box;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
     align-items: stretch;
-    justify-content: flex-start;
-    padding: clamp(12px, 1.5vw, 18px);
+    /* Its padding, plus the gaps the bar used to leave to the window's left
+       edge, top and bottom: attached there now, the bar keeps the logo, the
+       chats and the cog where they were. */
+    padding: calc(clamp(5px, 0.7vw, 9px) + clamp(12px, 1.5vw, 18px)) clamp(12px, 1.5vw, 18px)
+             calc(clamp(14px, 1.8vw, 22px) + clamp(12px, 1.5vw, 18px)) calc(clamp(5px, 0.7vw, 9px) + clamp(12px, 1.5vw, 18px));
     gap: clamp(8px, 1vw, 12px);
 }
 
 /* Header — AutoCua logo, top-left. */
 .left-bar .left-bar-header {
-    flex: 0 0 auto;
+    grid-area: 1 / 1;
     display: flex;
     align-items: center;
     justify-content: flex-start;
     padding-bottom: clamp(8px, 1vw, 12px);
 }
 
-/* AutoCua's mark, top-left of the bar: the logo's shape (logo_mark.svg,
-   from logo/logo.html) cut out of a dark grey gradient. A mask, so the
-   colour lives here; its clip-paths keep the edges sharp at any size. */
+/* AutoCua's mark, top-left of the bar: the owner's logo image (logo.webp,
+   136 px, transparent), drawn as it is (owner, 2026-12-13: an image is less
+   to render than the old masked shape). The knot sits where the old mark's
+   did in this box. */
 .left-bar-logo {
     height: clamp(26px, 3vw, 34px);
     aspect-ratio: 1 / 1;
     flex-shrink: 0;
     display: block;
-    background: linear-gradient(160deg, #5E636B 0%, #2F3237 100%);
-    -webkit-mask: url("logo_mark.svg") center / 100% 100% no-repeat;
-    mask: url("logo_mark.svg") center / 100% 100% no-repeat;
+    background: url("logo.webp") center / 100% 100% no-repeat;
     -webkit-user-select: none;
     user-select: none;
 }
@@ -110,7 +118,7 @@
    footer (settings cog) is pushed to the bottom; a column, so the list takes
    what New chat leaves and scrolls itself (chat/chat.css). */
 .left-bar .left-bar-body {
-    flex: 1 1 auto;
+    grid-area: 2 / 1;
     min-height: 0;
     display: flex;
     flex-direction: column;
@@ -127,12 +135,16 @@
 /* Footer — settings cog pinned bottom-left, GitHub button beside it, then
    the AI Browser button (ai_browser/ai_browser.css). */
 .left-bar .left-bar-footer {
-    flex: 0 0 auto;
+    grid-area: 3 / 1;
     display: flex;
     align-items: center;
     justify-content: flex-start;
     gap: clamp(8px, 1vw, 12px);
     padding-top: clamp(8px, 1vw, 12px);
+    /* Always its open width, like the body: while the bar grows back from the
+       rail, GitHub and AI Browser are revealed (the bar clips the rest)
+       instead of squeezing the cog to nothing. */
+    min-width: calc(var(--left-bar-open-w) - clamp(5px, 0.7vw, 9px) - 2 * clamp(12px, 1.5vw, 18px));
 }
 
 /* GitHub button: a rounded square beside the settings cog, flat like it:
@@ -169,8 +181,8 @@
    Clicking it sets body.left-bar-collapsed: --left-bar-w (css/style.css)
    narrows to one icon plus the bar's padding, so the logo and the cog stay
    exactly where they are, New chat and the chats give way to a rail of
-   circles (below) and the GitHub pill hides. The main content slides along
-   through the same variable. */
+   circles (below) and the GitHub pill hides. The main content is placed by
+   the same variable; left_bar.js slides it all to the new places. */
 .left-bar-toggle {
     position: fixed;
     z-index: 31;                       /* over the bar's edge (the bar is 30) */
@@ -212,25 +224,26 @@ body.left-bar-collapsed .left-bar-toggle-icon {
 }
 
 body.left-bar-collapsed {
-    /* The bar's left gap + its padding on both sides + one icon circle (the
-       cog's size): the logo and the cog do not move, the icons sit centred. */
+    /* The bar's left padding (the gap it used to leave to the window
+       included) + its right padding + one icon circle (the cog's size): the
+       logo and the cog do not move. */
     --left-bar-w: calc(clamp(5px, 0.7vw, 9px) + 2 * clamp(12px, 1.5vw, 18px) + clamp(30px, 3vw, 36px));
 }
-body.left-bar-collapsed .left-bar .gh-link {
-    display: none;
+/* While it collapses or expands, the bar keeps its open width and slides
+   (left_bar.js): its edge moves with translate, on the GPU, while its
+   content slides back the other way, so the logo, the rail and the cog stay
+   put and nothing in the bar is laid out again frame by frame. */
+body.left-bar-animating .left-bar {
+    width: var(--left-bar-open-w);
 }
 
-/* Collapsed, the body's rows simply go away and the rail (left_bar.tsx,
-   filled by chat/chat.js) fades in in their place: New chat, then one circle
-   per chat. On the way back the rows fade in once the bar has some room. */
+/* Collapsed, the rail (left_bar.tsx, filled by chat/chat.js) stands in the
+   body's cell instead of the rows: New chat, then one circle per chat; the
+   GitHub pill goes too (AI Browser: ai_browser.css). Faded out and hidden,
+   never display: none, so the swap is a crossfade and nothing is laid out
+   again; hidden, what is faded out takes no click or Tab. */
 .left-bar .left-bar-rail {
-    display: none;
-}
-body.left-bar-collapsed .left-bar .left-bar-body {
-    display: none;
-}
-body.left-bar-collapsed .left-bar .left-bar-rail {
-    flex: 1 1 auto;
+    grid-area: 2 / 1;
     min-height: 0;
     display: flex;
     flex-direction: column;
@@ -238,18 +251,39 @@ body.left-bar-collapsed .left-bar .left-bar-rail {
     gap: clamp(10px, 1.2vw, 14px);
     overflow-y: auto;
     scrollbar-width: none;             /* one icon wide: no room for a scrollbar */
-    animation: left-bar-fade-in 0.22s ease 0.08s both;
+    opacity: 0;
+    visibility: hidden;
 }
-body.left-bar-collapsed .left-bar .left-bar-rail::-webkit-scrollbar {
+.left-bar .left-bar-rail::-webkit-scrollbar {
     display: none;
 }
-body.left-bar-animating:not(.left-bar-collapsed) .left-bar .left-bar-body,
-body.left-bar-animating:not(.left-bar-collapsed) .left-bar .gh-link {
-    animation: left-bar-fade-in 0.25s ease 0.12s both;
+body.left-bar-collapsed .left-bar .left-bar-rail {
+    opacity: 1;
+    visibility: inherit;               /* hidden with the bar under Settings */
 }
-@keyframes left-bar-fade-in {
-    from { opacity: 0; }
-    to { opacity: 1; }
+body.left-bar-collapsed .left-bar .left-bar-body,
+body.left-bar-collapsed .left-bar .gh-link {
+    opacity: 0;
+    visibility: hidden;
+}
+/* The crossfade, only while the bar moves: closing, the rows and GitHub go
+   at once and the circles come once there is room; opening, the circles go
+   at once and the rows come back. What goes turns hidden when its fade ends;
+   what comes is visible at once (still at opacity 0), so the GPU runs its
+   fade: a hidden one would fade on the main thread. */
+body.left-bar-animating .left-bar .left-bar-body,
+body.left-bar-animating .left-bar .gh-link {
+    transition: opacity 0.25s ease 0.06s;
+}
+body.left-bar-animating .left-bar .left-bar-rail {
+    transition: opacity 0.15s ease, visibility 0s linear 0.15s;
+}
+body.left-bar-animating.left-bar-collapsed .left-bar .left-bar-body,
+body.left-bar-animating.left-bar-collapsed .left-bar .gh-link {
+    transition: opacity 0.15s ease, visibility 0s linear 0.15s;
+}
+body.left-bar-animating.left-bar-collapsed .left-bar .left-bar-rail {
+    transition: opacity 0.22s ease 0.08s;
 }
 
 /* ---- Settings open ---------------------------------------------------------
@@ -274,7 +308,8 @@ body.settings-open .left-bar-toggle {
                 visibility 0s linear 0.3s;
 }
 
-/* The bar's left/top gap plus its content padding: where its header sits. */
+/* Where the bar's header sits: its content padding, the gap the bar used to
+   leave to the window's left edge and top included. */
 .settings-corners {
     position: absolute;
     top: calc(clamp(5px, 0.7vw, 9px) + clamp(12px, 1.5vw, 18px));

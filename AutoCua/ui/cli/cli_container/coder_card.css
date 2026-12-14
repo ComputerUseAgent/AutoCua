@@ -229,7 +229,7 @@
     flex-direction: column;
     align-items: stretch;
     width: fit-content;
-    max-width: 85%;
+    max-width: 90%;
     min-height: calc(3 * var(--cc-line) + 2 * var(--cc-pad-y) + 2px);
     box-sizing: border-box;
     padding: var(--cc-pad-y) var(--cc-pad-x);
@@ -238,15 +238,30 @@
     overflow: hidden;
     interpolate-size: allow-keywords;
     transition: width 0.3s cubic-bezier(0.25, 0.8, 0.25, 1), height 0.3s cubic-bezier(0.25, 0.8, 0.25, 1),
-                min-height 0.3s cubic-bezier(0.25, 0.8, 0.25, 1), margin-left 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+                min-height 0.3s cubic-bezier(0.25, 0.8, 0.25, 1), margin-left 0.3s cubic-bezier(0.25, 0.8, 0.25, 1),
+                border-color 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
-.coder-card.has-head.cc-running .cc-out { width: 85%; }
+/* Coder: the box has no border (owner, 2026-12-14); opened in Manual (body.cli-typing,
+   below) it shows whole, its border back and, inside it, border-beam's pulse-inner
+   glow, mono (big_center_container.tsx TermBeam). The glow is drawn on a box of its
+   own laid over this one's inside, under its words, letting clicks through to the
+   prompt; it stays (unseen) once Manual closes, so this box holds it while it fades. */
+body.cli-coder #cliContainer .coder-card.has-head .cc-out { border-color: transparent; }
+body.cli-coder.cli-typing #cliContainer .coder-card.has-head:not(.cc-running) .cc-out { border-color: rgba(0, 0, 0, 0.08); }
+#cliContainer .coder-card.has-head .cc-out { position: relative; isolation: isolate; }
+#cliContainer .coder-card.has-head .cc-out > .term-beam {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+}
+.coder-card.has-head.cc-running .cc-out { width: 90%; }
 /* The run's bot (coder_card.js botIn): the CoderUse bot beside the live box while a run
    goes, like Computer use's beside its tool box (container/agent/chain_bot.css): outside
    the box on its left, its top on the box's top (set by the script), the place and size
    of an answer's bot. In the chat's scrolling view, so it scrolls with the chat. The box
    makes room for it, a bot and a gap like an answer's box, and still ends where an
-   answer's ends (85%). */
+   answer's ends (90%, the other modes' line: agent.css --bl-cut). */
 .coder-card.has-head .cc-rbot {
     position: absolute;
     left: 0;
@@ -274,14 +289,14 @@
 .coder-card.has-head .cc-rbot-eyes { transform-origin: 50% 24.65%; }
 .coder-card.has-head.cc-rbot-room .cc-out {
     margin-left: calc(var(--reply-bot-w) + var(--reply-bot-gap));
-    max-width: calc(85% - var(--reply-bot-w) - var(--reply-bot-gap));
+    max-width: calc(90% - var(--reply-bot-w) - var(--reply-bot-gap));
     /* made at once at the send (like Computer use's room, chain_bot.css), so the bot,
        which may come a moment later, is never drawn over the box; it slides back
        smoothly when the run is over (the rule above) */
     transition: width 0.3s cubic-bezier(0.25, 0.8, 0.25, 1), height 0.3s cubic-bezier(0.25, 0.8, 0.25, 1),
                 min-height 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
-.coder-card.has-head.cc-rbot-room.cc-running .cc-out { width: calc(85% - var(--reply-bot-w) - var(--reply-bot-gap)); }
+.coder-card.has-head.cc-rbot-room.cc-running .cc-out { width: calc(90% - var(--reply-bot-w) - var(--reply-bot-gap)); }
 /* The run's answer takes the box's place beside this bot: its own bot (the same place
    and size) stays unseen until this one goes (coder_card.js botToAnswer). */
 .coder-card.has-head.cc-rbot-handing .cc-out-text .cc-line.cc-answer.cc-bot-wait::before { visibility: hidden; }
@@ -347,7 +362,7 @@
 :is(#cliContainer, .sub-stack) .coder-card.has-head .cc-track-word { font-size: clamp(11px, 1.1vw, 12.5px); line-height: 16px; }
 .coder-card.has-head.cc-has-out .cc-out { margin-top: clamp(10px, 1.5vw, 18px); }
 body.cli-typing .coder-card.has-head:not(.cc-running) .cc-out {
-    width: 85%;
+    width: 90%;
     height: clamp(180px, 50cqh, 440px);     /* of the stage (cli_stage.css: a size container) */
 }
 .coder-card.has-head .cc-prow { display: flex; align-items: center; flex: 0 0 auto; min-width: 0; }
@@ -864,19 +879,21 @@ body:not(.cli-coder) .coder-card.has-head .cc-out-text { display: none; }
 /* The run's answer: the reply box (container/agent/agent.css, run_reply.css), as big
    as what it says, its markdown the chat's (.md, notes_stage.css), the CoderUse bot
    on its left (owner, 2026-10-17; it was the AutoCua bot). An ended run's answer (stopped, an error) in grey. A new one fades
-   in like the chat's, the bot with it. */
+   in like the chat's, the bot with it. Like that reply (owner, 2026-12-13): no line
+   around it (its 1px border transparent, so nothing moves), its type a little smaller
+   with the line's height kept, so a one-line box stays the bot's height. */
 .coder-card.has-head .cc-out-text .cc-line.cc-answer {
     position: relative;
     width: fit-content;
-    max-width: calc(85% - var(--reply-bot-w) - var(--reply-bot-gap));
+    max-width: calc(90% - var(--reply-bot-w) - var(--reply-bot-gap));
     margin: clamp(10px, 1.5vw, 18px) 0 0 calc(var(--reply-bot-w) + var(--reply-bot-gap));
     box-sizing: border-box;
     padding: clamp(8px, 1vw, 12px) clamp(12px, 1.4vw, 16px);
-    border: 1px solid rgba(0, 0, 0, 0.08);
+    border: 1px solid transparent;
     border-radius: var(--glass-radius);
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    font-size: clamp(13px, 1.3vw, 15px);
-    line-height: 1.5;
+    font-size: clamp(12px, 1.2vw, 14px);
+    line-height: calc(1.5 * clamp(13px, 1.3vw, 15px));
     color: rgba(40, 40, 40, 0.92);
     overflow-wrap: anywhere;
 }

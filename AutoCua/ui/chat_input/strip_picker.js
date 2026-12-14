@@ -26,6 +26,15 @@
     var control = 'full', browser = 'headful', phone = 'hardware';
 
     window.agentControl = function () { return control; };
+    // A reopened chat asking again an approval of the Agent screen
+    // (chat_input.js chatAskSaved): its answer goes on there.
+    window.agentControlSet = function (value) {
+        var next = value === 'agent_screen' ? 'agent_screen' : 'full';
+        if (next === control) return;
+        control = next;
+        document.dispatchEvent(new CustomEvent('agentcontrol:changed', { detail: { control: control } }));
+        paint();
+    };
     window.agentHeadless = function () { return browser === 'headless'; };
     window.agentDevice = function () { return phone; };
 

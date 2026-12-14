@@ -49,7 +49,7 @@ use pyo3::exceptions::{
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PySlice, PyString, PyTuple};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PySet, PySlice, PyString, PyTuple};
 
 use crate::computer::{as_python_class, platform, Handling};
 use crate::memory_compression::{format_value, global, is_exception};
@@ -482,6 +482,14 @@ fn request_marker<'py>(n: &Obj<'py>, task: &Obj<'py>) -> PyResult<Obj<'py>> {
             L("\">"),
         ],
     )
+}
+
+/// The screen a run works on, as the request's tag names it to the model:
+/// `<user_request=main_screen>` on the user's own screen (control "full"),
+/// `<user_request=agent_screen>` on the Agent screen. Each system's prompts
+/// say what the two are, in <knowledge_base> under "OS".
+fn request_screen<'py>(me: &Obj<'py>) -> PyResult<&'static str> {
+    Ok(if me.getattr("control")?.eq("agent_screen")? { "agent_screen" } else { "main_screen" })
 }
 
 /// One line, at most `limit` characters: a slot status in <sub_agents>.
@@ -1431,6 +1439,12 @@ fn process_request<'py>(me: &Obj<'py>, task: &Obj<'py>) -> PyResult<Obj<'py>> {
         me.getattr("controller")?.call_method0("release_phone")?;
     }
     me.getattr("controller")?.call_method0("release_android")?;
+    // The person's apps lent to the agent on the Agent screen (the Mac's
+    // request_access) go back to their screen, where they were.
+    let controller = me.getattr("controller")?;
+    if controller.hasattr("give_back_lent")? {
+        controller.call_method0("give_back_lent")?;
+    }
     outcome
 }
 
@@ -2025,9 +2039,10 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
         formatted_element_tree = fstr(py, &[L("<element_tree>\n"), V(&element_tree_text), L("\n</element_tree>")])?;
 
         // <switch_app> right before it, as the browser agent's <all_tabs>: the app this scan is of and the
-        // other apps the agent worked in (switch_app_text in windows/tree/element.py; only Windows' scanners
-        // keep that list). It rides with the tree, so a step with no tree has none. A failure there only
-        // leaves it out: it must never end a run.
+        // other apps the agent worked in (switch_app_text in windows/tree/element.py), on the Mac the other
+        // apps with a window on the screen, front to back (switch_app_text in mac/tree/element.py); the
+        // other scanners keep no such list. It rides with the tree, so a step with no tree has none. A
+        // failure there only leaves it out: it must never end a run.
         let scanner = me.getattr("scanner")?;
         if scanner.hasattr("switch_app_text")? {
             if let Ok(apps) = scanner.call_method0("switch_app_text") {
@@ -2093,7 +2108,9 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
     }
     let state_block = txt(py, "\n\n").call_method1("join", (blocks,))?;
 
-    // Construct user message based on iteration
+    // Construct user message based on iteration. The request's tag names the
+    // screen the run works on (request_screen).
+    let screen = request_screen(me)?;
     if uac_detected.is_truthy()? {
         // One-shot prompt, written above: it carries no state or skills
     } else if run.is_first_iteration {
@@ -2104,9 +2121,13 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
         user_message = fstr(
             py,
             &[
-                L("<user_request>\n"),
+                L("<user_request="),
+                L(screen),
+                L(">\n"),
                 V(task),
-                L("\n</user_request>\n\n"),
+                L("\n</user_request="),
+                L(screen),
+                L(">\n\n"),
                 V(&state_block),
                 L("\n\n"),
                 V(&formatted_element_tree),
@@ -2120,7 +2141,10 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
         // block: every step's result rides the transcript as its own
         // tool-result turn, paired to the call that produced it.
         let request_tag = if run.is_resumed { "updated_user_request" } else { "user_request" };
-        user_message = fstr(py, &[L("<"), L(request_tag), L(">\n"), V(task), L("\n</"), L(request_tag), L(">")])?;
+        user_message = fstr(
+            py,
+            &[L("<"), L(request_tag), L("="), L(screen), L(">\n"), V(task), L("\n</"), L(request_tag), L("="), L(screen), L(">")],
+        )?;
 
         if run.cli_await_result.is_truthy()? {
             let cli_completed = run.cli_await_result.call_method1("get", ("completed", PyList::empty(py)))?;
@@ -2156,9 +2180,13 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
                     V(&cli_json),
                     L("\n</sub_agent_report>\n\n<critical> No image or element tree this step: a sub-agent finished.\n 1. Judge the report against the brief you gave it (the count, every field, the proof you asked for): a report is a claim, not proof.\n 2. Persist what came back now: bulk data into a file with shell, key facts and paths into the scratchpad.\n 3. Then pick your plan back up. Calls that need no [id] may run in this step; clicks and keys wait for the next screenshot."),
                     V(&running_note),
-                    L(" </critical>\n\n<user_request>\n"),
+                    L(" </critical>\n\n<user_request="),
+                    L(screen),
+                    L(">\n"),
                     V(task),
-                    L("\n</user_request>\n\n"),
+                    L("\n</user_request="),
+                    L(screen),
+                    L(">\n\n"),
                     V(&state_block),
                 ],
             )?;
@@ -2174,9 +2202,13 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
                 &[
                     L("<critical>\nNo image and element tree provided. Focus on digesting the web response below.\n1. Analyze thoroughly - extract all relevant data (numbers, dates, names, URLs, prices, etc.)\n2. Save ALL important findings to scratchpad in this step's action.\n</critical>\n\n"),
                     V(&run.pending_web_response),
-                    L("\n\n<user_request>\n"),
+                    L("\n\n<user_request="),
+                    L(screen),
+                    L(">\n"),
                     V(task),
-                    L("\n</user_request>\n\n"),
+                    L("\n</user_request="),
+                    L(screen),
+                    L(">\n\n"),
                     V(&state_block),
                 ],
             )?;
@@ -2381,8 +2413,16 @@ fn ask<'py>(me: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>) -> PyResult<Flo
     }
 
     // Get raw response from LLM, with the annotated image. The screen tools
-    // ride only while the scan is on.
-    me.getattr("llm_manager")?.call_method1("show_screen_tools", (&step.scan_on,))?;
+    // ride only while the scan is on, and the Agent screen's own tools
+    // (AGENT_SCREEN_TOOLS: request_access) only in an Agent screen run.
+    let hidden = PySet::empty(py)?;
+    if !step.scan_on.is_truthy()? {
+        hidden.call_method1("update", (g(py, "SCREEN_TOOLS")?,))?;
+    }
+    if request_screen(me)? != "agent_screen" {
+        hidden.call_method1("update", (g(py, "AGENT_SCREEN_TOOLS")?,))?;
+    }
+    me.getattr("llm_manager")?.call_method1("_show_tools", (hidden.is_empty(), &hidden))?;
     let raw_response = me
         .getattr("llm_manager")?
         .call_method1("send_request", (&step.messages, &step.annotated_image_base64))?;
@@ -2432,12 +2472,7 @@ fn ask<'py>(me: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>) -> PyResult<Flo
     let tool_calls_to_steps = g(py, "tool_calls_to_steps")?;
     let tool_calls = raw_response.call_method1("get", ("tool_calls",))?;
     let kwargs = PyDict::new(py);
-    let allowed = if step.scan_on.is_truthy()? {
-        me.getattr("_allowed_tools")?
-    } else {
-        let difference = me.getattr("_allowed_tools")?.getattr("difference")?;
-        difference.call1((g(py, "SCREEN_TOOLS")?,))?
-    };
+    let allowed = me.getattr("_allowed_tools")?.call_method1("difference", (&hidden,))?;
     kwargs.set_item("allowed", allowed)?;
     kwargs.set_item("defaults_map", me.getattr("_action_defaults")?)?;
     kwargs.set_item("track_params", me.getattr("_track_params")?)?;

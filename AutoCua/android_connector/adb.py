@@ -385,6 +385,11 @@ def wifi_connect(adb, serial, address):
         if time.monotonic() > deadline:
             if mine:
                 _adb(adb, "disconnect", address)
+            # adb's bare "failed to connect to <address>", no reason after it:
+            # the phone took the connection, then turned this computer's key
+            # away (moto g77, 2026-12-13: adb's log said CERTIFICATE_UNKNOWN).
+            if said == f"failed to connect to {address}":
+                raise RuntimeError("Wi-Fi: phone needs pairing again, plug it in by USB once and tap Always allow")
             hint = ("Allow Local Network for this app in System Settings > Privacy & Security > Local Network."
                     if sys.platform == "darwin" and "No route to host" in said
                     else "Plug the phone in by USB once, then try again.")

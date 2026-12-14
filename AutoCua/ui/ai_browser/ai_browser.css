@@ -1,40 +1,61 @@
 /* AI Browser button (ai_browser.tsx): in the left bar footer, beside the
    Settings cog and the GitHub button. Flat like them: their height, the same
    thin outline and corner, no fill. It takes the rest of the row, so its
-   right edge lines up with New chat above; its name sits in the middle in
-   New chat's text. On hover the line and the name go darker, as the cog's
-   and GitHub's do; nothing moves. */
+   right edge lines up with New chat above; its picture (the GitHub mark's
+   size) and its name sit in the middle. The name is New chat's text a size
+   smaller (12px at most), so both fit the 99px the button has on a wide
+   window (owner, 2026-12-14). On hover the line and the name go darker, as
+   the cog's and GitHub's do; nothing moves. */
 .ai-browser-btn {
     flex: 1 1 0;
     min-width: 0;                      /* never pushes the cog or GitHub */
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
     box-sizing: border-box;
     height: clamp(30px, 3vw, 36px);    /* the cog's size (settings.css) */
-    padding: 0 clamp(8px, 1vw, 10px);
+    padding: 0 4px;                    /* the least room each side: the two are centred */
     border: 1px solid rgba(0, 0, 0, 0.08);
     border-radius: clamp(8px, 1vw, 10px);
     background: transparent;
     color: rgba(80, 80, 80, 0.9);
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    font-size: clamp(11px, 1.1vw, 13px);
+    font-size: clamp(11px, 1.1vw, 12px);
     font-weight: 600;
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
     cursor: pointer;
     -webkit-user-select: none;
     user-select: none;
+}
+.ai-browser-icon {
+    flex-shrink: 0;
+    width: clamp(15px, 1.6vw, 18px);
+    height: clamp(15px, 1.6vw, 18px);
+    background: url('icon.webp') center / contain no-repeat;
+}
+.ai-browser-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 .ai-browser-btn:hover {
     border-color: rgba(0, 0, 0, 0.2);
     color: rgba(60, 60, 60, 0.95);
 }
 
-/* The collapsed rail is one icon wide: the button hides there like the
-   GitHub button, and fades back in with the rows when the bar opens
-   (left_bar.css has the fade). */
+/* The collapsed rail is one icon wide: the button fades out there like the
+   GitHub button, and fades back in with the rows when the bar opens; never
+   display: none, so nothing is laid out again (left_bar.css, the same for
+   the rows). */
 body.left-bar-collapsed .left-bar .ai-browser-btn {
-    display: none;
+    opacity: 0;
+    visibility: hidden;
 }
-body.left-bar-animating:not(.left-bar-collapsed) .left-bar .ai-browser-btn {
-    animation: left-bar-fade-in 0.25s ease 0.12s both;
+body.left-bar-animating .left-bar .ai-browser-btn {
+    transition: opacity 0.25s ease 0.06s;
+}
+body.left-bar-animating.left-bar-collapsed .left-bar .ai-browser-btn {
+    transition: opacity 0.15s ease, visibility 0s linear 0.15s;
 }
