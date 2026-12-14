@@ -2149,6 +2149,12 @@ def _render_exchange_html(exchanges):
                     continue
                 options = [str(o) for o in (a.get('options') or [])]
                 a['question_html'] = md_render(str(a.get('question') or ''))
+                # For a question asked again (chat.js -> chatAskSaved): its
+                # options as the live pop-up has them, and an approval's reason
+                # without its command (the pop-up shows that in its own box).
+                a['options_html'] = [md_render_inline(o) for o in options]
+                if a.get('approve'):
+                    a['reason_html'] = md_render(str(a.get('reason') or ''))
                 answer = a.get('answer') if isinstance(a.get('answer'), dict) else None
                 if answer:
                     pick = answer.get('pick')
@@ -2435,6 +2441,11 @@ def _start_agent_run(data, via=None, hooks=None):
         # there the run is refused, never run on the screen.
         agent_screen_asked = (data.get('control') or '').strip().lower() == 'agent_screen'
         agent_screen_run = agent_mode == 'computer' and agent_screen_asked
+        # A saved approval's Yes (popup.tsx, a reopened chat): the command it
+        # said Yes to. This run's request_access asking that same command is
+        # answered Yes at once, once (ask_in_page), so it is not asked twice.
+        approved = [str(data.get('approved_command') or '').strip()] if agent_screen_run else []
+        approved = [c for c in approved if c]
         if agent_screen_run and not (IS_WINDOWS or IS_MAC):
             return jsonify({'error': 'Agent screen runs on Windows and macOS only for now. '
                                      'Pick Full control to run on this computer.'}), 400
@@ -2695,10 +2706,21 @@ def _start_agent_run(data, via=None, hooks=None):
                     the app closing): the chat then asks it again when opened
                     (chat.js), and the answer is its next request."""
                     global _question
+                    # Its command was said Yes to already, in this chat's saved
+                    # question (`approved`): no pop-up, and nothing kept, as the
+                    # page shows none.
+                    if tool == "request_access" and command and approved and command.strip() == approved[0]:
+                        approved.clear()
+                        return (1, "Yes")
                     waiting = {"event": threading.Event(), "answer": None, "paused": False, "stop": stop_event}
                     # As the chat keeps it: request_access's command under its reason.
                     kept = question + (f"\n\n```\n{command}\n```" if command else "")
                     asked = {"question": kept, "options": list(options), "answer": None}
+                    # An approval keeps its parts apart too, so a chat reopened on
+                    # it asks it again in the same pop-up (chat.js -> chatAskSaved):
+                    # its reason, its command, Yes and No.
+                    if tool == "request_access" and command:
+                        asked.update({"approve": True, "reason": question, "command": command})
                     run_asks.append(asked)
                     with _question_lock:
                         _question = waiting
@@ -3383,7 +3405,13 @@ def _ext_open(sid):
     at that task's end (`html`, as its status gives it: _ext_reply rendered
     by ui/markdown.py) and how it ended (`running`: its task running now, no
     reply yet), and its token meter as it was left. None for no such chat,
-    or one of the app's."""
+    or one of the app's.
+
+    A chat whose last task ended on a question (`waiting`) has it on that
+    turn (`ask`, as the status of a task that ends on one gives it: the
+    question and its options in HTML), so the panel asks it again and the
+    next message is its answer; a chat saved before its questions were has
+    the reply as the question, with no options."""
     data = _ext_chat(sid)
     if not data:
         return None
@@ -3395,6 +3423,13 @@ def _ext_open(sid):
         status = str(x.get("status") or "success")
         turns.append({"task": str(x.get("task") or ""), "status": status,
                       "html": md_render(_ext_reply(status, _ext_said(x.get("done_message"))))})
+    last = exchanges[-1] if exchanges and isinstance(exchanges[-1], dict) else None
+    if turns and last and turns[-1]["status"] == "waiting":
+        asks = [a for a in (last.get("asks") or []) if isinstance(a, dict)]
+        left = asks[-1] if asks and not asks[-1].get("answer") else None
+        turns[-1]["ask"] = ({"question": md_render(str(left.get("question") or "")),
+                             "options": [md_render_inline(str(o)) for o in (left.get("options") or [])]}
+                            if left else {"question": turns[-1]["html"], "options": []})
     # Its task running now, not saved yet (a task is saved at its end): its request
     # last, with no reply, as when the panel's New chat let go of it and the chat was
     # opened again before it had ended.
@@ -3402,6 +3437,9 @@ def _ext_open(sid):
         run = (_ext_sessions.get(sid) or {}).get("run")
         if (run and run["running"] and sid == _ext_current and _ext_running()
                 and len(exchanges) == run["turn"]):
+            # (the question it ended on, if any, is answered by this one)
+            if turns:
+                turns[-1].pop("ask", None)
             turns.append({"task": run["task"], "status": "running", "html": ""})
     # The meter as the app's reopen gives it (get_chat): 0 for a cap never
     # saved, which the ring takes as its fixed budget.
@@ -3544,6 +3582,9 @@ def _ext_session_run(sid, provider, model, task, speed, run, prior, context) -> 
                 context_cap=tracker.cap if tracker else None,
                 agent_mode=_EXT_MODE,
                 tabs=getattr(agent, "tabs", None),
+                # the question it ended on, which the chat asks again (_ext_open)
+                asks=([{"question": asked[-1]["question"], "options": asked[-1]["options"], "answer": None}]
+                      if outcome.get("status") == "waiting" and asked else None),
             )
         except Exception:
             debug_exception("extension chat save")

@@ -498,43 +498,12 @@ const toEnd = (x) => {
   if (top < 0) messages.scrollTop += top;
 };
 
-// While a question waits, the chat box's glow breathes, as the app's does then
-// (ui/chat_input/chat_input.js askGlowStart, askGlowStop: from its rest to its peak and
-// back, 1.8 s); here by opacity only, the rest and the peak on two layers of the box,
-// crossfaded (sidepanel.html form::before, ::after). A stop lets the breath in flight end
-// on the rest, so the glow settles with no snap.
-const ASK_BREATHE_MS = 1800;
-let askGlow = null;
-const askGlowStart = () => {
-  if (askGlow || still()) return;
-  form.classList.add("ask-glow");
-  const t = { duration: ASK_BREATHE_MS, iterations: Infinity, easing: "ease-in-out" };
-  askGlow = [
-    form.animate([{ opacity: 1 }, { opacity: 0 }, { opacity: 1 }], { ...t, pseudoElement: "::before" }),
-    form.animate([{ opacity: 0 }, { opacity: 1 }, { opacity: 0 }], { ...t, pseudoElement: "::after" }),
-  ];
-};
-const askGlowStop = (graceful) => {
-  const breath = askGlow;
-  askGlow = null;
-  if (!breath) return;
-  const end = () => {
-    breath.forEach((a) => a.cancel());
-    if (!askGlow) form.classList.remove("ask-glow");
-  };
-  if (!graceful) return end();
-  const cycles = Math.max(1, Math.ceil((breath[0].currentTime || 1) / ASK_BREATHE_MS));
-  breath.forEach((a) => a.effect.updateTiming({ iterations: cycles }));
-  breath[0].finished.then(end, end);
-};
-
 // The task ended on a question (the app's status's `ask`: the question, and its options
 // when it gave some, HTML the app made from the agent's Markdown, ui/markdown.py): the head
 // goes, fading where it was, and its box takes the replies' line on the left, with the
 // tool that asked in it saying it waits for your reply, shining, for as long as it waits
-// (owner), and the question growing under them. The chat box opens for the answer (send),
-// its glow breathing: what is typed there, or an option clicked. At most three options
-// show, as in the app.
+// (owner), and the question growing under them. The chat box opens for the answer (send):
+// what is typed there, or an option clicked. At most three options show, as in the app.
 const WAITING = "Waiting for your reply";
 const askIn = ({ question, options: given }) => {
   sphereLast();
@@ -583,7 +552,6 @@ const askIn = ({ question, options: given }) => {
     if (head) head.dispose();
     canvas?.remove();
   }, still() ? 0 : 200);
-  askGlowStart();
 };
 
 // The answer (send): under the question on the app's rounded L line (an option as the
@@ -618,7 +586,6 @@ const answer = (value, html) => {
     messages.scrollTop = endOf();
   }, [box, q]);
   reveal(box, from);
-  askGlowStop(true);
 };
 
 // The chat: the messages sent on the right in the purple bubble, the agent's replies on
@@ -883,7 +850,6 @@ const clearChat = () => {
   session = null;
   chatNo++;
   dropSphere();
-  askGlowStop(false);
   messages.replaceChildren(hint);
   metered = null;
   window.resetMemoryBar();
@@ -1021,10 +987,11 @@ $("history").addEventListener("click", () => {
 
 // A chat's saved turns (_ext_open), as the chat showed them: each message sent in it on
 // the right with the reply it got on the left, as at that task's end. Its task running
-// now has its message only (no reply yet).
-const turnsOf = (turns) => (Array.isArray(turns) ? turns : []).flatMap((t) => [
+// now has its message only (no reply yet), and so has its last one when the question it
+// ended on is asked again (`asking`, showChat).
+const turnsOf = (turns, asking = false) => (Array.isArray(turns) ? turns : []).flatMap((t, i, all) => [
   make("div", "msg me", { textContent: String(t.task) }),
-  ...(t.status === "running" ? []
+  ...(t.status === "running" || (asking && i === all.length - 1) ? []
     : [make("div", "msg ai md" + (["success", "waiting"].includes(t.status) ? "" : " ended"), { innerHTML: String(t.html || "") })]),
 ]);
 
@@ -1049,11 +1016,21 @@ const openChat = async (id) => {
     note(`Not opened: ${r.ok ? "the chat is gone" : r.error}`);
     return;
   }
-  const lines = turnsOf(c.turns);
+  showChat(c);
+};
+// A chat opened (`c`, _ext_open) in the panel's chat. Its last task ended on a question
+// still waiting (its turn's `ask`): asked again in the box beside the head, as at that
+// task's end (askIn), the next message its answer; unless a message sent already goes on
+// in the chat (`run`): then it shows as the reply it was.
+const showChat = (c) => {
+  const turns = Array.isArray(c.turns) ? c.turns : [];
+  const left = !run && turns.length ? turns[turns.length - 1].ask || null : null;
+  const lines = turnsOf(turns, !!left);
   if (lines.length) {
     hint.remove();
     messages.prepend(...lines);
   }
+  if (left) askIn(left);
   messages.scrollTop = endOf();
   if (run) return; // the meter is that message's task's
   gauge(c.memory, false);
@@ -1143,6 +1120,7 @@ const adopt = async () => {
   const no = chatNo;
   const r = await ask({ type: "status" });
   const s = r.ok && r.result;
+  if (s && !s.running) return reopenAsking(no);
   if (!s || !s.running || typeof s.session_id !== "string") return;
   // Already stopping (its Stop, or a New chat, came before the panel was opened again),
   // or a New chat here (or a chat from History) before the app answered: let go of, as
@@ -1185,6 +1163,24 @@ const adopt = async () => {
   const atEnd = endOf() - messages.scrollTop < 4;
   messages.prepend(...lines);
   if (atEnd) messages.scrollTop = endOf();
+};
+
+// The panel opened with no task running (adopt) checks its last chat (the newest, as its
+// History lists them) as a chat opened shows its last task (showChat): when that task
+// ended on a question that still waits, the chat opens asking it again, as in the app,
+// so a question is never lost by closing the panel or the app. Else the panel opens on
+// a new chat, as always. A message sent, New chat or a chat from History come first.
+const reopenAsking = async (no) => {
+  const h = await ask({ type: "status", history: true });
+  const id = h.ok && Array.isArray(h.result?.chats) ? h.result.chats[0]?.id : null;
+  if (typeof id !== "string" || no !== chatNo || run || session) return;
+  const r = await ask({ type: "status", session_id: id, open: true });
+  if (no !== chatNo || run || session) return;
+  const c = r.ok ? r.result?.chat : null;
+  const turns = Array.isArray(c?.turns) ? c.turns : [];
+  if (!turns.length || !turns[turns.length - 1].ask) return;
+  session = id;
+  showChat(c);
 };
 
 fit();

@@ -178,15 +178,19 @@
                     // (ask.tsx); a question it was left on is asked again below.
                     var asks = (last && Array.isArray(last.asks)) ? last.asks : [];
                     var lastAsk = asks[asks.length - 1];
+                    // The question it was left on (asked again below): as the live
+                    // pop-up asked it, with its options, or an approval's command.
+                    var leftAsk = null;
                     if (last && last.status === 'waiting' && lastAsk && lastAsk.answer_html == null && lastAsk.answer_text == null) {
                         asks = asks.slice(0, -1);
+                        leftAsk = lastAsk;
                     }
                     if (window.askRestore) window.askRestore(asks);
                     var reply = last ? (last.done_html || '') : (data.last_done_message_html || '');
                     if (last && last.status === 'waiting') {
                         // Its run was left on a question (New chat, another chat,
                         // the app closed): it asks again, the answer goes on from there.
-                        if (window.chatAskSaved) window.chatAskSaved(last.answer_html || reply, data.agent_mode === 'browser' ? 'browser' : '');
+                        if (window.chatAskSaved) window.chatAskSaved(last.answer_html || reply, data.agent_mode === 'browser' ? 'browser' : '', leftAsk);
                     // still: no glide to its end, the view opens on the last turn (below).
                     } else if (reply && window.showRunReply) window.showRunReply(reply, (last && last.status) || 'success', true);
                     // And its video, where it was when the run ended: a Computer
@@ -390,6 +394,37 @@
             rail.appendChild(chats);
         }
         loadChats(list);
+        reopenAtStart(list);
+    }
+
+    // The app's start checks its last chat (the newest, /api/chats) as a chat
+    // opened checks its last run (openChat): when that run still waits on a
+    // question (the app was quit, or New chat clicked, with it unanswered),
+    // the chat opens once the intro is gone, asking it again (chatAskSaved),
+    // unless a chat was opened or a task sent meanwhile.
+    var startChecked = false;
+    function reopenAtStart(list) {
+        if (startChecked) return;
+        startChecked = true;
+        fetch('/api/chats')
+            .then(function (r) { return r.json(); })
+            .then(function (rows) {
+                var id = Array.isArray(rows) && rows[0] && rows[0].id;
+                if (!id) return null;
+                return fetch('/api/chats/' + encodeURIComponent(id))
+                    .then(function (r) { return r.json(); })
+                    .then(function (data) {
+                        var ex = (data && Array.isArray(data.exchanges)) ? data.exchanges : [];
+                        if (!ex.length || ex[ex.length - 1].status !== 'waiting') return;
+                        var tries = 0;
+                        (function whenSplashGone() {
+                            if (document.getElementById('splashOverlay') && tries++ < 100) return setTimeout(whenSplashGone, 200);
+                            if (window.currentSessionId || document.querySelector('.chat-input.agent-active')) return;
+                            openChat(id, list);
+                        })();
+                    });
+            })
+            .catch(function () { /* non-fatal: the app starts on a new chat */ });
     }
 
     // Reload the list whenever a run ends or a new chat is started.

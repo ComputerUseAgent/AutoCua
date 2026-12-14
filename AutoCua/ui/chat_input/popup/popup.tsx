@@ -11,9 +11,12 @@
 //     lines), and Submit in the middle under them.
 //   - An approval, Computer use's request_access on the Mac's Agent screen
 //     (mac/controller/view.py): the agent's reason on top as the heading, the
-//     command in a thin rounded box (only its text shimmers,
-//     thinking_orb/shimmer.css), and under it Yes on the left and No on the
-//     right. A click is the answer: there is no Submit.
+//     command in a very light grey box in the middle (no shimmer), with
+//     border-beam's pulse-inner glow, sunset, inside it under the text (owner,
+//     2026-12-14), and under it Yes on the left and No on the right. A click
+//     is the answer: there is no Submit. The glow keeps sunset's own colours
+//     (staticColors): by itself a pulse glow turns its hue the whole way
+//     round, green and blue too.
 // The question goes up to the ask container above the tool box
 // (container/ask/ask.tsx) only with its answer.
 //
@@ -37,20 +40,26 @@
 // 'userchoice:submit' on document with {pick, text}, then the strip slides
 // back down: pick is the row's number (Yes is 1, No 2), text the option's
 // words, or what the user wrote when pick is the row after the options.
+// A question its run left waiting, asked again in a reopened chat (`saved`,
+// chat_input.js chatAskSaved): no run waits on it, so the answer's words are
+// the chat's next request (window.chatSendSaved), and the question goes up to
+// the ask container unanswered, as the chat keeps it.
 //
 // Keys, in a choice, while the box has the focus (it takes it when it shows):
 // a row's number picks it (the last one puts the cursor in its box), Enter
 // submits, Alt+Enter (or Shift+Enter) starts a new line in the user's own
 // answer. An approval has no keys of its own, so a stray key never runs a
 // command: a click, or Enter or Space on a button reached with Tab.
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { KeyboardEvent } from 'react';
+import { flushSync } from 'react-dom';
+import { BorderBeam } from 'border-beam';
 import { askAdd, askAnswer } from '../../container/ask/ask.tsx';
 
 // saved: a question its run left waiting, asked again in a reopened chat
 // (chat.js): no run waits on it, the answer is the chat's next request.
 type Choice = { question: string; options: string[]; saved?: boolean; approve?: boolean; command?: string };
-type Shown = { question: string; options: string[]; approve: boolean; command: string; seq: number };
+type Shown = { question: string; options: string[]; approve: boolean; command: string; saved: boolean; seq: number };
 type State = { choice: Shown | null; closing: boolean };
 
 declare global {
@@ -58,6 +67,7 @@ declare global {
         showUserChoice: (choice: Choice) => void;
         hideUserChoice: () => void;
         chatAnswerOpen?: (saved?: boolean) => void;
+        chatSendSaved?: (text: string, approved?: string) => boolean;
         sendUserAnswer: (text: string) => void;
         questionWaiting: () => boolean;
     }
@@ -112,7 +122,7 @@ window.showUserChoice = (choice) => {
     }
     const heading = question.trim() !== '' ? question : '';
     held = heading + (command ? `<pre><code>${escapeHtml(command)}</code></pre>` : '');
-    set({ choice: { question: heading, options, approve, command, seq: ++seq }, closing: false });
+    set({ choice: { question: heading, options, approve, command, saved: !!choice?.saved, seq: ++seq }, closing: false });
 };
 // The answer to the waiting run (ui/service.py /api/user-answer).
 const post = (pick: number, text: string) => {
@@ -131,7 +141,9 @@ window.sendUserAnswer = (text) => {
 };
 window.hideUserChoice = () => {
     waiting = false;
-    release();
+    // At once: a turn moved up right after takes the question along
+    // (chat_input.js beginRun, a saved question's answer sent).
+    flushSync(release);
     if (state.choice && !state.closing) set({ choice: state.choice, closing: true });
 };
 // The slide down is over: the box goes, unless another question came meanwhile.
@@ -150,6 +162,16 @@ function PopupBox({ choice, closing }: { choice: Shown; closing: boolean }) {
     const [words, setWords] = useState('');
     const box = useRef<HTMLDivElement>(null);
     const input = useRef<HTMLTextAreaElement>(null);
+    // An approval's glow comes once the box is up, and fades in from there:
+    // mounted with the box, its start (the library's styles) cost the slide
+    // up a few frames on a slow machine. Answered before that, it never
+    // comes: the box is already sliding away.
+    const [glow, setGlow] = useState(false);
+    useEffect(() => {
+        if (!choice.approve || closing || glow) return;
+        const t = window.setTimeout(() => setGlow(true), TIME);
+        return () => window.clearTimeout(t);
+    }, [closing]);
 
     // The user's own box grows with its lines, up to three (popup.css
     // max-height), then scrolls.
@@ -191,9 +213,15 @@ function PopupBox({ choice, closing }: { choice: Shown; closing: boolean }) {
     }, [closing]);
 
     // An answer, of either kind: to the waiting run, up to the ask container
-    // under its question, and the box slides away.
+    // under its question, and the box slides away. A saved question's: the
+    // chat's next request, an approval's Yes with its command; chat_input.js
+    // then slides the box away (beginRun), or leaves it when it cannot send.
     const send = (n: number, text: string, shown: { html?: string; text?: string }) => {
         if (closing) return;
+        if (choice.saved) {
+            if (window.chatSendSaved) window.chatSendSaved(text, choice.approve && n === 1 ? choice.command : '');
+            return;
+        }
         post(n, text);
         release();
         askAnswer(shown);
@@ -213,7 +241,15 @@ function PopupBox({ choice, closing }: { choice: Shown; closing: boolean }) {
                  role="group" aria-label="The agent asks you">
                 {heading}
                 <div className="popup-box popup-command">
-                    <code className="t-shimmer" data-text={choice.command}>{choice.command}</code>
+                    {glow && (
+                        <BorderBeam className="popup-command-beam" size="pulse-inner" colorVariant="sunset"
+                                    theme="light" staticColors borderRadius={10}>
+                            {null}
+                        </BorderBeam>
+                    )}
+                    <div className="popup-command-text">
+                        <code>{choice.command}</code>
+                    </div>
                 </div>
                 <div className="popup-answers">
                     <button type="button" className="popup-button popup-yes"
