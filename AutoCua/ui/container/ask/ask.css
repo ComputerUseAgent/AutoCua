@@ -67,7 +67,7 @@
     border-bottom: 1.5px solid rgba(0, 0, 0, 0.2);
     border-bottom-left-radius: 0.5em;
 }
-/* What the user wrote keeps its lines (user_choice.tsx: Alt+Enter). */
+/* What the user wrote keeps its lines (popup.tsx: Alt+Enter). */
 .ask-answer:not(.md) {
     white-space: pre-wrap;
 }

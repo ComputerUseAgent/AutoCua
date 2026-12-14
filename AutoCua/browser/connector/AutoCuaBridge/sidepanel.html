@@ -6,7 +6,7 @@
 <style>
   /* The desktop app's look (AutoCua/ui/chat_input), in white: its borderless box
      with a soft shadow, its type and its greys. */
-  :root { color-scheme: light; --page: #fff; --box: #fff; --shadow: 0 2px 12px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.04); --glow: inset 0 14px 28px -16px rgba(176, 240, 92, 0.34), inset 14px 0 28px -16px rgba(176, 240, 92, 0.20), inset 0 -14px 28px -16px rgba(106, 204, 74, 0.30), inset -14px 0 28px -16px rgba(106, 204, 74, 0.20); --ink: rgba(60, 60, 60, 0.95); --soft: rgba(90, 90, 90, 0.6); --hover: rgba(0, 0, 0, 0.05); --bubble: #e2d9ff; --bubble-ink: #2e1a66; }
+  :root { color-scheme: light; --page: #fff; --box: #fff; --shadow: 0 2px 12px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.04); --ink: rgba(60, 60, 60, 0.95); --soft: rgba(90, 90, 90, 0.6); --hover: rgba(0, 0, 0, 0.05); --bubble: #e2d9ff; --bubble-ink: #2e1a66; }
   /* The page itself never scrolls (the stop orb's frame, big for its glow, goes a little
      past the panel's bottom); the chat scrolls inside its container. */
   html, body { height: 100%; margin: 0; overflow: hidden; }
@@ -24,12 +24,13 @@
   #scan.scanning { color: var(--ink); }
   #scan.scanning .scan-line { animation: scan-sweep 1.2s ease-in-out -0.3s infinite; }
   @keyframes scan-sweep { 0%, 100% { transform: translateY(-4px); } 50% { transform: translateY(4px); } }
-  /* The chat: a white container with the app containers' thin grey line, between the top
-     row and the strip, on the same side lines. It takes the height left over, and its
-     messages scroll inside it. When the strip comes up, its bottom goes up with it, by
-     the strip's row (--row, 28 px) at the strip's pace, so the strip never covers its
-     line; the messages in it stay where they are. */
-  #messages { flex: 1; min-height: 0; margin: 10px; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 8px; background: #fff; border: 1px solid rgba(0, 0, 0, 0.08); border-radius: 18px; transition: margin-bottom 0.25s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  /* The chat: a white container with no line of its own, between the top row and the
+     strip, only 4 px in from the panel's sides, so its messages get the width (owner,
+     2026-12-14). It takes the height left over, and its messages scroll inside it. When
+     the strip comes up, its bottom goes up with it, by the strip's row (--row, 28 px) at
+     the strip's pace, so the strip never covers it; the messages in it stay where they
+     are. */
+  #messages { flex: 1; min-height: 0; margin: 10px 4px; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 8px; background: #fff; border-radius: 18px; transition: margin-bottom 0.25s cubic-bezier(0.25, 0.8, 0.25, 1); }
   body:has(.strip.open) #messages { margin-bottom: calc(10px + 28px); }
   #hint { margin: auto; text-align: center; font-size: 22px; font-weight: 700; letter-spacing: -0.2px; color: rgba(90, 90, 90, 0.45); }
   .msg { max-width: 85%; padding: 6px 11px; border-radius: 13px; white-space: pre-wrap; word-break: break-word; }
@@ -55,7 +56,7 @@
   /* The task's end: the head and its box fade, then their line goes. */
   .sphere.leaving { opacity: 0; transition: opacity 0.2s ease; }
   .tool-box { position: relative; flex: 1; min-width: 0; box-sizing: border-box; min-height: 34px; padding: 5px 12px 5px 5px; border-radius: 12px; background: #fff; overflow: hidden; opacity: 0; transform: translateX(-8px); transition: opacity 0.25s ease, transform 0.34s cubic-bezier(0.25, 0.8, 0.25, 1); }
-  /* Its thin line, the app containers' (#messages above), drawn over the box so the
+  /* Its thin line, the app containers' (.scan-frame below), drawn over the box so the
      curtain (below) can cover it. */
   .tool-box::before { content: ""; position: absolute; inset: 0; border: 1px solid rgba(0, 0, 0, 0.08); border-radius: inherit; pointer-events: none; }
   .tool-box.on { opacity: 1; transform: none; }
@@ -72,27 +73,18 @@
   @keyframes roll-out { to { opacity: 0; transform: translateY(-8px); } }
   /* A task that ended on a question: the head gone, the box on the replies' line on the
      left (as wide as a reply at most), the tool that asked in its row saying it waits for
-     your reply, and the question under it with its options (the app's answer box's rows,
-     ui/chat_input/user_choice/user_choice.css: a number, the option, Recommended on the
-     first); the chat box opens for the answer. Answered, the box stays where it is with
-     the question and the answer, its row gone, and the head comes back under it with a
-     new box. */
+     your reply, and, with no options, the question under it, the chat box open for the
+     answer. One with options is asked in the strip's box instead (.ask-pop below).
+     Answered, the box stays where it is with the question and the answer, its row gone,
+     and the head comes back under it with a new box. */
   .tool-box.asking, .tool-box.asked { flex: none; width: 90%; }
-  .tool-box.asking { padding-bottom: 12px; }
+  .tool-box.asking:has(> .ask) { padding-bottom: 12px; }
   .tool-box.asking .ask { padding: 6px 0 0 7px; }
   .tool-box.asked { padding: 9px 12px 12px; }
   .ask { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; animation: fade-in 0.3s ease 0.06s both; }
   /* Answered, the box moves into the chat (sidepanel.js answer), which would play its
      fade again: the question stays as it is. */
   .tool-box.asked .ask { animation: none; }
-  .ask-options { display: flex; flex-direction: column; gap: 2px; margin: 8px -6px 0; }
-  .ask-options.out { position: absolute; left: 6px; right: 6px; margin: 0; pointer-events: none; animation: fade-out 0.2s ease both; }
-  .ask-option { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 32px; box-sizing: border-box; padding: 5px 8px 5px 6px; border: 0; border-radius: 10px; background: transparent; font: inherit; font-size: 12.5px; line-height: 1.4; color: rgba(30, 30, 30, 0.92); text-align: left; cursor: pointer; transition: background-color 0.15s ease; }
-  .ask-option:hover { background-color: rgba(0, 0, 0, 0.04); }
-  .ask-option:focus-visible { outline: none; box-shadow: inset 0 0 0 2px rgba(29, 158, 117, 0.3); }
-  .ask-option .num { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 600; color: rgba(0, 0, 0, 0.5); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14); }
-  .ask-option .text { flex: 1; min-width: 0; overflow-wrap: break-word; }
-  .ask-option .tag { flex: none; padding: 2px 8px; border-radius: 999px; background-color: rgba(29, 158, 117, 0.1); color: #168a66; font-size: 10.5px; font-weight: 600; }
   /* The question and its answer, as the app's ask box has them (ui/container/ask/
      ask.css): the answer under the question, indented, on a rounded L line. */
   .ask-question { min-width: 0; color: rgba(40, 40, 40, 0.92); }
@@ -108,8 +100,8 @@
   .curtain::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 12px; box-sizing: border-box; border: 1px solid rgba(0, 0, 0, 0.08); border-top: 0; border-radius: 0 0 12px 12px; }
   .note { align-self: flex-start; color: var(--soft); font-size: 12px; padding: 0 2px; }
   /* A scan (Scan in the top row), in a view of its own over the chat, not in it (owner),
-     from under the top row to the panel's bottom (sidepanel.js showScan), in the chat
-     container's frame (#messages above): the page, how long the scan took and its parts,
+     from under the top row to the panel's bottom (sidepanel.js showScan), in a white
+     frame with the app containers' thin grey line: the page, how long the scan took and its parts,
      the summary line, where the app saved it, the picture with the marks, and the element
      tree, open, in a box of its own that scrolls. It fades in over the chat and out again
      (Scan again, New chat or a chat from History), by opacity only. */
@@ -155,20 +147,15 @@
   .md th, .md td { padding: 3px 8px; border: 1px solid rgba(0, 0, 0, 0.1); text-align: left; vertical-align: top; }
   .md th { font-weight: 700; background: rgba(146, 146, 216, 0.09); }
   /* The box, as the desktop app's: the text on top, and a row reserved under it for the
-     tools (the token meter and Model on the left, the send orb on the right). Its inner
-     edge glows as the
-     app's chat box does in Browser mode (ui/agent_mode/agent_mode.css), the mode the
-     panel's tasks run in. */
-  form { position: relative; z-index: 1; margin: 0 10px 10px; padding: 7px 12px calc(7px + 34px + 4px); border-radius: 18px; background: var(--box); box-shadow: var(--shadow), var(--glow); transition: padding-bottom 0.34s cubic-bezier(0.25, 0.8, 0.25, 1); }
-  /* A question waiting: the glow breathes, as the app's box's does then (sidepanel.js
-     askGlowStart): its rest (--glow) on one layer and the app's peak (ui/chat_input/
-     chat_input.js ASK_GLOW_PEAK) on another, crossfaded by opacity, the box's own glow off
-     meanwhile. Under the text and the orbs. */
-  form::before, form::after { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; opacity: 0; pointer-events: none; }
-  form::before { box-shadow: var(--glow); }
-  form::after { box-shadow: inset 0 16px 32px -12px rgba(176, 240, 92, 0.58), inset 16px 0 32px -12px rgba(176, 240, 92, 0.34), inset 0 -16px 32px -12px rgba(106, 204, 74, 0.51), inset -16px 0 32px -12px rgba(106, 204, 74, 0.34); }
-  form.ask-glow { box-shadow: var(--shadow); }
-  textarea { display: block; width: 100%; box-sizing: border-box; height: 30px; min-height: 30px; max-height: 150px; margin: 0; padding: 4px; border: 0; outline: 0; resize: none; font: inherit; color: var(--ink); background: transparent; scrollbar-width: none; transition: min-height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1), max-height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1); }
+     tools (the token meter and Model on the left, the send orb on the right). Plain
+     white with no glow of its own, also while a question waits (owner, 2026-12-14). */
+  form { position: relative; z-index: 1; margin: 0; padding: 7px 12px calc(7px + 34px + 4px); border-radius: 18px; background: var(--box); box-shadow: var(--shadow); }
+  /* While a task runs, the app's run glow pulses outside the strip and the box as one
+     (run_glow.css, run_glow.js: border-beam's pulse-outside, as the app's PairBeam). Its
+     root holds the two (the stack) and stands where they stood, so it has their side and
+     bottom room; behind them, so only its outside is seen. */
+  .run-beam { margin: 0 10px 10px; }
+  textarea { display: block; width: 100%; box-sizing: border-box; height: 30px; min-height: 30px; max-height: 150px; margin: 0; padding: 4px; border: 0; outline: 0; resize: none; font: inherit; color: var(--ink); background: transparent; scrollbar-width: none; }
   textarea::placeholder { color: var(--soft); }
   .tools { position: absolute; left: 12px; right: 12px; bottom: 7px; height: 34px; display: flex; align-items: center; gap: 6px; }
   /* The token meter, the desktop app's memory ring (ui/memory_bar/memory_bar.css; drawn by
@@ -195,17 +182,30 @@
   .model { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 6px 0 4px; border: 0; border-radius: 10px; background: transparent; color: var(--ink); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: background-color 0.2s ease, opacity 0.25s ease; }
   .model:hover { background: var(--hover); }
   .model svg { width: 14px; height: 14px; color: rgba(90, 90, 90, 0.65); }
-  /* A task running, as the app's chat box then (ui/chat_input/chat_input.css): the box is
-     locked and folds to one slim row, the row kept for the tools closing on the app's
-     0.34 s curve, so Model and the orb sit in the text's line (a draft of many lines
-     folds the same way); the Model button holds still, dimmed. */
-  form.agent-active { padding-bottom: 7px; }
-  form.agent-active textarea { min-height: 34px; max-height: 34px; transition: height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1), min-height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1), max-height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1); }
-  form.agent-active textarea::placeholder { color: transparent; }
-  /* Opening again, the text shows once the box is past the tools' row (sidepanel.js
-     restoreIdle): folded, the Model button sits under the text's line. */
-  form.opening textarea, form.opening textarea::placeholder { color: transparent; }
+  /* A task running, as the app's chat box then (ui/chat_input/chat_input.css): the box
+     keeps its size and is only locked: the text read-only (sidepanel.js lockBox), the
+     Model button dimmed and still. */
   form.agent-active .model { opacity: 0.45; pointer-events: none; }
+  /* Include tab (sidepanel.js), right of the Model button: the tab on show goes into the
+     AutoCua group for the agent. Off, as the Model button; on (the tab on show is in the
+     group) it is green, Tab included with a tick, and takes no clicks. Dimmed and still
+     while a task runs, as the Model button. Where its words do not fit, a narrow panel or
+     a long model name, it is its icon alone (.tight, sidepanel.js fitInclude), and the
+     model's name keeps its one line. */
+  .include { display: inline-flex; align-items: center; gap: 5px; flex: 0 100 auto; min-width: 29px; height: 30px; padding: 0 8px 0 6px; border: 0; border-radius: 10px; background: transparent; color: var(--ink); font: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; cursor: pointer; user-select: none; transition: background-color 0.2s ease, color 0.2s ease, opacity 0.25s ease; }
+  .include span { overflow: hidden; }
+  .include.tight { gap: 0; padding: 0 7px; }
+  .include.tight span { display: none; }
+  .include:hover { background-color: rgba(0, 0, 0, 0.05); }
+  .include:focus-visible { outline: none; box-shadow: inset 0 0 0 2px rgba(29, 158, 117, 0.3); }
+  .include svg { width: 15px; height: 15px; flex-shrink: 0; color: rgba(90, 90, 90, 0.75); transition: color 0.2s ease; }
+  .include .include-tick, .include.done .include-plus { display: none; }
+  .include.done .include-tick { display: inline; }
+  .include.done { color: #1d9e75; background-color: rgba(29, 158, 117, 0.1); }
+  .include.done svg { color: #1d9e75; }
+  .include.popped svg { animation: pickPop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1); }
+  .include:disabled { cursor: default; pointer-events: none; }
+  .include:disabled:not(.done), form.agent-active .include { opacity: 0.45; pointer-events: none; }
   /* The orbs, the desktop app's own: the grey send orb (send_button.html) and, while a
      task runs, the glowing stop orb (pc_button.html), overlaid on one slot and
      crossfaded, so the one round shape reads as one orb changing. Their frames are big
@@ -216,6 +216,8 @@
   .orb iframe { position: absolute; top: 50%; left: 50%; width: 72px; height: 72px; transform: translate(-50%, -50%); border: 0; background: transparent; pointer-events: none; transition: opacity 0.3s cubic-bezier(0.25, 0.8, 0.25, 1); }
   #stop-orb { opacity: 0; }
   form.agent-active #orb { opacity: 0; }
+  /* A question waiting in the strip's box (sidepanel.js askUp): the box is locked, with no orb. */
+  .strip.asking + form #orb { opacity: 0; }
   form.agent-active #stop-orb { opacity: 1; }
   .orb-hit { position: absolute; top: 50%; left: 50%; z-index: 1; width: 42px; height: 42px; transform: translate(-50%, -50%); margin: 0; padding: 0; border: 0; border-radius: 50%; background: transparent; outline: none; cursor: pointer; }
   /* The AI provider, a small rounded box, first in the top row. Its list drops below the
@@ -274,7 +276,7 @@
      marks over the Model name under them (the row's 8 px in, the Model button's 4 px),
      as the app's stand over the mode button. Up, its new row takes the chat container's
      bottom 28 px (#messages), so the chat box under it and the messages do not move. */
-  .strip { --tuck: 20px; --row: 28px; position: relative; margin: 0 10px calc(-1 * var(--tuck)); padding: 0 11px var(--tuck) 7px; background: var(--box); border: 1px solid rgba(0, 0, 0, 0.08); border-bottom: none; border-radius: 18px 18px 0 0; transition: margin-top 0.25s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  .strip { --tuck: 20px; --row: 28px; position: relative; margin: 0 0 calc(-1 * var(--tuck)); padding: 0 11px var(--tuck) 7px; background: var(--box); border: 1px solid rgba(0, 0, 0, 0.08); border-bottom: none; border-radius: 18px 18px 0 0; transition: margin-top 0.25s cubic-bezier(0.25, 0.8, 0.25, 1); }
   .strip.open { margin-top: calc(-1 * var(--row)); }
   .pick-row { display: flex; align-items: flex-end; }
   .pick-options { display: flex; flex-direction: column; align-items: flex-start; }
@@ -297,14 +299,49 @@
   @keyframes pickPop { 0% { transform: scale(0.7); } 100% { transform: scale(1); } }
   /* While a task runs the picker holds still, as the app's does. */
   .strip.active .pick-option { pointer-events: none; }
+  /* A question with options (sidepanel.js askUp), as the app's (ui/chat_input/popup/
+     popup.css): the strip grows up out of the chat box with it, its row folded away, one
+     white surface with the strip's line and round top. The question on top, the options
+     under it in thin rounded boxes (a number, the option, Recommended on the first), the
+     4th a box to write your own answer in, and Submit in the middle under them. Picked, a
+     row takes the green tint, its line turns green and its number fills in. Its sides
+     even: the strip's right padding is 4 px more, for the picker's marks. It takes no
+     clicks while the answer goes, nor while it goes. */
+  .strip.asking .pick-row { height: 0; opacity: 0; overflow: hidden; pointer-events: none; }
+  .ask-pop { display: flex; flex-direction: column; gap: 8px; margin-right: -4px; overflow: hidden; color: #1a1a1a; outline: none; }
+  .ask-pop > * { flex-shrink: 0; }
+  .ask-pop > :first-child { margin-top: 11px; }
+  .ask-pop > :last-child { margin-bottom: 8px; }
+  .ask-pop.closing, .strip.active .ask-pop { pointer-events: none; }
+  .ask-pop .md code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .ask-pop-q { max-height: 30vh; overflow-y: auto; padding: 0 6px 0 4px; font-size: 13px; font-weight: 600; line-height: 1.5; color: rgba(40, 40, 40, 0.92); overflow-wrap: anywhere; }
+  .ask-pop-options { display: flex; flex-direction: column; gap: 6px; }
+  .ask-option { display: flex; align-items: center; gap: 10px; min-height: 34px; box-sizing: border-box; padding: 5px 10px 5px 7px; border: 1px solid rgba(0, 0, 0, 0.1); border-radius: 10px; font-size: 12.5px; line-height: 1.4; color: rgba(30, 30, 30, 0.92); cursor: pointer; user-select: none; transition: background-color 0.15s ease, border-color 0.15s ease; }
+  .ask-option:hover { background-color: rgba(0, 0, 0, 0.03); }
+  .ask-option.selected { background-color: rgba(29, 158, 117, 0.08); border-color: rgba(29, 158, 117, 0.55); }
+  .ask-option:focus-visible { outline: none; border-color: rgba(29, 158, 117, 0.55); }
+  .ask-option .num { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 600; color: rgba(0, 0, 0, 0.5); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14); transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease; }
+  .ask-option.selected .num { background-color: #1d9e75; color: #fff; box-shadow: none; }
+  .ask-option .text { flex: 1; min-width: 0; overflow-wrap: break-word; }
+  .ask-option .tag { flex: none; padding: 2px 8px; border-radius: 999px; background-color: rgba(29, 158, 117, 0.1); color: #168a66; font-size: 10.5px; font-weight: 600; }
+  /* The own row: a text box that grows with its lines (askUp) up to three, then scrolls. */
+  .ask-option.own { cursor: text; }
+  .ask-option.own textarea { flex: 1; width: auto; min-width: 0; height: auto; min-height: 0; max-height: calc(3 * 1.4em); padding: 0; line-height: 1.4; color: inherit; overflow-y: auto; user-select: text; }
+  .ask-option.own textarea::placeholder { color: rgba(0, 0, 0, 0.38); }
+  .ask-pop-foot { display: flex; justify-content: center; }
+  .ask-pop-submit { height: 26px; min-width: 60px; padding: 0 12px; box-sizing: border-box; border: 0; border-radius: 8px; background-color: #1a1a1a; color: #fff; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; transition: background-color 0.15s ease, color 0.15s ease; }
+  .ask-pop-submit:hover:not(:disabled) { background-color: #333; }
+  .ask-pop-submit:disabled { background-color: rgba(0, 0, 0, 0.06); color: rgba(0, 0, 0, 0.3); cursor: default; }
+  .ask-pop-submit:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(29, 158, 117, 0.35); }
   @media (prefers-reduced-motion: reduce) {
-    #messages, form, textarea, .orb iframe, .strip, .pick-option, .pick-chev, .pick-tick, .tool-box, .sphere, #scan-view { transition: none !important; }
-    .pick-option.picked > svg { animation: none; }
-    .sphere > canvas, .tool .logo > *, .tool.out, .ask, .ask-options.out, .ask-answer, #scan .scan-line { animation: none !important; }
-    .sphere > canvas.leaving, .tool .logo > .out, .tool.out, .ask-options.out { visibility: hidden; }
+    #messages, .orb iframe, .strip, .pick-option, .pick-chev, .pick-tick, .include, .include svg, .tool-box, .sphere, #scan-view { transition: none !important; }
+    .pick-option.picked > svg, .include.popped svg { animation: none; }
+    .sphere > canvas, .tool .logo > *, .tool.out, .ask, .ask-answer, #scan .scan-line { animation: none !important; }
+    .sphere > canvas.leaving, .tool .logo > .out, .tool.out { visibility: hidden; }
     .memory-ring.compressing .memory-ring-arc { animation: none; opacity: 0.5; }
   }
 </style>
+<link rel="stylesheet" href="run_glow.css">
 </head>
 <body>
 <div class="top">
@@ -326,6 +363,8 @@
   </button>
 </div>
 <div id="messages"><div id="hint">Made To Do&nbsp;!</div></div>
+<div class="run-beam" data-beam="run">
+<div class="chat-box-stack">
 <div class="strip" id="strip">
   <div class="pick-row">
     <div class="pick-options" id="speed" role="menu" aria-label="Speed" aria-expanded="false">
@@ -345,6 +384,7 @@
       <button class="model" id="model" type="button" aria-haspopup="listbox" aria-label="Model"><span id="model-name">Model</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg></button>
       <div class="menu up" id="model-menu" role="listbox" hidden></div>
     </div>
+    <button class="include" id="include" type="button" title="Put this tab in the AutoCua group: the agent works in it from your next task"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path class="include-plus" d="M12 12v5M9.5 14.5h5"/><path class="include-tick" d="M9 14.5l2 2 4-4"/></svg><span>Include tab</span></button>
     <div class="orb">
       <iframe id="orb" src="send_button.html" title="Send" scrolling="no" tabindex="-1"></iframe>
       <iframe id="stop-orb" src="pc_button.html" title="Stop" scrolling="no" tabindex="-1"></iframe>
@@ -352,10 +392,14 @@
     </div>
   </div>
 </form>
+</div>
+<div data-beam-bloom></div>
+</div>
 <div id="scan-view" role="region" aria-label="Scan"><div class="scan-frame"></div></div>
 <script src="tool_icons.js"></script>
 <script src="tool_logo.js"></script>
 <script src="memory_bar.js"></script>
 <script src="sidepanel.js"></script>
+<script src="run_glow.js"></script>
 </body>
 </html>

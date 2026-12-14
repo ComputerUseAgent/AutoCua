@@ -516,7 +516,7 @@
     }
 
     // The agent asked: the box the user answers in opens over the chat's
-    // bottom with the question in it (user_choice.tsx), and once answered the
+    // bottom with the question in it (popup.tsx), and once answered the
     // question and its answer come in above the live turn's tools
     // (container/ask/ask.tsx), pushing them and the run's bot down, both
     // 0.34 s. On every frame they move (a ResizeObserver on both, wire), the
@@ -536,7 +536,7 @@
         var sc = byId('chatScroll'), live = byId('liveTurn'), ask = byId('askContainer');
         var strip = byId('agentResponseStrip');
         if (!sc || !live || !ask || !strip) return;
-        var asking = !!strip.querySelector('.user-choice');
+        var asking = !!strip.querySelector('.popup');
         var waiting = live.classList.contains('ask-wait') || performance.now() < askEndUntil;
         var frame = sc.getBoundingClientRect();
         var line = asking ? Math.min(frame.bottom, strip.getBoundingClientRect().top) : frame.bottom;

@@ -1,25 +1,29 @@
 /* =====================================================================
    The mode's bot (mode_bot.js): Computer use's, Browser's, Mobile use's or
-   Coder's, standing on top of the chat box in its middle in a fresh chat:
-   a small item of the chat box's column, just above the "Agent running..." strip.
-   While it comes in it is held big in the middle of the frame by a transform (the
-   script), and the welcome words (Coder: its chat, cli_stage.css) wait. When
-   its chat's run starts it flies over to the run's bot's place
-   (container/agent/chain_bot.js; Coder: cli_container/coder_card.js). Only
-   transform / opacity animate (and the entrance's blur).
+   Coder's, peeking out from behind the left bar: half of it behind the bar's
+   right edge, half out, its waist level with the chat box's top edge. Its own
+   layer, just under the bar (z 30) and over the frame (13) and the chat box
+   (12): it comes out from behind the bar when a mode is picked and goes back
+   behind it when another is (then that one comes out) or the chat is left;
+   it slides with the bar's edge when the bar collapses (--left-bar-w); and
+   when its chat's run starts it comes out and flies over to the run's bot's
+   place (container/agent/chain_bot.js; Coder: cli_container/coder_card.js).
+   Only transform / opacity animate; on the flight over, an SVG copy of it is
+   drawn each frame instead (.mb-copy).
    ===================================================================== */
 #modeBot {
-    --mb-h: clamp(64px, 8vw, 96px);
-    position: relative;
-    z-index: 1;
-    flex: 0 0 auto;
-    align-self: center;
+    --mb-h: clamp(180px, 40vh, 320px);
+    --mb-w: calc(var(--mb-h) * 884 / 1224);   /* the bot images' shape */
+    position: fixed;
+    z-index: 29;
+    /* Half behind the bar: its middle on the bar's right edge. */
+    left: calc(var(--left-bar-w) - var(--mb-w) / 2);
+    /* Its waist, the sweater's hem (--mb-hem rows of the images' 1224 from
+       their bottom: only the hands below), level with the chat box's top
+       edge, where it stood on the box before (mode_bot.js place). */
+    bottom: var(--mb-bottom, 0px);
+    width: var(--mb-w);
     height: var(--mb-h);
-    width: calc(var(--mb-h) * 884 / 1224);   /* the bot images' shape */
-    /* Its waist, the sweater's hem (--mb-hem rows under it, of the images'
-       1224: only the hands below), right on the box's top edge (the idle
-       strip's 2px between them taken back too). */
-    margin-bottom: calc(-1 * (var(--mb-h) * var(--mb-hem, 65) / 1224 + 2px));
     pointer-events: none;
     display: none;
 }
@@ -48,18 +52,19 @@ body.skills-open #modeBot { visibility: hidden; }
     user-select: none;
 }
 /* The eyes open and blink around their own line (the bots' eye line, 24.7%
-   from the top); once on the chat box bot_blink.js blinks them. */
+   from the top); once out bot_blink.js blinks them. */
 .mb-eyes {
     opacity: 0;
     transform-origin: 50% 24.7%;
 }
 .mb-bot.home .mb-eyes { opacity: 1; }
 
-/* While it comes in big over the frame, the welcome words wait. */
-body.mode-intro #welcomeHero { opacity: 0; }
-/* While it is over the frame (coming in big, gliding down, flying over to the
-   run's bot's place, or fading from there: body.mode-front, mode_bot.js) the
-   chat box's layer is in front of the frame (z 13), so it is in front of the
-   chat's turns. Not over Skills. :where() keeps this weaker than the box's
-   own lifts to 40. */
-body:where(.mode-front:not(.skills-open)) .chat-container-wrapper { z-index: 14; }
+/* On its flight over to the run's bot's place: its copy (mode_bot.js fly),
+   drawn each frame at its true size, flies; the bot waits unseen. */
+#modeBot .mb-copy {
+    position: absolute;
+    display: none;
+    pointer-events: none;
+}
+#modeBot.copy-on .mb-copy { display: block; }
+#modeBot.copy-on .mb-bot { visibility: hidden; }

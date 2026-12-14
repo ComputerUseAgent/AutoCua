@@ -14,11 +14,13 @@
 // online during a run; a terminal run has only that check.
 //
 // While pairing, the chat box is read only (nothing is sent), its placeholder
-// animates "Pairing mobile over Wi-Fi." → ".." → "..." (or "over cable"), the
-// Daisy chain lavender glow breathes and the circle beside the picker turns.
-// Once every phone has answered, the box types again and the placeholder
-// lists each one ("iPhone online · Android offline") until a run starts. An
-// offline phone holds nothing up: the run goes on without it.
+// animates "Pairing mobile over Wi-Fi." → ".." → "..." (or "over cable"), a
+// colourful glow pulses outside the chat box (chat_input.tsx, on the
+// 'phone:pairing' event) and the circle beside the picker turns. Once every
+// phone has answered, the box types again, a wave comes out of the chat box
+// over the whole window (chat_input.tsx, on 'phone:paired') and
+// the placeholder lists each one ("iPhone online · Android offline") until a
+// run starts. An offline phone holds nothing up: the run goes on without it.
 //
 // One pairing at a time: a second Daisy chain pick while one is on the way is
 // answered by it (the toggle holds still while pairing, link_toggle.js), and
@@ -121,54 +123,19 @@
         });
     }
 
-    // ---- chat placeholder animation + breathing glow (as android_session.js) ----
+    // ---- chat placeholder animation (as android_session.js) + the glow ----
     function chatInput() { return document.querySelector('.chat-input'); }
-    function composer() { return document.querySelector('.input-area-wrapper'); }
     // savedPlaceholder: the box's own text, put back when the status line
     // goes. ownLine: the last line written here; a box showing anything else
     // has a newer text of its own (a model or key set meanwhile), kept then.
     var dotsTimer = null, savedPlaceholder = null, ownLine = null;
     function write(el, text) { el.placeholder = text; ownLine = text; }
 
-    // The rest frame EQUALS the steady Daisy chain glow (agent_mode.css), so
-    // the settle into it is seamless.
-    var BREATHE_MS = 1800;
-    var GLOW_REST = '0 2px 10px rgba(0,0,0,0.05), ' +
-        'inset 0 14px 28px -16px rgba(184,167,240,0.50), ' +
-        'inset 14px 0 28px -16px rgba(184,167,240,0.30), ' +
-        'inset 0 -14px 28px -16px rgba(143,123,201,0.40), ' +
-        'inset -14px 0 28px -16px rgba(143,123,201,0.28)';
-    var GLOW_PEAK = '0 2px 10px rgba(0,0,0,0.05), ' +
-        'inset 0 16px 32px -12px rgba(184,167,240,0.78), ' +
-        'inset 16px 0 32px -12px rgba(184,167,240,0.48), ' +
-        'inset 0 -16px 32px -12px rgba(143,123,201,0.64), ' +
-        'inset -16px 0 32px -12px rgba(143,123,201,0.44)';
-    var breatheAnim = null;
-
-    function startBreathing() {
-        var box = composer();
-        if (!box || !box.animate || breatheAnim) return;
-        breatheAnim = box.animate(
-            [{ boxShadow: GLOW_REST }, { boxShadow: GLOW_PEAK }, { boxShadow: GLOW_REST }],
-            { duration: BREATHE_MS, iterations: Infinity, easing: 'ease-in-out' }
-        );
-    }
-    function stopBreathing(graceful) {
-        if (!breatheAnim) return;
-        var anim = breatheAnim;
-        breatheAnim = null;
-        if (!graceful) { anim.cancel(); return; }
-        try {
-            var cycles = Math.max(1, Math.ceil((anim.currentTime || 1) / BREATHE_MS));
-            anim.effect.updateTiming({ iterations: cycles });
-            anim.onfinish = function () { anim.cancel(); };
-        } catch (e) {
-            anim.cancel();
-        }
-    }
+    // The colourful glow outside the chat box, on while pairing (chat_input.tsx).
+    function beam(on) { document.dispatchEvent(new CustomEvent('phone:pairing', { detail: { who: 'daisy', on: on } })); }
 
     function startPairingAnim() {
-        startBreathing();
+        beam(true);
         var el = chatInput();
         if (!el) return;
         if (savedPlaceholder === null || el.placeholder !== ownLine) savedPlaceholder = el.placeholder;
@@ -192,7 +159,7 @@
     // own text back at once. During a run nothing is written: agent_mode.js
     // puts the box's text back after it (settle() handed it the real one).
     function endPairingAnim(status) {
-        stopBreathing(!!status);
+        beam(false);
         clearInterval(dotsTimer); dotsTimer = null;
         var el = chatInput();
         if (!el) { savedPlaceholder = ownLine = null; return; }
@@ -275,6 +242,8 @@
             return LABEL[p] + (state[p] ? ' online'
                 : (paused && paused[p]) ? ' paused (WebDriverAgent missing, see Settings)' : ' offline');
         }).join(' · '));
+        // Done: the wave comes out of the chat box (chat_input.tsx).
+        document.dispatchEvent(new CustomEvent('phone:paired'));
     }
 
     // Daisy chain left: its phones go, except the one the new pick (Mobile use

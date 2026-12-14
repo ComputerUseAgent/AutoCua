@@ -5,7 +5,9 @@
 // goes, with the app's stop orb, and the round head of the app's terminal mode is under
 // the message, with what the agent does in a box on its right (loading at first, then
 // thinking, or the tool it called); at the end the agent's reply comes in on the left and the head goes, or the
-// head goes and its question grows in that box, on the left. Under the text, the app's
+// head goes and its question grows in that box, on the left; one with options is asked in
+// a box that grows up out of the chat box instead, the chat box locked till it is answered
+// (askUp). Under the text, the app's
 // token meter. Each chat is saved in the app, and History brings one back. Scan shows
 // the page as the extension's scanner reads it, in a view of its own over the chat; Scan
 // again goes back to the chat.
@@ -272,6 +274,65 @@ strip.querySelectorAll(".pick-option").forEach((row) => row.addEventListener("cl
 }));
 paintSpeed();
 
+// Include tab, right of the Model button (owner, 2026-12-14): the tab beside the panel,
+// the one on show in its window, goes into the AutoCua group for the agent, and the next
+// task starts in it (background.js include_tab, tools.js toolsInclude); its page waves
+// as it goes in. On (green, Tab included, with a tick) while the tab on show is one of
+// the group (tools.js TOOLS_GROUP_TITLE); off again for a tab that is not, a new one
+// say, which a click includes in its turn. Still while a task runs (lockBox), as the
+// Model button.
+const includeBtn = $("include");
+let panelWindow = null;
+let including = false;
+const paintInclude = async () => {
+  if (panelWindow === null) return;
+  const [tab] = await chrome.tabs.query({ active: true, windowId: panelWindow }).catch(() => []);
+  const group = tab && tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE
+    ? await chrome.tabGroups.get(tab.groupId).catch(() => null) : null;
+  const done = !!group && group.title === "AutoCua";
+  const mine = !tab || String(tab.url || tab.pendingUrl || "").startsWith(chrome.runtime.getURL(""));
+  includeBtn.classList.toggle("done", done);
+  includeBtn.disabled = done || mine || including;
+  includeBtn.lastElementChild.textContent = done ? "Tab included" : "Include tab";
+  fitInclude();
+};
+// Its icon alone (.tight) where its words do not fit or would push the model's name onto
+// a second line: a narrow panel, a long model name. Looked at again when either changes.
+const fitInclude = () => {
+  includeBtn.classList.remove("tight");
+  const words = includeBtn.lastElementChild;
+  if (words.scrollWidth > words.clientWidth + 0.5 || $("model-name").offsetHeight > 20) includeBtn.classList.add("tight");
+};
+new ResizeObserver(fitInclude).observe(includeBtn.parentElement);
+new ResizeObserver(fitInclude).observe($("model-name"));
+chrome.windows.getCurrent().then((w) => {
+  panelWindow = w.id;
+  paintInclude();
+}, () => {});
+chrome.tabs.onActivated.addListener(({ windowId }) => {
+  if (windowId === panelWindow) paintInclude();
+});
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+  if (tab.windowId === panelWindow && tab.active && ("groupId" in change || "url" in change)) paintInclude();
+});
+chrome.tabGroups.onUpdated.addListener((group) => {
+  if (group.windowId === panelWindow) paintInclude();
+});
+includeBtn.addEventListener("click", async () => {
+  if (includeBtn.disabled || panelWindow === null || form.classList.contains("agent-active")) return;
+  including = true;
+  includeBtn.disabled = true;
+  const r = await ask({ type: "include_tab", windowId: panelWindow });
+  including = false;
+  await paintInclude();
+  if (!r.ok) return note(`Include tab: ${r.error}`);
+  // its tick springs once, as the picker's mark
+  includeBtn.classList.remove("popped");
+  void includeBtn.offsetWidth;
+  includeBtn.classList.add("popped");
+  setTimeout(() => includeBtn.classList.remove("popped"), 450);
+});
+
 $("provider").addEventListener("click", () => openMenu($("provider-menu"), fillProviders));
 $("model").addEventListener("click", () => openMenu($("model-menu"), fillModels));
 // A click outside the menus closes them. Inside is read from the click's own path:
@@ -498,43 +559,14 @@ const toEnd = (x) => {
   if (top < 0) messages.scrollTop += top;
 };
 
-// While a question waits, the chat box's glow breathes, as the app's does then
-// (ui/chat_input/chat_input.js askGlowStart, askGlowStop: from its rest to its peak and
-// back, 1.8 s); here by opacity only, the rest and the peak on two layers of the box,
-// crossfaded (sidepanel.html form::before, ::after). A stop lets the breath in flight end
-// on the rest, so the glow settles with no snap.
-const ASK_BREATHE_MS = 1800;
-let askGlow = null;
-const askGlowStart = () => {
-  if (askGlow || still()) return;
-  form.classList.add("ask-glow");
-  const t = { duration: ASK_BREATHE_MS, iterations: Infinity, easing: "ease-in-out" };
-  askGlow = [
-    form.animate([{ opacity: 1 }, { opacity: 0 }, { opacity: 1 }], { ...t, pseudoElement: "::before" }),
-    form.animate([{ opacity: 0 }, { opacity: 1 }, { opacity: 0 }], { ...t, pseudoElement: "::after" }),
-  ];
-};
-const askGlowStop = (graceful) => {
-  const breath = askGlow;
-  askGlow = null;
-  if (!breath) return;
-  const end = () => {
-    breath.forEach((a) => a.cancel());
-    if (!askGlow) form.classList.remove("ask-glow");
-  };
-  if (!graceful) return end();
-  const cycles = Math.max(1, Math.ceil((breath[0].currentTime || 1) / ASK_BREATHE_MS));
-  breath.forEach((a) => a.effect.updateTiming({ iterations: cycles }));
-  breath[0].finished.then(end, end);
-};
-
 // The task ended on a question (the app's status's `ask`: the question, and its options
 // when it gave some, HTML the app made from the agent's Markdown, ui/markdown.py): the head
 // goes, fading where it was, and its box takes the replies' line on the left, with the
 // tool that asked in it saying it waits for your reply, shining, for as long as it waits
-// (owner), and the question growing under them. The chat box opens for the answer (send),
-// its glow breathing: what is typed there, or an option clicked. At most three options
-// show, as in the app.
+// (owner). With no options (ask_user) the question grows under them and the chat box
+// opens for the answer (send). With options (user_choice) it is asked in a box that grows
+// up out of the chat box (askUp), as in the app, and comes into this one with its answer
+// (answer). At most three options show, as in the app.
 const WAITING = "Waiting for your reply";
 const askIn = ({ question, options: given }) => {
   sphereLast();
@@ -545,23 +577,11 @@ const askIn = ({ question, options: given }) => {
   const canvas = s.row.querySelector(":scope > canvas");
   const head = s.head;
   s.head = null;
-  const q = make("div", "ask");
-  q.append(make("div", "ask-question md", { innerHTML: String(question || "") }));
   const options = (Array.isArray(given) ? given : []).map(String).filter((o) => o.trim()).slice(0, 3);
-  if (options.length) {
-    const list = make("div", "ask-options");
-    options.forEach((html, i) => {
-      const b = make("button", "ask-option", { type: "button" });
-      const words = make("span", "text md", { innerHTML: html });
-      b.append(make("span", "num", { textContent: String(i + 1) }), words);
-      if (i === 0) b.append(make("span", "tag", { textContent: "Recommended" }));
-      // A link in the option opens its page, and answers nothing.
-      b.addEventListener("click", (e) => {
-        if (!e.target.closest("a")) send(words.textContent.trim(), html);
-      });
-      list.append(b);
-    });
-    q.append(list);
+  let q = null;
+  if (!options.length) {
+    q = make("div", "ask");
+    q.append(make("div", "ask-question md", { innerHTML: String(question || "") }));
   }
   glide(() => {
     s.asking = true;
@@ -574,41 +594,43 @@ const askIn = ({ question, options: given }) => {
       const line = s.say.lastElementChild;
       if (line) window.ToolLogo.shine(line);
     }, window.ToolLogo.LINE_MS);
-    box.append(q);
+    if (q) box.append(q);
     box.classList.add("on", "asking");
     toEnd(box);
   }, [box]);
   reveal(box, from);
+  if (options.length) askUp(String(question || ""), options);
   setTimeout(() => {
     if (head) head.dispose();
     canvas?.remove();
   }, still() ? 0 : 200);
-  askGlowStart();
 };
 
 // The answer (send): under the question on the app's rounded L line (an option as the
-// app's Markdown made it, what was typed as it was typed). The box stays where it is with
-// the two, on the replies' line, the tool that asked and its line going (it waits no
-// more), and the task goes on: the head comes back under them with a new box, loading
-// first as at any task's start, as the app's ask box stays above its tool box and the
-// run's bot.
+// app's Markdown made it, what was written as it was written). A question asked in the
+// strip's box comes into this one with it, as that box goes, quickly (askDown). The box
+// stays where it is with the two, on the replies' line, the tool that asked and its line
+// going (it waits no more), and the task goes on: the head comes back under them with a
+// new box, loading first as at any task's start, as the app's ask box stays above its
+// tool box and the run's bot.
 const answer = (value, html) => {
   const s = sphere;
   const box = s.box;
   const from = box.offsetHeight;
   const a = html == null ? make("div", "ask-answer", { textContent: value }) : make("div", "ask-answer md", { innerHTML: html });
-  const q = box.querySelector(".ask");
+  let q = box.querySelector(".ask");
+  const also = q ? [box, q] : [box];
+  if (!q) {
+    q = make("div", "ask");
+    q.append(make("div", "ask-question md", { innerHTML: pop ? pop.question : "" }));
+  }
   const tool = box.querySelector(".tool");
-  const options = box.querySelector(".ask-options");
+  askDown(true);
   glide(() => {
     clearInterval(s.spin);
-    if (options) {
-      options.style.top = `${options.offsetTop}px`;
-      options.classList.add("out");
-      setTimeout(() => options.remove(), 200);
-    }
     tool.classList.add("out");
     setTimeout(() => tool.remove(), 200);
+    if (!q.isConnected) box.append(q);
     q.append(a);
     box.classList.replace("asking", "asked");
     messages.insertBefore(box, s.row);
@@ -616,9 +638,141 @@ const answer = (value, html) => {
     newBox(s);
     showTool({ name: LOADING });
     messages.scrollTop = endOf();
-  }, [box, q]);
+  }, also);
   reveal(box, from);
-  askGlowStop(true);
+};
+
+// A question with options, asked as the app asks it (ui/chat_input/popup/popup.tsx): a
+// box that grows up out of the chat box, the strip's row folding away as it comes, with
+// the question on top, the options under it (Recommended on the first), a 4th row to
+// write your own answer in, ready to type in at once, and Submit under them (owner,
+// 2026-12-14). A click picks a row, as do the keys 1 to 4 (Space on the row with the
+// focus); Submit, or Enter, sends it (send): the box holds still till the app has it,
+// then goes, quickly (askDown), and the question and the answer come into the chat
+// (answer). Not sent, it stays up. Meanwhile the chat box is locked: its text read-only
+// and no send orb. `pop`: the box while it is up, with the question for the chat.
+const ASK_FAST = 120; // the box going: quick, as the app's (owner: fast, not a slide)
+let pop = null;
+const slideH = (el, from, to, ms, hold = false) => el.animate(
+  [{ height: `${from}px`, opacity: from ? 1 : 0, overflow: "hidden" }, { height: `${to}px`, opacity: to ? 1 : 0, overflow: "hidden" }],
+  { duration: still() ? 0 : ms, easing: EASE, fill: hold ? "forwards" : "none" });
+const askUp = (question, options) => {
+  askDown(false);
+  const el = make("div", "ask-pop", { tabIndex: -1 });
+  el.setAttribute("role", "group");
+  el.setAttribute("aria-label", "The agent asks you");
+  if (question.trim()) el.append(make("div", "ask-pop-q md", { innerHTML: question }));
+  const list = make("div", "ask-pop-options");
+  list.setAttribute("role", "radiogroup");
+  list.setAttribute("aria-label", "Your answer");
+  const own = options.length + 1;
+  const input = make("textarea", "", { rows: 1, placeholder: "Your opinion" });
+  input.setAttribute("aria-label", "Your opinion");
+  const submit = make("button", "ask-pop-submit", { type: "button", textContent: "Submit", disabled: true });
+  const rows = [...options, null].map((html, i) => {
+    const r = make("div", "ask-option" + (html == null ? " own" : ""), { tabIndex: html == null ? -1 : 0 });
+    r.setAttribute("role", "radio");
+    r.setAttribute("aria-checked", "false");
+    r.dataset.row = String(i + 1);
+    r.append(make("span", "num", { textContent: String(i + 1) }));
+    if (html == null) r.append(input);
+    else r.append(make("span", "text md", { innerHTML: html }));
+    if (i === 0 && html != null) r.append(make("span", "tag", { textContent: "Recommended" }));
+    return r;
+  });
+  let picked = 0;
+  const ready = () => picked > 0 && (picked !== own || input.value.trim() !== "");
+  const choose = (n) => {
+    picked = n;
+    rows.forEach((r, i) => {
+      r.classList.toggle("selected", i + 1 === n);
+      r.setAttribute("aria-checked", i + 1 === n ? "true" : "false");
+    });
+    submit.disabled = !ready();
+  };
+  rows.forEach((r, i) => r.addEventListener("click", (e) => {
+    if (e.target.closest("a")) return; // a link in an option opens its page, and picks nothing
+    choose(i + 1);
+    if (i + 1 === own) input.focus();
+  }));
+  // The own row grows with its lines, up to three (its CSS max-height), then scrolls.
+  const grow = () => {
+    input.style.height = "auto";
+    input.style.height = `${input.scrollHeight}px`;
+  };
+  input.addEventListener("input", () => {
+    grow();
+    choose(own);
+  });
+  const go = () => {
+    if (!ready() || run) return;
+    if (picked === own) send(input.value.trim(), null, false);
+    else send(rows[picked - 1].querySelector(".text").textContent.trim(), options[picked - 1]);
+  };
+  submit.addEventListener("click", go);
+  // Enter sends; Alt or Shift+Enter in the own row is a new line there (put in here, so
+  // every web engine does the same).
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (!(e.altKey || e.shiftKey)) go();
+      else if (e.target === input) {
+        input.setRangeText("\n", input.selectionStart, input.selectionEnd, "end");
+        grow();
+        choose(own);
+      }
+      return;
+    }
+    if (e.target === input) return; // typing in the own row
+    if (e.key === " " && e.target.dataset.row) {
+      e.preventDefault();
+      choose(Number(e.target.dataset.row));
+      return;
+    }
+    const n = Number(e.key);
+    if (n >= 1 && n <= own) {
+      e.preventDefault();
+      choose(n);
+      if (n === own) input.focus();
+    }
+  });
+  list.append(...rows);
+  const foot = make("div", "ask-pop-foot");
+  foot.append(submit);
+  el.append(list, foot);
+  // Up: the box opens while the row folds, both at once, so the strip grows in one move,
+  // the chat keeping its end in view meanwhile (holdEnd), so the line that waits stays.
+  const row = strip.querySelector(":scope > .pick-row");
+  openStrip(false);
+  const rowH = row.getBoundingClientRect().height;
+  holdEnd();
+  strip.prepend(el);
+  strip.classList.add("asking");
+  slideH(el, 0, el.getBoundingClientRect().height, SLIDE_MS);
+  slideH(row, rowH, 0, SLIDE_MS);
+  pop = { el, question };
+  text.disabled = true;
+  tell(sendFrame, "sendbtn:hide");
+  input.focus({ preventScroll: true });
+};
+// The box goes: answered, quickly, its row coming back meanwhile; New chat or another
+// chat, at once. The chat box opens again, unless the answer's task runs now.
+const askDown = (animate) => {
+  const p = pop;
+  if (!p) return;
+  pop = null;
+  const row = strip.querySelector(":scope > .pick-row");
+  strip.classList.remove("asking");
+  if (!run) {
+    text.disabled = false;
+    tell(sendFrame, "sendbtn:show");
+  }
+  if (!animate || still()) return p.el.remove();
+  holdEnd();
+  p.el.classList.add("closing");
+  slideH(row, 0, row.getBoundingClientRect().height, ASK_FAST);
+  const end = () => p.el.remove();
+  slideH(p.el, p.el.getBoundingClientRect().height, 0, ASK_FAST, true).finished.then(end, end);
 };
 
 // The chat: the messages sent on the right in the purple bubble, the agent's replies on
@@ -637,8 +791,8 @@ const endOf = () => {
   const bottom = last.offsetTop - messages.offsetTop - messages.clientTop + last.offsetHeight + parseFloat(getComputedStyle(messages).paddingBottom);
   return Math.max(0, bottom - messages.clientHeight);
 };
-// While the box folds or opens (a task starting or ending), the chat keeps its end in
-// view if it was there, so its last lines never go under the box.
+// While the box changes size as a task starts or ends (its text taken out or put back),
+// the chat keeps its end in view if it was there, so its last lines never go under the box.
 let holdUntil = 0;
 const holdEnd = () => {
   if (endOf() - messages.scrollTop < 4) holdUntil = performance.now() + 500;
@@ -689,9 +843,9 @@ const note = (t) => {
 let run = null;
 const newRun = (fields) => ({ sid: null, seq: 0, no: chatNo, stopping: false, fails: 0, timer: null, draft: "", toolN: 0, toolQ: [], toolTimer: null, held: 0, sent: false, gone: false, ended: false, stopTries: 0, bubble: null, back: "", ...fields });
 
-// The box locked, as the app's when its run starts (chat_input.js beginRun): it folds
-// to one row, the Model button dims, the picker holds still, and the send orb goes and
-// the stop orb comes (not for a task already stopping). A scan on show goes, back to the
+// The box locked, as the app's when its run starts (chat_input.js beginRun): it keeps
+// its size, the text is read-only, the Model button dims, the picker holds still, and the
+// send orb goes and the stop orb comes (not for a task already stopping). A scan on show goes, back to the
 // chat (Scan, which would take it away, is off now).
 const lockBox = (stopOrb = true) => {
   closeMenus();
@@ -709,23 +863,19 @@ const lockBox = (stopOrb = true) => {
 
 // And open again, as the app's when its run ends (restoreIdle, agentComplete): the stop
 // orb of a task that ran pops away (gone already after a Stop; one that never started
-// fades with its frame, as the app's) and the send orb comes back. The text shows once
-// the box has opened past the tools' row (folded, the Model button sits under the
-// text's line). The box takes the keys again, unless a menu's key box has them.
-let opening = null;
+// fades with its frame, as the app's) and the send orb comes back. The box takes the
+// keys again, unless a menu's key box has them. A question waiting in the strip's box
+// (askUp) keeps it locked, with no send orb, till it is answered.
 const restoreIdle = (started = true) => {
   holdEnd();
-  text.disabled = false;
+  text.disabled = !!pop;
   scanBtn.disabled = scanBtn.classList.contains("scanning");
   form.classList.remove("agent-active");
-  form.classList.add("opening");
-  clearTimeout(opening);
-  opening = setTimeout(() => form.classList.remove("opening"), 120);
   strip.classList.remove("active");
   if (started) tell(stopFrame, "pcbtn:vanish");
-  tell(sendFrame, "sendbtn:show");
+  if (!pop) tell(sendFrame, "sendbtn:show");
   fit();
-  if (!document.activeElement?.closest(".menu")) text.focus();
+  if (!pop && !document.activeElement?.closest(".menu")) text.focus();
 };
 
 // The task's end (`s`, the app's status, null when the app is gone): the box opens,
@@ -800,15 +950,17 @@ const stopRun = (mine = run) => {
 };
 
 // A message taken back before it went: the box opens with it back in it, its bubble and
-// the head go, and a chat left empty shows its hint again.
+// the head go, and a chat left empty shows its hint again. An answer's question stays up.
 const unsend = (mine) => {
   run = null;
   mine.gone = true;
   clearTimeout(mine.timer);
   clearTimeout(mine.toolTimer);
   restoreIdle(false);
-  mine.bubble?.remove();
-  sphereOff();
+  if (mine.bubble) {
+    mine.bubble.remove();
+    sphereOff();
+  }
   if (!messages.querySelector(":scope > .msg, :scope > .note, :scope > .tool-box")) messages.prepend(hint);
   if (!text.value) {
     text.value = mine.back;
@@ -884,11 +1036,11 @@ const afterDying = async (mine) => {
 // shows.
 const clearChat = () => {
   letGo();
+  askDown(false);
   closeScan();
   session = null;
   chatNo++;
   dropSphere();
-  askGlowStop(false);
   messages.replaceChildren(hint);
   metered = null;
   window.resetMemoryBar();
@@ -1026,10 +1178,11 @@ $("history").addEventListener("click", () => {
 
 // A chat's saved turns (_ext_open), as the chat showed them: each message sent in it on
 // the right with the reply it got on the left, as at that task's end. Its task running
-// now has its message only (no reply yet).
-const turnsOf = (turns) => (Array.isArray(turns) ? turns : []).flatMap((t) => [
+// now has its message only (no reply yet), and so has its last one when the question it
+// ended on is asked again (`asking`, showChat).
+const turnsOf = (turns, asking = false) => (Array.isArray(turns) ? turns : []).flatMap((t, i, all) => [
   make("div", "msg me", { textContent: String(t.task) }),
-  ...(t.status === "running" ? []
+  ...(t.status === "running" || (asking && i === all.length - 1) ? []
     : [make("div", "msg ai md" + (["success", "waiting"].includes(t.status) ? "" : " ended"), { innerHTML: String(t.html || "") })]),
 ]);
 
@@ -1054,25 +1207,36 @@ const openChat = async (id) => {
     note(`Not opened: ${r.ok ? "the chat is gone" : r.error}`);
     return;
   }
-  const lines = turnsOf(c.turns);
+  showChat(c);
+};
+// A chat opened (`c`, _ext_open) in the panel's chat. Its last task ended on a question
+// still waiting (its turn's `ask`): asked again in the box beside the head, as at that
+// task's end (askIn), the next message its answer; unless a message sent already goes on
+// in the chat (`run`): then it shows as the reply it was.
+const showChat = (c) => {
+  const turns = Array.isArray(c.turns) ? c.turns : [];
+  const left = !run && turns.length ? turns[turns.length - 1].ask || null : null;
+  const lines = turnsOf(turns, !!left);
   if (lines.length) {
     hint.remove();
     messages.prepend(...lines);
   }
+  if (left) askIn(left);
   messages.scrollTop = endOf();
   if (run) return; // the meter is that message's task's
   gauge(c.memory, false);
   window.showMemoryBar();
 };
 
-// A message sent: what is typed in the box, or an option of the question the last task
-// ended on (`html`, the option as the app made it; what the box had then is kept for
-// after). While that question is up, the message is its answer, which goes under it
+// A message sent: what is typed in the box (`typed`), or the answer given in the strip's
+// box to the question the last task ended on (askUp): an option (`html`, the option as the
+// app made it) or what was written in its own row; what the box had then is kept for
+// after. While that question is up, the message is its answer, which goes under it
 // (answer) instead of into a bubble, once the app has it: not sent, the question stays
 // up, and the box gets back what it had. The token meter shows from the chat's first
 // message, as the app's does. A task let go of still ending, the message waits for it
 // (afterDying), the box locked as for a task.
-const send = (value, html) => {
+const send = (value, html, typed = html == null) => {
   if (run) return; // the box is locked while a task runs
   const chosen = providers.find((x) => x.id === pick?.provider);
   if (chosen && !chosen.ready) {
@@ -1083,7 +1247,7 @@ const send = (value, html) => {
     note("Pick a model first.");
     return;
   }
-  const draft = html == null ? "" : text.value;
+  const draft = typed ? "" : text.value;
   const answering = !!sphere?.asking;
   let bubble = null;
   if (!answering) {
@@ -1092,7 +1256,7 @@ const send = (value, html) => {
   }
   text.value = "";
   window.showMemoryBar();
-  const mine = (run = newRun({ draft, bubble, back: html == null ? value : draft, held: answering ? 0 : performance.now() + TOOL_HOLD_MS }));
+  const mine = (run = newRun({ draft, bubble, back: typed ? value : draft, held: answering ? 0 : performance.now() + TOOL_HOLD_MS }));
   const msg = { type: "chat", text: value, provider: pick?.provider || null, model: pick?.model || null, speed };
   lockBox();
   afterDying(mine).then(() => {
@@ -1116,7 +1280,7 @@ const send = (value, html) => {
       run = null;
       restoreIdle(false);
       if (mine.no === chatNo) {
-        text.value = html == null ? value : draft;
+        text.value = typed ? value : draft;
         fit();
         note(`Not sent: ${r.ok ? "no answer from the app" : r.error}`);
         if (!answering) sphereOff();
@@ -1136,6 +1300,7 @@ const send = (value, html) => {
 };
 form.addEventListener("submit", (e) => {
   e.preventDefault();
+  if (pop) return; // locked: the question in the strip is answered there
   const value = text.value.trim();
   if (value) send(value);
 });
@@ -1148,6 +1313,7 @@ const adopt = async () => {
   const no = chatNo;
   const r = await ask({ type: "status" });
   const s = r.ok && r.result;
+  if (s && !s.running) return reopenAsking(no);
   if (!s || !s.running || typeof s.session_id !== "string") return;
   // Already stopping (its Stop, or a New chat, came before the panel was opened again),
   // or a New chat here (or a chat from History) before the app answered: let go of, as
@@ -1190,6 +1356,24 @@ const adopt = async () => {
   const atEnd = endOf() - messages.scrollTop < 4;
   messages.prepend(...lines);
   if (atEnd) messages.scrollTop = endOf();
+};
+
+// The panel opened with no task running (adopt) checks its last chat (the newest, as its
+// History lists them) as a chat opened shows its last task (showChat): when that task
+// ended on a question that still waits, the chat opens asking it again, as in the app,
+// so a question is never lost by closing the panel or the app. Else the panel opens on
+// a new chat, as always. A message sent, New chat or a chat from History come first.
+const reopenAsking = async (no) => {
+  const h = await ask({ type: "status", history: true });
+  const id = h.ok && Array.isArray(h.result?.chats) ? h.result.chats[0]?.id : null;
+  if (typeof id !== "string" || no !== chatNo || run || session) return;
+  const r = await ask({ type: "status", session_id: id, open: true });
+  if (no !== chatNo || run || session) return;
+  const c = r.ok ? r.result?.chat : null;
+  const turns = Array.isArray(c?.turns) ? c.turns : [];
+  if (!turns.length || !turns[turns.length - 1].ask) return;
+  session = id;
+  showChat(c);
 };
 
 fit();

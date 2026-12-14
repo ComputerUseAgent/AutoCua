@@ -5,9 +5,8 @@
    (window.updateMemoryBar). Hidden until the first send (or until a chat
    with history opens); only a new chat hides it again.
 
-   While a run is active the composer collapses to one slim line with the
-   toolbar on its right, so the ring stays on screen for the whole run, which
-   is when the number actually moves.
+   The composer keeps its toolbar row during a run too, so the ring stays on
+   screen for the whole run, which is when the number actually moves.
    ===================================================================== */
 .input-area-wrapper {
     --mem-size: clamp(20px, 2.1vw, 23px);   /* ring diameter = the Skills icon's box (.skills-mark) */
@@ -31,12 +30,6 @@
     animation: memRingIn 0.45s ease;
 }
 @keyframes memRingIn { from { opacity: 0; } to { opacity: 1; } }
-
-/* RUNNING: the slim line keeps room on its right for the toolbar
-   (chat_input.css); with the ring in it, a ring and a gap more. */
-.input-area-wrapper:has(.memory-ring.visible):has(.chat-input.agent-active) .chat-input {
-    padding-right: calc(clamp(150px, 20vw, 210px) + var(--mem-size) + clamp(6px, 0.8vw, 10px));
-}
 
 /* SVG and count share the one grid cell, both centred. */
 .memory-ring > * { grid-area: 1 / 1; }

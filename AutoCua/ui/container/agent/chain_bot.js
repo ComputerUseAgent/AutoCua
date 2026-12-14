@@ -12,7 +12,9 @@
 // chat this bot already stands on the chat box (chat_input/mode_bot.js):
 // then it comes over to its place from there itself.
 //   window.chainBot.reserve()     a run's task was sent: room on the left
-//   window.chainBot.enter(kind)   the run started: 'computer', 'browser', 'mobile'
+//   window.chainBot.enter(kind, after)   the run started: 'computer', 'browser',
+//                                 'mobile'; the chat box's bot flies over once
+//                                 `after` (a promise, or null: at once) is done
 //   window.chainBot.toReply()     the run ended: to its place beside the reply
 //   window.chainBot.stop()        back to the plain container (resetChatUi)
 // =====================================================================
@@ -61,7 +63,7 @@
             var p = parts();
             if (p) p.turn.classList.add('cb-room');
         },
-        enter: function (kind) {
+        enter: function (kind, after) {
             var p = parts();
             if (!p) return;
             // The chat box's bot is on its way here already (a second start
@@ -88,7 +90,7 @@
                     p.bot.classList.remove('cb-wait');
                     var now = p.bot.getBoundingClientRect();
                     if (Math.abs(now.left - at.left) > 2 || Math.abs(now.top - at.top) > 2) dock(p, at);
-                });
+                }, after);
             }
         },
         // The run ended (run_reply.js): called before its reply comes in (a

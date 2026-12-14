@@ -83,13 +83,13 @@ body.left-bar-animating .chat-container-wrapper {
     justify-content: flex-end;
 }
 
-/* The composer box. IDLE it shows two visual rows: the .chat-input textarea on top
-   (grows upward as you type) and the .input-toolbar (model picker + send/stop orb) in a
-   reserved row BELOW it — the box's padding-bottom holds that row open. The toolbar is
-   absolutely anchored to the box's bottom-right; the box bottom is viewport-pinned. ON
-   SEND (:has(.chat-input.agent-active)) the reserved padding-bottom collapses, so the
-   box shrinks to one slim row and the toolbar ends up beside the one-line text — the
-   model + orb "pushed up" into the text's line. overflow:visible lets the orb glow spill. */
+/* The composer box: two visual rows, the .chat-input textarea on top (grows upward as
+   you type) and the .input-toolbar (model picker + send/stop orb) in a reserved row
+   BELOW it, held open by the box's padding-bottom. The toolbar is absolutely anchored
+   to the box's bottom-right; the box bottom is viewport-pinned. A run
+   (:has(.chat-input.agent-active)) keeps this shape, in every mode: the box is locked
+   (text and pickers read-only, the send orb turned to stop) but it neither shrinks nor
+   grows, so nothing moves. overflow:visible lets the orb glow spill. */
 .input-area-wrapper {
     position: relative;
     width: 100%;
@@ -104,27 +104,49 @@ body.left-bar-animating .chat-container-wrapper {
     /* Opaque fill (no backdrop-filter: it flickers in WebView2/Chromium while
        the top-left globe/shell animations run — same reasoning as the old .chat-input).
        White, the page colour: the thin grey line (the zones' line) marks its
-       edge, with its soft shadow and glow. */
+       edge, with its soft shadow. */
     background: rgba(255, 255, 255, 0.96);
     border: 1px solid rgba(0, 0, 0, 0.08);
     border-radius: clamp(16px, 1.8vw, 22px);
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
     overflow: visible;
     transition: padding-bottom 0.34s cubic-bezier(0.25, 0.8, 0.25, 1),
-                border-radius 0.4s cubic-bezier(0.25, 0.8, 0.25, 1),
-                box-shadow 0.6s ease;   /* the Agent-mode selection glow morphs smoothly */
+                border-radius 0.4s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 
-/* RUNNING: drop the reserved row → the box collapses to a single slim line and the
-   toolbar sits beside the one-line text. */
-.input-area-wrapper:has(.chat-input.agent-active) {
-    padding-bottom: var(--pad-y);
+/* The glow of a phone's pairing (Daisy chain, iPhone, Android) and of a run
+   (PairBeam in chat_input.tsx, the border-beam library) goes around the
+   strip and the chat box as one: the stack. The library takes its corner
+   from the stack and draws the glow behind it, so while the glow shows the
+   two are solid white: only its outside is seen. */
+.chat-box-stack {
+    border-radius: clamp(16px, 1.8vw, 22px);
+}
+.pair-beam[data-active] .chat-box-stack > .agent-response-strip,
+.pair-beam[data-active] .chat-box-stack > .input-area-wrapper,
+.pair-beam[data-fading] .chat-box-stack > .agent-response-strip,
+.pair-beam[data-fading] .chat-box-stack > .input-area-wrapper {
+    background: #fff;
+}
+
+/* A phone paired, or another mode picked: the wave's layer (PairWave in
+   chat_input.tsx), one invisible box over the whole window, side to side.
+   Over the main container (the same z-index as #mainGrid, just after it in
+   the page) and "Made to do...", whose picture it bends; under the left bar
+   and the mode's bot. Takes no clicks. While a wave goes (.on) the chat box,
+   just after it, stands over it: the wave comes out of it. */
+.pair-wave {
+    position: fixed;
+    inset: 0;
+    z-index: 13;
+    pointer-events: none;
+}
+.pair-wave.on + .chat-container-wrapper {
+    z-index: 14;
 }
 
 /* Tools group — absolutely anchored to the box's bottom-right (the model picker + orb).
-   The empty space to its left in the idle row is room for future tools. It needs no
-   vertical transition: it's pinned to the box bottom, so collapsing padding-bottom is
-   what brings the one-line text down beside it. */
+   The empty space to its left in its row is room for future tools. */
 .input-toolbar {
     position: absolute;
     right: var(--pad-x);
@@ -257,8 +279,8 @@ body.left-bar-animating .chat-container-wrapper {
 
 /* Chat Input Field Styling — the textarea is now transparent (the wrapper is the box),
    the top row of the composer. It starts at ONE line and auto-grows upward to max-height
-   as you type (driven by adjustHeight in chat_input.js). On run it collapses back (see
-   the :has(.agent-active) rule below). */
+   as you type (driven by adjustHeight in chat_input.js). A run leaves it where it is,
+   read-only (the :has(.agent-active) rule below). */
 .chat-input {
     position: relative; /* For z-index context */
     z-index: 5;
@@ -290,29 +312,10 @@ body.left-bar-animating .chat-container-wrapper {
     /* Hide scrollbar */
     scrollbar-width: none; /* Firefox */
     -ms-overflow-style: none; /* IE/Edge */
-
-    /* Smooth collapse on send: max-height shrinks a multi-line draft back to one line,
-       and padding opens up to clear the toolbar as it moves up beside the text. The
-       min-height too (one line idle, the orb's height running): left to jump, the box
-       first grew ~6px up before it closed down, a jiggle on every send. All on the
-       box's own 0.34s curve (padding-bottom below), so it only ever moves one way. */
-    transition: max-height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1),
-                min-height 0.34s cubic-bezier(0.25, 0.8, 0.25, 1),
-                padding 0.34s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 
-/* RUNNING: keep ONE visible line (never collapse to nothing) and reserve room on the
-   right so the model + orb sit beside it. The row is EXACTLY the toolbar's height
-   (var(--orb)) with the text line centred in it — otherwise the bottom-anchored
-   toolbar pokes ~4px above the shorter text row and the whole slim bar reads
-   top-heavy (small gap above, big gap below). */
+/* RUNNING: read-only, in the same place and size as idle (the box does not shrink). */
 .input-area-wrapper:has(.chat-input.agent-active) .chat-input {
-    min-height: var(--orb);
-    max-height: var(--orb);
-    /* centre the single 1.4em line inside the orb-high row */
-    padding-top: calc((var(--orb) - 1.4em) / 2);
-    padding-bottom: calc((var(--orb) - 1.4em) / 2);
-    padding-right: clamp(150px, 20vw, 210px);
     pointer-events: none;
 }
 
@@ -701,11 +704,12 @@ body.left-bar-animating .chat-container-wrapper {
    the chat box everywhere, also beside the chat box's round top corners,
    where a round bottom of its own would show.
 
-   In its row (.pick-row), from the left: the picker (.pick-options), then, only
-   while a run goes (.active, set by chat_input.js and script.js), the run's
-   words (.strip-run): the thinking orb, "Agent running…" and the agent's live
-   text. No opening and no closing: the strip stays, the words are there or
-   not.
+   In its row (.pick-row), in one place: the picker (.pick-options) or, while a
+   run goes (.active, set by chat_input.js and script.js), the run's words
+   (.strip-run): the thinking orb, "Agent running…" and the agent's live text.
+   They swap with a small move (below .strip-run): the picker goes up and the
+   words come up from below, and back when the run ends. The strip itself
+   stays: no opening and no closing.
 
    The picker is two rows (.pick-option, each --row high), and the strip shows
    the one that is on. A click brings the whole strip up a little (.open,
@@ -742,10 +746,14 @@ body.left-bar-animating .chat-container-wrapper {
     font-size: clamp(10px, 1vw, 11px);
     color: rgba(50, 50, 50, 0.95);
 }
+/* The picker and the run's words one over the other in one cell, at its
+   bottom; the row clips them, so each goes out and comes in at its edges. */
 .pick-row {
-    display: flex;
-    align-items: flex-end;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: end;
     min-width: 0;
+    overflow: hidden;
 }
 
 /* The picker's rows: the mode picker's own trigger (.agent-btn, agent_mode.css)
@@ -807,6 +815,9 @@ body.left-bar-animating .chat-container-wrapper {
 .pick-option[data-value="full"] .pick-pc-screen { fill: #ffedd5; }
 .pick-option[data-value="agent_screen"] { color: #0d9488; }
 .pick-option[data-value="agent_screen"] .pick-box-top { fill: #ccfbf1; }
+/* Agent screen is in beta (owner, 2026-12-14): "(Beta)" on the right of its name,
+   on every system, a little lighter than the name. */
+.pick-beta { font-weight: 500; opacity: 0.7; }
 .pick-option[data-value="auto"] { color: #7c3aed; }
 .pick-option[data-value="auto"] .pick-auto-face { fill: #ede9fe; }
 .pick-option[data-value="manual"] { color: #2563eb; }
@@ -857,19 +868,52 @@ body.left-bar-animating .chat-container-wrapper {
 .chat-container-content:has(.chat-input.agent-active) .pick-option { pointer-events: none; }
 .chat-container-content:has(.chat-input.agent-active) .pick-chev { opacity: 0.35; }
 
-/* The run's words, right of the picker: there only while a run goes. */
+/* The run's words, in the picker's place (the orb where the picker's mark
+   is): there only while a run goes. */
 .strip-run {
-    display: none;
+    display: flex;
     align-items: center;
-    flex: 1 1 0;
     min-width: 0;
     height: var(--row);
-    margin-left: clamp(8px, 1vw, 12px);
+    padding-left: 8px;
 }
-.agent-response-strip.active .strip-run { display: flex; }
+
+/* The swap, in every mode, as a run starts and ends (.active): the picker
+   goes up a little and fades, and the run's words come up from below into its
+   place; when the run ends the words go down and the picker comes back down
+   from above. Only transform and opacity move. Hidden, a side takes no click
+   and no Tab: visibility, switched at once when it shows and at the end of
+   its move when it goes. */
+.pick-options,
+.strip-run {
+    grid-area: 1 / 1;
+    transition: transform 0.4s cubic-bezier(0.25, 0.8, 0.25, 1),
+                opacity 0.3s ease,
+                visibility 0s linear 0s;
+}
+.strip-run,
+.agent-response-strip.active .pick-options {
+    opacity: 0;
+    visibility: hidden;
+    transition: transform 0.4s cubic-bezier(0.25, 0.8, 0.25, 1),
+                opacity 0.3s ease,
+                visibility 0s linear 0.4s;
+}
+.strip-run { transform: translateY(50%); }
+.agent-response-strip.active .pick-options { transform: translateY(-50%); }
+.agent-response-strip.active .strip-run {
+    transform: none;
+    opacity: 1;
+    visibility: visible;
+    transition: transform 0.4s cubic-bezier(0.25, 0.8, 0.25, 1),
+                opacity 0.3s ease,
+                visibility 0s linear 0s;
+}
 
 @media (prefers-reduced-motion: reduce) {
     .pick-option, .pick-chev, .pick-tick { transition: none; }
+    .agent-response-strip .pick-options, .agent-response-strip .strip-run,
+    .agent-response-strip.active .pick-options, .agent-response-strip.active .strip-run { transition: none; }
     .pick-option.picked > svg { animation: none; }
 }
 

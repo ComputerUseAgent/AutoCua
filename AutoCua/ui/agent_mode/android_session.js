@@ -7,8 +7,8 @@
 // anything else (Computer use / iOS) stops it.
 //
 // While connecting, the chat box is read only (no typing, nothing sent), its
-// placeholder animates "Pairing." → "Pairing.." → "Pairing..." on loop, the
-// green glow breathes and a circle turns beside the picker (agent_mode.tsx's
+// placeholder animates "Pairing." → "Pairing.." → "Pairing..." on loop and
+// a circle turns beside the picker (agent_mode.tsx's
 // #pairStatus); on success it shows "Device connected" for a moment and then
 // returns to the normal text. On failure Android stays picked and the box
 // stays read only until it pairs: the placeholder names the cause in a few
@@ -75,56 +75,18 @@
         stopHelper();
     }
 
-    // ---- chat placeholder animation + breathing glow ----
+    // ---- chat placeholder animation ----
     function chatInput() { return document.querySelector('.chat-input'); }
-    function composer() { return document.querySelector('.input-area-wrapper'); }
     var dotsTimer = null, restoreTimer = null, savedPlaceholder = null;
 
-    // Breathing glow via the Web Animations API. The rest frame EQUALS the
-    // steady Android glow (agent_mode.css), and stopping asks the browser to
-    // end the animation exactly at the current cycle's boundary — so the
-    // settle into the stable glow is frame-perfect, no JS-timing snap.
-    var BREATHE_MS = 1800;
-    var GLOW_REST = '0 2px 10px rgba(0,0,0,0.05), ' +
-        'inset 0 14px 28px -16px rgba(61,220,132,0.32), ' +
-        'inset 14px 0 28px -16px rgba(61,220,132,0.19), ' +
-        'inset 0 -14px 28px -16px rgba(0,199,190,0.28), ' +
-        'inset -14px 0 28px -16px rgba(0,199,190,0.19)';
-    var GLOW_PEAK = '0 2px 10px rgba(0,0,0,0.05), ' +
-        'inset 0 16px 32px -12px rgba(61,220,132,0.55), ' +
-        'inset 16px 0 32px -12px rgba(61,220,132,0.32), ' +
-        'inset 0 -16px 32px -12px rgba(0,199,190,0.48), ' +
-        'inset -16px 0 32px -12px rgba(0,199,190,0.32)';
-    var breatheAnim = null;
-
-    function startBreathing() {
-        var box = composer();
-        if (!box || !box.animate || breatheAnim) return;
-        breatheAnim = box.animate(
-            [{ boxShadow: GLOW_REST }, { boxShadow: GLOW_PEAK }, { boxShadow: GLOW_REST }],
-            { duration: BREATHE_MS, iterations: Infinity, easing: 'ease-in-out' }
-        );
-    }
-    function stopBreathing(graceful) {
-        if (!breatheAnim) return;
-        var anim = breatheAnim;
-        breatheAnim = null;
-        if (!graceful) { anim.cancel(); return; }
-        // Finish the in-flight cycle: cap iterations at the next whole cycle;
-        // the browser ends it ON the boundary frame (== steady glow), then
-        // cancel() drops the effect with zero visual delta.
-        try {
-            var cycles = Math.max(1, Math.ceil((anim.currentTime || 1) / BREATHE_MS));
-            anim.effect.updateTiming({ iterations: cycles });
-            anim.onfinish = function () { anim.cancel(); };
-        } catch (e) {
-            anim.cancel();
-        }
-    }
+    // The colourful glow outside the chat box while it pairs, as Daisy chain's
+    // (chat_input.tsx, 'phone:pairing'), and the wave once it is connected
+    // ('phone:paired'): one that does not pair has no wave, its glow just goes.
+    function beam(on) { document.dispatchEvent(new CustomEvent('phone:pairing', { detail: { who: 'android', on: on } })); }
 
     function startPairingAnim(label) {
+        beam(true);
         label = label || 'Pairing';
-        startBreathing();                            // green glow breathes while connecting
         var el = chatInput();
         if (!el) return;
         clearTimeout(restoreTimer); restoreTimer = null;
@@ -141,8 +103,8 @@
             if (e2) e2.placeholder = label + '...'.slice(0, n);
         }, 400);
     }
-    function endPairingAnim(message, holdMs, gracefulGlow) {
-        stopBreathing(gracefulGlow);
+    function endPairingAnim(message, holdMs) {
+        beam(false);
         clearInterval(dotsTimer); dotsTimer = null;
         var el = chatInput();
         if (!el) { savedPlaceholder = null; return; }
@@ -174,7 +136,7 @@
     // line (chat_input.css), and the box stays read only till it pairs or
     // another mode is picked (endPairingAnim(null) then).
     function failPairingAnim(message) {
-        stopBreathing(false);
+        beam(false);
         clearInterval(dotsTimer); dotsTimer = null;
         var el = chatInput();
         if (!el) return;
@@ -210,8 +172,8 @@
             onConnected: function () {
                 pairing = false;
                 pairState('');
-                // graceful: the current breath completes, THEN the glow settles
-                endPairingAnim(sim ? 'Emulator ready' : 'Device connected', 2200, true);
+                endPairingAnim(sim ? 'Emulator ready' : 'Device connected', 2200);
+                document.dispatchEvent(new CustomEvent('phone:paired'));
             },
             onFail: function (why) {
                 pairing = false;

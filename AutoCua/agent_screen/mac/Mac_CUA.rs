@@ -128,7 +128,7 @@
 #![allow(non_snake_case)] // the file keeps the name of the Windows one beside it
 
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Seek, SeekFrom, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
@@ -193,11 +193,13 @@ const WRITE_ONLY: i32 = 1; // O_WRONLY
 const PROCESS_INFO: i32 = 3; // PROC_PIDTBSDINFO
 const USE_V2: i32 = 2; // RUSAGE_INFO_V2
 const ZOMBIE: u32 = 5; // SZOMB: ended, and not yet collected by its parent
+const NO_SUCH_GROUP: i32 = 3; // ESRCH
 
 // The Apple event "open these documents", as AppleEvents.h spells it.
 const CORE_EVENT: u32 = 0x6165_7674; // 'aevt', kCoreEventClass
 const OPEN_DOCUMENTS: u32 = 0x6F64_6F63; // 'odoc', kAEOpenDocuments
 const DIRECT_OBJECT: u32 = 0x2D2D_2D2D; // '----', keyDirectObject
+const GET_LINK: u32 = 0x4755_524C; // 'GURL': kInternetEventClass and kAEGetURL, "open this link"
 const SEND_AND_GO_ON: usize = 0x1 | 0x10 | 0x1000; // NSAppleEventSendNoReply, NeverInteract and DontRecord
 const NO_SUCH_PROCESS: i32 = -600; // procNotFound
 
@@ -429,6 +431,7 @@ extern "C" {
     fn AXUIElementCopyAttributeValue(element: Id, attribute: Id, value: *mut Id) -> i32;
     fn AXUIElementSetAttributeValue(element: Id, attribute: Id, value: Id) -> i32;
     fn AXUIElementSetMessagingTimeout(element: Id, seconds: f32) -> i32;
+    fn AXUIElementPerformAction(element: Id, action: Id) -> i32;
     fn AXValueCreate(kind: u32, value: *const c_void) -> Id;
     fn AXValueGetValue(value: Id, kind: u32, out: *mut c_void) -> u8;
     fn AXValueGetTypeID() -> usize;
@@ -455,9 +458,12 @@ extern "C" {
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
     fn proc_listallpids(buffer: *mut c_void, size: i32) -> i32;
     fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut c_void, size: i32) -> i32;
+    fn proc_pidpath(pid: i32, buffer: *mut c_void, size: u32) -> i32;
     /// Its buffer is a rusage_info_t *: the address of one of the rusage_info structs.
     fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut *mut c_void) -> i32;
     fn kill(pid: i32, signal: i32) -> i32;
+    /// The same for every process of a group. Signal 0 sends nothing: it asks whether the group has a process.
+    fn killpg(group: i32, signal: i32) -> i32;
     /// The handler is a function that takes the signal's number, or SIG_IGN, which is the number 1.
     /// Gives back the handler the signal had before.
     fn signal(signal: i32, handler: usize) -> usize;
@@ -1078,12 +1084,22 @@ fn start_words(app: &Path) -> Res<Vec<String>> {
 /// show on your screen until it is moved (seen, also with the new call
 /// NSWorkspaceOpenConfiguration and hides). So `start` gives no file to the
 /// start when it can hand the files over later.
-unsafe fn launch_hidden(app: &Path, files: &[PathBuf]) -> Res<i32> {
+unsafe fn launch_hidden(app: &Path, files: &[PathBuf], links: &[String], more: &[String]) -> Res<i32> {
     let url_of = |path: &Path| {
         let text = Cf(cf_string(&path.to_string_lossy()));
         msg!(Id; class("NSURL"), "fileURLWithPath:", text.0 => Id)
     };
-    let settings: Vec<Cf> = start_words(app)?.iter().map(|word| Cf(cf_string(word))).collect();
+    let mut urls: Vec<Id> = files.iter().map(|file| url_of(file)).collect();
+    for link in links {
+        let text = Cf(cf_string(link));
+        let url = msg!(Id; class("NSURL"), "URLWithString:", text.0 => Id);
+        if url.is_null() {
+            return Err(format!("{} is no link", quote(link)));
+        }
+        urls.push(url);
+    }
+    // its own words first, then the ones it was given (the words after --args of `open`)
+    let settings: Vec<Cf> = start_words(app)?.iter().chain(more).map(|word| Cf(cf_string(word))).collect();
     let words: Vec<Id> = settings.iter().map(|word| word.0).collect();
     let arguments = msg!(Id; class("NSArray"), "arrayWithObjects:count:", words.as_ptr() => *const Id,
                          words.len() => usize);
@@ -1091,11 +1107,10 @@ unsafe fn launch_hidden(app: &Path, files: &[PathBuf]) -> Res<i32> {
     msg!((); options, "setObject:forKey:", arguments => Id, key.0 => Id);
     let workspace = msg!(Id; class("NSWorkspace"), "sharedWorkspace");
     let mut error: Id = null_mut();
-    let running = if files.is_empty() {
+    let running = if urls.is_empty() {
         msg!(Id; workspace, "launchApplicationAtURL:options:configuration:error:", url_of(app) => Id,
              START_HIDDEN => usize, options => Id, &mut error => *mut Id)
     } else {
-        let urls: Vec<Id> = files.iter().map(|file| url_of(file)).collect();
         let urls = msg!(Id; class("NSArray"), "arrayWithObjects:count:", urls.as_ptr() => *const Id,
                         urls.len() => usize);
         msg!(Id; workspace, "openURLs:withApplicationAtURL:options:configuration:error:", urls => Id,
@@ -1122,10 +1137,10 @@ fn clock() -> (u64, u64) {
 /// is not told to the guard, which would end it. Seen: a new copy was born
 /// 6 to 10 ms after the call. No app that keeps to one copy was started in
 /// the tests.
-unsafe fn launch_new(app: &Path, files: &[PathBuf], name: &str) -> Res<Process> {
+unsafe fn launch_new(app: &Path, files: &[PathBuf], links: &[String], more: &[String], name: &str) -> Res<Process> {
     let _in_flight = STARTING.lock().unwrap(); // until the guard knows the new process, see STARTING
     let before = clock();
-    let pid = launch_hidden(app, files)?;
+    let pid = launch_hidden(app, files, links, more)?;
     let Some(started) = process(pid) else { return Err(format!("{name} ended as soon as it started")) };
     if started.born < before {
         return Err(format!("{name} was not started: it keeps to one copy, and that copy runs already \
@@ -1140,11 +1155,24 @@ unsafe fn launch_new(app: &Path, files: &[PathBuf], name: &str) -> Res<Process> 
 /// Security > Automation). It is only read here: you are never asked.
 /// Seen: allowed for TextEdit, not allowed for Preview (error -1744).
 unsafe fn may_hand_files(pid: i32) -> bool {
+    may_send(pid, CORE_EVENT, OPEN_DOCUMENTS)
+}
+
+/// The same for what is to be handed over: files are one Apple event ("open
+/// these documents") and links another ("open this link"), and macOS says
+/// yes or no to each. Only the ones that would be sent are asked about.
+unsafe fn may_hand(pid: i32, files: &[PathBuf], links: &[String]) -> bool {
+    (files.is_empty() || may_hand_files(pid)) && (links.is_empty() || may_send(pid, GET_LINK, GET_LINK))
+}
+
+/// Whether this program may send one Apple event (its class and its id) to
+/// a running app, as things are. Only read: you are never asked.
+unsafe fn may_send(pid: i32, event_class: u32, event_id: u32) -> bool {
     let to = msg!(Id; class("NSAppleEventDescriptor"), "descriptorWithProcessIdentifier:", pid => i32);
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
-        let may = AEDeterminePermissionToAutomateTarget(msg!(*const c_void; to, "aeDesc"), CORE_EVENT,
-                                                        OPEN_DOCUMENTS, 0);
+        let may = AEDeterminePermissionToAutomateTarget(msg!(*const c_void; to, "aeDesc"), event_class,
+                                                        event_id, 0);
         // -600: macOS does not know the process yet, a moment after its start
         if may != NO_SUCH_PROCESS || Instant::now() >= deadline {
             return may == 0;
@@ -1177,6 +1205,87 @@ unsafe fn open_in(pid: i32, files: &[PathBuf]) -> Res<()> {
         return Err(format!("it did not take the files: {}", rust_string(msg!(Id; error, "localizedDescription"))));
     }
     Ok(())
+}
+
+/// Hand links to one running app, by its process id: the Apple event "open
+/// this link", one for each. It is what macOS itself sends a browser for a
+/// link. Call it only after `may_hand` said yes.
+unsafe fn open_links_in(pid: i32, links: &[String]) -> Res<()> {
+    let descriptor = class("NSAppleEventDescriptor");
+    for link in links {
+        let to = msg!(Id; descriptor, "descriptorWithProcessIdentifier:", pid => i32);
+        let event = msg!(Id; descriptor, "appleEventWithEventClass:eventID:targetDescriptor:returnID:transactionID:",
+                         GET_LINK => u32, GET_LINK => u32, to => Id, -1 => i16, 0 => i32);
+        let text = Cf(cf_string(link));
+        let one = msg!(Id; descriptor, "descriptorWithString:", text.0 => Id);
+        msg!((); event, "setParamDescriptor:forKeyword:", one => Id, DIRECT_OBJECT => u32);
+        let mut error: Id = null_mut();
+        msg!(Id; event, "sendEventWithOptions:timeout:error:", SEND_AND_GO_ON => usize, 5.0 => f64, &mut error => *mut Id);
+        if !error.is_null() {
+            return Err(format!("it did not take the link: {}", rust_string(msg!(Id; error, "localizedDescription"))));
+        }
+    }
+    Ok(())
+}
+
+/// The program file of an app: the one its Info.plist names, in Contents/MacOS.
+unsafe fn program_of(app: &Path) -> Res<PathBuf> {
+    let text = Cf(cf_string(&app.to_string_lossy()));
+    let bundle = msg!(Id; class("NSBundle"), "bundleWithPath:", text.0 => Id);
+    let program = if bundle.is_null() { null_mut() } else { msg!(Id; bundle, "executablePath") };
+    if program.is_null() {
+        return Err(format!("{} has no program file", app.display()));
+    }
+    Ok(PathBuf::from(rust_string(program)))
+}
+
+/// Hand files and links to an app that runs on the Agent screen already.
+/// True when it took them. A browser of the Chromium family takes them as
+/// the words of a second start on its own profile folder: such a browser
+/// keeps to one copy a folder, so that start hands them to the copy that
+/// runs, and ends. Any other app takes them as Apple events, where macOS
+/// allows that for the app this runs in (see `may_hand_files`): false where
+/// it does not, and nothing was sent.
+unsafe fn hand(pid: i32, app: &Path, name: &str, files: &[PathBuf], links: &[String]) -> Res<bool> {
+    if files.is_empty() && links.is_empty() {
+        return Ok(true);
+    }
+    expect_window();
+    if is_chromium(app) {
+        let mut second = Command::new(program_of(app)?);
+        second.args(start_words(app)?).args(files).args(links).process_group(0)
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let mut child = second.spawn().map_err(|e| format!("{name} did not take them: {e}"))?;
+        tell_guard(child.id() as i32); // it ends by itself: this is for the start that does not
+        // A start that does not hand them over (the copy that runs is just ending) stays
+        // and is a browser itself. Its group is watched like a command's: its window is
+        // taken on and moved onto the Agent screen (`adopt`).
+        GROUPS.lock().unwrap().live.push(child.id() as i32);
+        thread::spawn(move || {
+            let _ = child.wait();
+        });
+        return Ok(true);
+    }
+    if !may_hand(pid, files, links) {
+        return Ok(false);
+    }
+    if !files.is_empty() {
+        open_in(pid, files)?;
+    }
+    open_links_in(pid, links)?;
+    Ok(true)
+}
+
+/// Put an app's window on top of the other windows of the Agent screen: its
+/// main one, else its first. Asked of the window through Accessibility: the
+/// app is not made the front app, and your app keeps the keyboard.
+unsafe fn raise(pid: i32) {
+    let app = ax_app(pid);
+    let window = ax_get(app.0, "AXMainWindow").or_else(|| app_windows(pid).into_iter().next());
+    if let Some(window) = window {
+        let action = Cf(cf_string("AXRaise"));
+        AXUIElementPerformAction(window.0, action.0);
+    }
 }
 
 /// Show a hidden app: its windows come on show where they are. The app does
@@ -1278,8 +1387,25 @@ unsafe fn place(display: u32, windows: &[Cf]) {
 /// several windows has them all moved: the wait ends when no new window has
 /// come for a moment.
 unsafe fn start(display: u32, app: &str, files: &[&str]) -> Res<i32> {
-    let path = app_path(app)?;
-    let name = path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or(app.to_string());
+    let files: Vec<String> = files.iter().map(|file| file.to_string()).collect();
+    start_at(display, &app_path(app)?, &files, &[], &[], false)
+}
+
+/// `start`, for an app given by its folder, and what the order `open` adds
+/// to it: links to open, more words for the app's start, and `again`: an app
+/// that runs on the Agent screen already gets no second copy. That copy
+/// takes the files and the links (`hand`), and its window comes on top of
+/// the others there. Where it cannot take them, a new copy is started with
+/// them after all.
+unsafe fn start_at(display: u32, path: &Path, files: &[String], links: &[String], more: &[String],
+                   again: bool) -> Res<i32> {
+    let name = path.file_stem().map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or(path.to_string_lossy().into_owned());
+    let path = path.to_path_buf();
+    // A word that starts with - is no link: a browser would read it as one of its settings.
+    if let Some(link) = links.iter().find(|link| link.starts_with('-')) {
+        return Err(format!("{} is no link", quote(link)));
+    }
     // An app built on Chromium runs on a profile folder, one copy per folder: a new copy
     // on the folder of the copy you use would hand its start to that copy, which opens a
     // window on your screen. A browser of that family (Brave, Chrome, Edge) is given a
@@ -1294,16 +1420,32 @@ unsafe fn start(display: u32, app: &str, files: &[&str]) -> Res<i32> {
                                 opens a window on your screen. Only the browsers of that family are started \
                                 here (Brave, Chrome, Edge): each on a profile folder of its own."));
         }
-        // One copy per profile folder: a second start would hand itself to the copy that
-        // runs here already and end. That copy is the answer.
-        if let Some(runs) = started_apps().iter().rev().find(|app| app.name == name && alive(&app.process)) {
-            eprintln!("{name} runs on the Agent screen already (process {}): no second copy", runs.process.pid);
-            return Ok(runs.process.pid);
+        // The profile folder is this program's to give (`start_words`). One given with the
+        // start comes after it and would win: on the folder of the copy you use, the start
+        // is handed to that copy.
+        if more.iter().any(|word| word.trim_start_matches('-').starts_with("user-data-dir")) {
+            return Err(format!("{name} was not started: on the Agent screen a browser runs on a profile folder \
+                                of its own, and --user-data-dir would put it on another. Leave that word out."));
         }
     }
     let mut opened = Vec::new();
     for file in files {
         opened.push(Path::new(file).canonicalize().map_err(|_| format!("there is no file {}", quote(file)))?);
+    }
+    // A browser of that family is one copy per profile folder: a second start would hand
+    // itself to the copy that runs here already and end. That copy is the answer. So it
+    // is for any app when `again` is set.
+    if is_chromium(&path) || again {
+        if let Some(runs) = started_apps().iter().rev().find(|app| app.name == name && alive(&app.process)) {
+            let pid = runs.process.pid;
+            if hand(pid, &path, &name, &opened, links)? {
+                eprintln!("{name} runs on the Agent screen already (process {pid}): no second copy");
+                if again {
+                    raise(pid);
+                }
+                return Ok(pid);
+            }
+        }
     }
     if AXIsProcessTrusted() == 0 {
         return Err(format!("{name} was not started: its windows are moved onto the Agent screen through \
@@ -1312,20 +1454,32 @@ unsafe fn start(display: u32, app: &str, files: &[&str]) -> Res<i32> {
     }
     start_guard()?;
     let pool = objc_autoreleasePoolPush();
-    let started = start_hidden(display, &path, &name, &opened);
+    let started = start_hidden(display, &path, &name, &opened, links, more);
     objc_autoreleasePoolPop(pool);
     started
 }
 
 /// The work of `start`, with the app's folder and the files checked.
-unsafe fn start_hidden(display: u32, path: &Path, name: &str, files: &[PathBuf]) -> Res<i32> {
-    let mut process = launch_new(path, &[], name)?;
-    // The files are handed over when the app is on the display. Where that
-    // is not allowed, this copy is ended and one is started with the files.
-    let hand_over = !files.is_empty() && may_hand_files(process.pid);
-    if !files.is_empty() && !hand_over {
+unsafe fn start_hidden(display: u32, path: &Path, name: &str, files: &[PathBuf], links: &[String],
+                       more: &[String]) -> Res<i32> {
+    // A browser of the Chromium family takes its files and links as words of its
+    // start, after its own: it opens each as a page. It needs no Apple event for them.
+    let mut words = more.to_vec();
+    let (files, links): (&[PathBuf], &[String]) = if is_chromium(path) {
+        words.extend(files.iter().map(|file| file.to_string_lossy().into_owned()));
+        words.extend(links.iter().cloned());
+        (&[], &[])
+    } else {
+        (files, links)
+    };
+    let given = !files.is_empty() || !links.is_empty();
+    let mut process = launch_new(path, &[], &[], &words, name)?;
+    // The files and links are handed over when the app is on the display. Where that
+    // is not allowed, this copy is ended and one is started with them.
+    let hand_over = given && may_hand(process.pid, files, links);
+    if given && !hand_over {
         end_processes(&[process]);
-        process = launch_new(path, files, name)?;
+        process = launch_new(path, files, links, &words, name)?;
     }
     let pid = process.pid;
     APPS.lock().unwrap().push(App { process, name: name.to_string(), stage: Stage::Starting, back: None });
@@ -1353,7 +1507,7 @@ unsafe fn start_hidden(display: u32, path: &Path, name: &str, files: &[PathBuf])
         // All its windows are there when no new one has come for a moment.
         // An app that got files with its start is not hidden any more: its
         // window is moved the moment it is there.
-        if count > 0 && (since.elapsed().as_secs_f64() >= 0.15 || !files.is_empty() && !hand_over) {
+        if count > 0 && (since.elapsed().as_secs_f64() >= 0.15 || given && !hand_over) {
             if let Some(app) = started_apps().iter().rev().find(|app| app.process.pid == pid) {
                 shows_on_your_screen(app, display, &windows_on_screen());
             }
@@ -1373,11 +1527,11 @@ unsafe fn start_hidden(display: u32, path: &Path, name: &str, files: &[PathBuf])
         if count == 0 && hand_over && answers.is_some_and(|at: Instant| at.elapsed().as_secs_f64() >= 0.5) {
             break;
         }
-        sleep(if hand_over || files.is_empty() { 0.02 } else { 0.005 });
+        sleep(if hand_over || !given { 0.02 } else { 0.005 });
     }
     set_stage(pid, stage);
 
-    if !files.is_empty() {
+    if given {
         if hand_over && stage == Stage::Shown {
             // The files go to it once its window is on show. A document that
             // comes sooner cannot be a tab of that window: it came up as a
@@ -1393,7 +1547,8 @@ unsafe fn start_hidden(display: u32, path: &Path, name: &str, files: &[PathBuf])
         }
         let before: Vec<u32> = windows_on_screen().iter().filter(|w| w.pid == pid).map(|w| w.id).collect();
         if hand_over {
-            if let Err(why) = open_in(pid, files) {
+            let handed = if files.is_empty() { Ok(()) } else { open_in(pid, files) };
+            if let Err(why) = handed.and_then(|_| open_links_in(pid, links)) {
                 end_processes(&[process]);
                 return Err(format!("{name} was ended again: {why}"));
             }
@@ -1418,6 +1573,280 @@ unsafe fn start_hidden(display: u32, path: &Path, name: &str, files: &[PathBuf])
         eprintln!("{name} (process {pid}) has made no window{why}: it stays hidden until it has one");
     }
     Ok(pid)
+}
+
+/// What the order `open` asks for, see `serve`.
+#[derive(Default)]
+struct Wanted {
+    /// The app: its name or the path of its .app.
+    app: Option<String>,
+    /// The app, by its bundle id.
+    bundle: Option<String>,
+    /// The app that edits plain text.
+    text: bool,
+    files: Vec<String>,
+    links: Vec<String>,
+    /// More words for the app's start.
+    words: Vec<String>,
+    /// A new copy, also when one runs on the Agent screen already.
+    new_copy: bool,
+}
+
+/// Finder: one copy for the whole Mac, and it is yours.
+const FINDER: &str = "/System/Library/CoreServices/Finder.app";
+
+/// The text of one field of the order `open`: two hex digits a byte.
+fn unhex(field: &str) -> Option<String> {
+    if field.len() % 2 != 0 {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> =
+        (0..field.len()).step_by(2).map(|at| u8::from_str_radix(field.get(at..at + 2)?, 16).ok()).collect();
+    String::from_utf8(bytes?).ok()
+}
+
+/// The fields of the order `open`, read.
+fn wanted_of(fields: &str) -> Res<Wanted> {
+    let mut wanted = Wanted::default();
+    for field in fields.split_whitespace() {
+        let no_field = || format!("{} is no field of the order open", quote(field));
+        let (kind, value) = field.split_once('=').ok_or_else(no_field)?;
+        let text = || unhex(value).ok_or(format!("the field {} of the order open is not text written in hex", quote(field)));
+        match kind {
+            "a" => wanted.app = Some(text()?),
+            "b" => wanted.bundle = Some(text()?),
+            "f" => wanted.files.push(text()?),
+            "u" => wanted.links.push(text()?),
+            "w" => wanted.words.push(text()?),
+            "n" => wanted.new_copy = value == "1",
+            "t" => wanted.text = value == "1",
+            _ => return Err(no_field()),
+        }
+    }
+    Ok(wanted)
+}
+
+/// The app macOS opens a file with, or a link when there is no file: its folder.
+unsafe fn default_app(file: Option<&String>, link: Option<&String>) -> Res<PathBuf> {
+    let (url, what) = match (file, link) {
+        (Some(file), _) => {
+            let text = Cf(cf_string(file));
+            (msg!(Id; class("NSURL"), "fileURLWithPath:", text.0 => Id), file)
+        }
+        (None, Some(link)) => {
+            let text = Cf(cf_string(link));
+            (msg!(Id; class("NSURL"), "URLWithString:", text.0 => Id), link)
+        }
+        (None, None) => return Err("open was given no app, no file and no link".to_string()),
+    };
+    if url.is_null() {
+        return Err(format!("{} is no link", quote(what)));
+    }
+    let app = msg!(Id; msg!(Id; class("NSWorkspace"), "sharedWorkspace"), "URLForApplicationToOpenURL:", url => Id);
+    if app.is_null() {
+        return Err(format!("no app is set to open {}", quote(what)));
+    }
+    Ok(PathBuf::from(rust_string(msg!(Id; app, "path"))))
+}
+
+/// The app with a bundle id (com.apple.TextEdit): its folder.
+unsafe fn app_of_bundle(id: &str) -> Res<PathBuf> {
+    let text = Cf(cf_string(id));
+    let app = msg!(Id; msg!(Id; class("NSWorkspace"), "sharedWorkspace"), "URLForApplicationWithBundleIdentifier:",
+                   text.0 => Id);
+    if app.is_null() {
+        return Err(format!("there is no app with the bundle id {}", quote(id)));
+    }
+    Ok(PathBuf::from(rust_string(msg!(Id; app, "path"))))
+}
+
+/// The app that edits plain text on this Mac: its folder. TextEdit where
+/// macOS does not say (the call is an old one Apple wants replaced).
+unsafe fn text_editor() -> PathBuf {
+    /// CFURLRef LSCopyDefaultApplicationURLForContentType(CFStringRef, LSRolesMask, CFErrorRef *)
+    type DefaultFor = unsafe extern "C" fn(Id, u32, *mut Id) -> Id;
+    const EDITOR: u32 = 4; // kLSRolesEditor
+    let ask = dlsym(RTLD_DEFAULT, c"LSCopyDefaultApplicationURLForContentType".as_ptr());
+    if !ask.is_null() {
+        let kind = Cf(cf_string("public.plain-text"));
+        let app = Cf(std::mem::transmute::<*mut c_void, DefaultFor>(ask)(kind.0, EDITOR, null_mut()));
+        if !app.0.is_null() {
+            return PathBuf::from(rust_string(msg!(Id; app.0, "path")));
+        }
+    }
+    PathBuf::from("/System/Applications/TextEdit.app")
+}
+
+/// The order `open`: files and links opened with an app on the Agent screen.
+/// The app is the one named, else the one macOS opens the first file or link
+/// with. One that runs on the Agent screen already takes them, and gets no
+/// second copy unless a new copy is asked for. Gives the app's process id
+/// and its name.
+unsafe fn open_wanted(display: u32, wanted: &Wanted) -> Res<(i32, String)> {
+    let pool = objc_autoreleasePoolPush();
+    let done = (|| {
+        let path = match (&wanted.app, &wanted.bundle) {
+            (Some(app), _) => app_path(app)?,
+            (None, Some(id)) => app_of_bundle(id)?,
+            (None, None) if wanted.text => text_editor(),
+            (None, None) => default_app(wanted.files.first(), wanted.links.first())?,
+        };
+        let name = path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        if path == Path::new(FINDER) || name == "Finder" {
+            return Err("Finder has one copy on a Mac, and it is on your own screen: nothing of it can be \
+                        shown on the Agent screen".to_string());
+        }
+        let pid = start_at(display, &path, &wanted.files, &wanted.links, &wanted.words, !wanted.new_copy)?;
+        Ok((pid, name))
+    })();
+    objc_autoreleasePoolPop(pool);
+    done
+}
+
+/// The program file a process runs, as the kernel knows it. None when there
+/// is no such process, or it is not this user's.
+unsafe fn program_file(pid: i32) -> Option<PathBuf> {
+    let mut path = [0u8; 4096]; // PROC_PIDPATHINFO_MAXSIZE
+    let length = proc_pidpath(pid, path.as_mut_ptr() as *mut c_void, path.len() as u32);
+    (length > 0).then(|| PathBuf::from(String::from_utf8_lossy(&path[..length as usize]).into_owned()))
+}
+
+/// The order `copies`: the copies of an app of the agent that run and are
+/// not the agent's, so yours. They run the same program file, and are
+/// neither an app this program started nor a process one of those started.
+/// A script that names the app cannot say which copy it means, so the shell
+/// tool runs none for it while there is such a copy.
+unsafe fn other_copies(pid: i32) -> Res<Vec<i32>> {
+    let apps: Vec<i32> = started_apps().iter().filter(|app| alive(&app.process)).map(|app| app.process.pid).collect();
+    if !apps.contains(&pid) {
+        return Err(format!("process {pid} is no app on the Agent screen"));
+    }
+    let Some(program) = program_file(pid) else { return Err(format!("process {pid} has ended")) };
+    let own = descendants(&apps);
+    Ok(all_processes().into_iter()
+        .filter(|other| !apps.contains(other) && !own.contains(other) && program_file(*other).as_ref() == Some(&program))
+        .collect())
+}
+
+/// The commands of the agent's shell, as this program knows them: each runs
+/// in a process group of its own (the shell tool's sandbox starts it so), and
+/// the shell tool writes the group's number as the command's first step, one
+/// a line, to a file it names with the order `groups`.
+struct Groups {
+    /// The file, once it was named.
+    file: Option<PathBuf>,
+    /// How far it was read.
+    read: u64,
+    /// The groups that still have a process.
+    live: Vec<i32>,
+}
+
+static GROUPS: Mutex<Groups> = Mutex::new(Groups { file: None, read: 0, live: Vec::new() });
+
+/// One round of reading the groups: what was written to the file since the
+/// last round is taken in, and a group with no process left is forgotten
+/// (macOS gives its number to a later one, which may be yours). True when a
+/// new group came: a command has just started.
+fn read_groups() -> bool {
+    let mut groups = GROUPS.lock().unwrap();
+    let mut new = false;
+    if let Some(size) = groups.file.as_ref().and_then(|file| std::fs::metadata(file).ok()).map(|about| about.len()) {
+        if size < groups.read {
+            groups.read = 0; // the file was written anew
+        }
+        let mut bytes = Vec::new();
+        let opened = groups.file.as_ref().filter(|_| size > groups.read).and_then(|file| std::fs::File::open(file).ok());
+        if let Some(mut opened) = opened {
+            if opened.seek(SeekFrom::Start(groups.read)).is_ok() && opened.read_to_end(&mut bytes).is_ok() {
+                // whole lines only: one that is still being written is read in the next round
+                let whole = bytes.iter().rposition(|&byte| byte == b'\n').map_or(0, |end| end + 1);
+                for line in String::from_utf8_lossy(&bytes[..whole]).lines() {
+                    match line.trim().parse::<i32>() {
+                        Ok(group) if group > 1 && !groups.live.contains(&group) => {
+                            groups.live.push(group);
+                            new = true;
+                        }
+                        _ => {}
+                    }
+                }
+                groups.read += whole as u64;
+            }
+        }
+    }
+    groups.live.retain(|&group| {
+        unsafe { killpg(group, 0) == 0 || std::io::Error::last_os_error().raw_os_error() != Some(NO_SUCH_GROUP) }
+    });
+    new
+}
+
+/// Whether a process belongs to a command of the agent's shell: it, or one
+/// of the processes it descends from, is in one of the commands' groups. A
+/// program keeps the group of the command that started it, also when the
+/// command itself has ended (seen, with a program that cut itself loose from
+/// its parent). One that takes a group of its own is still found through its
+/// parent, for as long as that runs.
+unsafe fn of_a_command(pid: i32, groups: &[i32]) -> bool {
+    let (mut pid, mut steps) = (pid, 0);
+    while pid > 1 && steps < 32 {
+        let Some(info) = process_info(pid) else { return false };
+        if groups.contains(&(info.group as i32)) {
+            return true;
+        }
+        (pid, steps) = (info.parent as i32, steps + 1);
+    }
+    false
+}
+
+/// What a command of the agent's shell starts by itself is the agent's too:
+/// a program run by its path, a window a script makes (Python, Swift). macOS
+/// opens such a window where it opens any new one, on your screen as a rule,
+/// and nothing tells it otherwise: a process has no screen of its own on a
+/// Mac. So each round the windows on show are looked through for one of a
+/// process of such a command. That process is taken on as an app of the
+/// agent, like one this program started: it is hidden at once, the keeper
+/// moves its windows onto the Agent screen and shows it there (`keep`, an
+/// app that is hidden and has a window), the guard ends it with this program,
+/// and the scan reads it. Until the round that finds it, its window is on
+/// show where macOS put it: up to WATCH_EVERY seconds, and 10 ms in the first
+/// second of a command. A program that makes itself the front app, as most
+/// do when they start, has your keyboard for that time.
+///
+/// Not taken on: an app the command asks macOS itself to start (it is no
+/// process of the command; the run's own `open` is the way for that), and an
+/// app of yours a command only talks to.
+unsafe fn adopt(windows: &[Window]) {
+    let groups = GROUPS.lock().unwrap().live.clone();
+    if groups.is_empty() {
+        return;
+    }
+    let known: Vec<i32> = started_apps().iter().filter(|app| alive(&app.process)).map(|app| app.process.pid).collect();
+    let mut asked = vec![std::process::id() as i32];
+    for window in windows.iter().filter(|w| w.layer == 0 && real(w)) {
+        let pid = window.pid;
+        if known.contains(&pid) || asked.contains(&pid) {
+            continue;
+        }
+        asked.push(pid);
+        if !of_a_command(pid, &groups) {
+            continue;
+        }
+        let Some(process) = process(pid) else { continue };
+        match start_guard() {
+            Ok(()) => tell_guard(pid),
+            Err(e) => eprintln!("{e}"),
+        }
+        // Off your screen first. Not taken on while it still has the front: the keeper
+        // would show it there, in front of your apps.
+        hide_app(pid);
+        let patience = Instant::now() + Duration::from_secs(1);
+        while front_process() == Some(pid) && Instant::now() < patience {
+            hide_app(pid);
+            sleep(0.02);
+        }
+        let name = app_name(pid);
+        eprintln!("{name} (process {pid}) was started by a command of the agent's shell: it is the agent's now, and its windows go to the Agent screen");
+        APPS.lock().unwrap().push(App { process, name, stage: Stage::Hidden, back: None });
+    }
 }
 
 /// One round of the keeper. A window a started app opens later has to be on
@@ -1458,6 +1887,83 @@ const HOME_TRIES: u32 = 5;
 /// Windows of yours that were found on the Agent screen and would not move: window id, rounds tried.
 static STRAYS: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
 
+/// Apps of yours lent to the agent: a command you allowed (the agent's
+/// request_access, AutoCua/mac/controller/view.py) put a window of theirs on
+/// the Agent screen. Their windows there stay there (`send_home` leaves them)
+/// until a later `lend` finds none of theirs there or `give_back` ends the
+/// loan. Never in APPS: an app in APPS is hidden when it comes in front of
+/// your apps and ended with the Agent screen.
+static LENT: Mutex<Vec<Process>> = Mutex::new(Vec::new());
+
+/// While a command you allowed runs, from `hold` until `lend`: `send_home`
+/// waits, so what the command puts on the Agent screen is not sent back
+/// before `lend` has seen it. When it came, and the windows on show then.
+static HOLD: Mutex<Option<(Instant, Vec<Window>)>> = Mutex::new(None);
+
+/// The longest `send_home` waits for `lend`: a command that never ends, or an
+/// agent that is gone, does not leave your windows on the Agent screen.
+const HOLD_LIMIT: Duration = Duration::from_secs(150);
+
+/// Where a lent window was on your screen before the command put it on the
+/// Agent screen, by its window id: `send_home` puts it back there.
+static HOMES: Mutex<Vec<(u32, Rect)>> = Mutex::new(Vec::new());
+
+/// The lent apps that still run, by process id.
+unsafe fn lent_now() -> Vec<i32> {
+    LENT.lock().unwrap().iter().filter(|process| alive(process)).map(|process| process.pid).collect()
+}
+
+/// The order `lend`, after a command you allowed: the apps of yours with a
+/// window on the Agent screen now are the lent ones, in place of those lent
+/// before, and the hold ends. A window of theirs that was on a screen of yours
+/// when `hold` came has that place kept (HOMES). Gives their process ids.
+unsafe fn lend(display: u32) -> Vec<i32> {
+    let windows = windows_on_screen();
+    let bounds = CGDisplayBounds(display);
+    let middle_on = |frame: &Rect| holds(&bounds, frame.origin.x + frame.size.width / 2.0, frame.origin.y + frame.size.height / 2.0);
+    let ours: Vec<i32> = started_apps().iter().map(|app| app.process.pid).collect();
+    let me = std::process::id() as i32;
+    // yours as `send_home` takes them: ordinary windows on the Agent screen of no app the agent started
+    let mut there: Vec<Window> = windows.iter().copied()
+        .filter(|w| w.layer == 0 && real(w) && !ours.contains(&w.pid) && w.pid != me && middle_on(&w.frame)).collect();
+    if !there.is_empty() {
+        let theirs: Vec<i32> = descendants(&ours).into_iter().chain(helpers(&ours)).collect();
+        there.retain(|w| !theirs.contains(&w.pid));
+    }
+    let before = HOLD.lock().unwrap().take().map(|(_, seen)| seen).unwrap_or_default();
+    {
+        let mut homes = HOMES.lock().unwrap();
+        homes.retain(|(id, _)| there.iter().any(|w| w.id == *id)); // a window no longer lent needs no place kept
+        for window in &there {
+            if let Some(was) = before.iter().find(|w| w.id == window.id && !middle_on(&w.frame)) {
+                if !homes.iter().any(|(id, _)| *id == window.id) {
+                    homes.push((window.id, was.frame));
+                }
+            }
+        }
+    }
+    let mut lent: Vec<Process> = Vec::new();
+    for window in &there {
+        if let Some(found) = process(window.pid) {
+            if !lent.contains(&found) {
+                lent.push(found);
+            }
+        }
+    }
+    let pids = lent.iter().map(|process| process.pid).collect();
+    *LENT.lock().unwrap() = lent;
+    pids
+}
+
+/// The end of every loan, as the Agent screen ends: the lent windows go back
+/// to your screen first, where they were (`send_home`), before the display
+/// goes and macOS puts them wherever it likes.
+unsafe fn give_back_all(display: u32) {
+    *HOLD.lock().unwrap() = None;
+    LENT.lock().unwrap().clear();
+    send_home(display, &windows_on_screen());
+}
+
 /// The other half of the keeper. The Agent screen is the agent's alone: a
 /// window of an app this program did not start is yours, and has no place on
 /// it. It gets there all the same, three ways (all seen, 2026-11-29):
@@ -1478,8 +1984,18 @@ static STRAYS: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
 /// not brought in front and nothing else of your app is touched. One that will
 /// not move is tried HOME_TRIES rounds and then left.
 unsafe fn send_home(display: u32, windows: &[Window]) {
+    // A command you allowed is running (`hold`): what it puts here waits for `lend`.
+    {
+        let mut hold = HOLD.lock().unwrap();
+        match hold.as_ref() {
+            Some((since, _)) if since.elapsed() < HOLD_LIMIT => return,
+            Some(_) => *hold = None,
+            None => {}
+        }
+    }
     let bounds = CGDisplayBounds(display);
-    let ours: Vec<i32> = started_apps().iter().map(|app| app.process.pid).collect();
+    let mut ours: Vec<i32> = started_apps().iter().map(|app| app.process.pid).collect();
+    ours.extend(lent_now()); // a lent app's windows stay, and what it started (its dialogs)
     let on_it = |w: &&Window| {
         let frame = &w.frame;
         w.layer == 0 && !ours.contains(&w.pid) && w.pid != std::process::id() as i32
@@ -1512,7 +2028,15 @@ unsafe fn send_home(display: u32, windows: &[Window]) {
         let same = |frame: Rect| (frame.origin.x - stray.frame.origin.x).abs() < 3.0 && (frame.origin.y - stray.frame.origin.y).abs() < 3.0
             && (frame.size.width - stray.frame.size.width).abs() < 3.0 && (frame.size.height - stray.frame.size.height).abs() < 3.0;
         let mut moved = false;
-        if let Some(window) = ax_list(app.0, "AXWindows").into_iter().find(|window| ax_frame(window.0).is_some_and(same)) {
+        // a window that was lent goes back where it was on your screen (`lend`)
+        let back_to = HOMES.lock().unwrap().iter().find(|(id, _)| *id == stray.id).map(|(_, frame)| *frame);
+        let window = ax_list(app.0, "AXWindows").into_iter().find(|window| ax_frame(window.0).is_some_and(same));
+        if let (Some(window), Some(back_to)) = (&window, back_to) {
+            let size = Cf(AXValueCreate(AX_SIZE, &back_to.size as *const Size as *const c_void));
+            ax_set(window.0, "AXSize", size.0);
+            let value = Cf(AXValueCreate(AX_POINT, &back_to.origin as *const Point as *const c_void));
+            moved = ax_set(window.0, "AXPosition", value.0) == 0;
+        } else if let Some(window) = &window {
             let mut size = stray.frame.size;
             if size.width > room.width || size.height > room.height {
                 size = Size { width: size.width.min(room.width), height: size.height.min(room.height) };
@@ -1529,7 +2053,10 @@ unsafe fn send_home(display: u32, windows: &[Window]) {
             moved = ax_set(window.0, "AXPosition", value.0) == 0;
         }
         tried.retain(|(id, _)| *id != stray.id);
-        if moved {
+        if moved && back_to.is_some() {
+            HOMES.lock().unwrap().retain(|(id, _)| *id != stray.id);
+            let _ = writeln!(std::io::stderr(), "{} (process {}) was lent to the agent: its window is back where it was on your screen", app_name(stray.pid), stray.pid);
+        } else if moved {
             let name = app_name(stray.pid);
             saw(format!("a window of {name}, which the agent did not start, came up on the Agent screen: it was sent to your screen"));
             let _ = writeln!(std::io::stderr(), "{name} (process {}) is not the agent's: its window on the Agent screen was sent to your screen", stray.pid);
@@ -1570,8 +2097,10 @@ unsafe fn look() {
             saw(format!("{} was the front app", app.name));
             match app.stage {
                 Stage::Returning | Stage::Withdrawn => {}
-                // `start` is still busy with it, and shows it when its windows are on the display
-                Stage::Starting => hide_app(pid),
+                // `start` is still busy with it, and shows it when its windows are on the display.
+                // One that is hidden until it has a window is shown by the keeper, with its
+                // windows on the display: shown from here it would come up where they are now.
+                Stage::Starting | Stage::Hidden => hide_app(pid),
                 _ => {
                     hide_app(pid);
                     let insists = app.back.is_some_and(|at| at.elapsed().as_secs_f64() < INSISTS);
@@ -1605,7 +2134,10 @@ fn watch(display: u32) {
         if INTERRUPTED.load(Ordering::SeqCst) && VIEWER.get().is_none() {
             // A start in flight first gets its app to the guard: then none is left that nobody ends.
             let _in_flight = STARTING.lock();
-            unsafe { end_all() };
+            unsafe {
+                give_back_all(display);
+                end_all()
+            };
             // Not eprintln!: with the terminal gone it would break this thread, and the program would stay.
             let _ = writeln!(std::io::stderr(), "{STOPPED}: the apps on the Agent screen were ended");
             std::process::exit(1);
@@ -1613,6 +2145,10 @@ fn watch(display: u32) {
         unsafe {
             let pool = objc_autoreleasePoolPush();
             let windows = windows_on_screen();
+            if read_groups() {
+                expect_window(); // a command of the agent's shell has started: what it opens is seen at once
+            }
+            adopt(&windows); // before `send_home`: what a command started is not yours
             if !APPS.lock().unwrap().is_empty() {
                 look();
                 keep(display, &windows);
@@ -2103,8 +2639,13 @@ const TITLES_LATE: Duration = Duration::from_secs(2);
 /// when it shows no window of one: only its desktop, which is Finder's.
 unsafe fn app_on_top(display: u32, windows: &[Window]) -> Option<App> {
     let (bounds, apps) = (CGDisplayBounds(display), started_apps());
+    let lent: Vec<Process> = LENT.lock().unwrap().iter().copied().filter(|process| alive(process)).collect();
     windows.iter().filter(|window| window.layer == 0 && real(window) && overlap(&window.frame, &bounds))
-        .find_map(|window| apps.iter().find(|app| app.process.pid == window.pid).cloned())
+        .find_map(|window| apps.iter().find(|app| app.process.pid == window.pid).cloned().or_else(|| {
+            // an app of yours lent to the agent (`lend`)
+            lent.iter().find(|process| process.pid == window.pid)
+                .map(|process| App { process: *process, name: app_name(process.pid), stage: Stage::Shown, back: None })
+        }))
 }
 
 /// Finder's process. None when it does not run.
@@ -2926,8 +3467,35 @@ fn send(kind: &str, data: &[u8]) -> bool {
 /// In on stdin, one order a line. A line that is no order gets no answer.
 ///   run <app>            start an app on the Agent screen, by its name or
 ///                        the path of its .app. Answer: "ok process <pid>".
+///   open <field> ...     open files and links with an app on the Agent
+///                        screen. Each field is a letter, "=", and its text
+///                        in hex, two digits a byte: a the app (its name or
+///                        the path of its .app), b the app by its bundle id,
+///                        f a file, u a link, w one more word for the app's
+///                        start. And t=1 for the app that edits plain text,
+///                        n=1 for a new copy. With no app named it is the
+///                        one macOS opens the first file or link with. An
+///                        app that runs on the Agent screen already takes
+///                        them and gets no second copy, unless n=1. Answer:
+///                        "ok process <pid> <the app's name>".
 ///   apps                 the apps started on the Agent screen that still
 ///                        run. Answer: "ok processes" and their ids.
+///   copies <pid>         the copies of an app of the Agent screen (by its
+///                        process id) that run and are not the agent's:
+///                        yours. Answer: "ok copies" and their ids.
+///   groups <file>        the file the shell tool writes the process group of
+///                        each of its commands to, its path in hex. What such
+///                        a command starts by itself is taken on as an app of
+///                        the agent, see `adopt`. Answer: "ok groups".
+///   hold                 a command you allowed starts (the agent's
+///                        request_access): your windows on the Agent screen
+///                        are left there until `lend`, at most HOLD_LIMIT.
+///                        Answer: "ok hold".
+///   lend                 it has ended: the apps of yours with a window on the
+///                        Agent screen now are lent to the agent, in place of
+///                        those before (LENT). Answer: "ok lent" and their ids.
+///   give_back            every loan ends: the lent windows go back to your
+///                        screen, where they were. Answer: "ok given back".
 ///
 /// The pictures have no mouse in them: the other program draws the agent's
 /// mouse into what it shows (AutoCua/agent_screen/mac/service.py).
@@ -2986,6 +3554,46 @@ unsafe fn serve(frames: &Arc<Frames>) -> Res<()> {
                     Err(said)
                 }
             }
+        } else if let Some(fields) = line.strip_prefix("open ") {
+            match wanted_of(fields).and_then(|wanted| open_wanted(frames.display, &wanted)) {
+                Ok((pid, name)) => {
+                    eprintln!("opened on the Agent screen: {name} (process {pid})");
+                    Ok(format!("process {pid} {name}"))
+                }
+                Err(e) => {
+                    send("note", format!("could not open on the Agent screen: {e}").as_bytes());
+                    Err(e)
+                }
+            }
+        } else if let Some(file) = line.strip_prefix("groups ") {
+            match unhex(file.trim()).filter(|path| !path.is_empty()) {
+                Some(path) => {
+                    let mut groups = GROUPS.lock().unwrap();
+                    if groups.file.as_deref() != Some(Path::new(&path)) {
+                        (groups.file, groups.read) = (Some(PathBuf::from(path)), 0);
+                    }
+                    Ok("groups".to_string())
+                }
+                None => Err("the order groups takes the path of a file, written in hex".to_string()),
+            }
+        } else if let Some(pid) = line.strip_prefix("copies ") {
+            match pid.trim().parse::<i32>() {
+                Ok(pid) => other_copies(pid).map(|others| {
+                    format!("copies {}", others.iter().map(|other| other.to_string()).collect::<Vec<_>>().join(" "))
+                }),
+                Err(_) => Err("the order copies takes the process id of an app on the Agent screen".to_string()),
+            }
+        } else if line.trim() == "hold" {
+            *HOLD.lock().unwrap() = Some((Instant::now(), windows_on_screen()));
+            Ok("hold".to_string())
+        } else if line.trim() == "lend" {
+            let lent = lend(frames.display);
+            Ok(format!("lent {}", lent.iter().map(|pid| pid.to_string()).collect::<Vec<_>>().join(" ")))
+        } else if line.trim() == "give_back" {
+            *HOLD.lock().unwrap() = None;
+            LENT.lock().unwrap().clear();
+            expect_window(); // the keeper looks every 10 ms for a second: the windows go back at once
+            Ok("given back".to_string())
         } else if line.trim() == "apps" {
             // By id and birth (`alive`): a later process that macOS gave an ended app's id is not one.
             let running: Vec<String> =
@@ -3165,6 +3773,7 @@ unsafe fn run(args: &Args) -> i32 {
             thread::sleep(Duration::from_millis(20));
         }
     }
+    give_back_all(display);
     if !end_all() {
         eprintln!("an app on the Agent screen did not end");
     }
