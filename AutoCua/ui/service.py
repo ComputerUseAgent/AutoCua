@@ -5564,9 +5564,9 @@ def _run_ai_browser():
     the way a terminal runs it: the person's own Chrome with the AutoCua
     extension, taken as a run takes it (Bridge.take_chrome), and the app's
     line that answers the extension's side panel (_start_idle_bridge), for
-    as long as that Chrome is open. No Flask, no Telegram. A second start
-    while one runs brings Chrome forward and ends; so does a click on its
-    Dock icon on macOS (a reopen). What it prints goes to its log
+    as long as that Chrome is open. No Flask, no Telegram. A click on its
+    icon while it runs takes Chrome again (take): a reopen on macOS, a second
+    start elsewhere. What it prints goes to its log
     (ai_browser.log beside launch.py). `--profile DIR`: Chrome on that user
     data folder in place of the person's own (tests)."""
     from AutoCua.ai_browser import (bring_chrome_forward, chrome_running, hold_instance,
@@ -5574,10 +5574,45 @@ def _run_ai_browser():
     profile = None
     if "--profile" in sys.argv[:-1]:
         profile = sys.argv[sys.argv.index("--profile") + 1]
+    taking = threading.Lock()
+
+    def take():
+        # A click on the icon while an AI Browser runs: Chrome in front at once
+        # when open, then with the extension, as the start takes it and the app's
+        # Browser mode at each run (Bridge.take_chrome): one open without it (from
+        # the Dock, say) quit and started again with its tabs, started when closed
+        # (both come forward). It used to only bring forward whatever Chrome ran:
+        # a Chrome opened from the Dock in the seconds after the AI Browser's
+        # closed kept it alive with no extension, and a click in those seconds
+        # found no Chrome (measured 2026-12-12 and 14). Not while the panel's task
+        # runs: its Chrome has the extension. One at a time; until_chrome_closes
+        # waits for it.
+        if not taking.acquire(blocking=False):
+            return
+        try:
+            if chrome_running(profile):
+                bring_chrome_forward(profile)
+            if not _ext_running():
+                from AutoCua.browser.agent import Bridge
+                Bridge().take_chrome(profile)
+        except Exception as e:
+            print(f"AI Browser: Chrome could not open with the extension: {e}", flush=True)
+            show_error("AI Browser", f"Chrome could not open with the AutoCua extension.\n\n{e}")
+        finally:
+            taking.release()
+
     if not hold_instance():
-        if chrome_running(profile):
-            bring_chrome_forward(profile)
-        return
+        # Another one runs (a second start). With its Chrome closed it ends within
+        # seconds (until_chrome_closes): this one starts in its place.
+        for _ in range(60):
+            if chrome_running(profile):
+                take()
+                return
+            time.sleep(0.5)
+            if hold_instance():
+                break
+        else:
+            return
     _ai_browser_log(log_file())
     _opt_out_of_app_nap()
     try:
@@ -5599,12 +5634,15 @@ def _run_ai_browser():
 
     def until_chrome_closes():
         # Gone at three looks in a row, 2 s apart: a run that quits Chrome and
-        # starts it again (take_chrome) has not closed it. Then the extension's
-        # task stops (its chat is saved) and the line goes.
+        # starts it again (take_chrome) has not closed it, nor has a click taking
+        # it (take). Then the extension's task stops (its chat is saved) and the
+        # line goes; a click from then on is for the next start.
         gone = 0
-        while gone < 3:
+        while True:
             time.sleep(2)
-            gone = 0 if chrome_running(profile) else gone + 1
+            gone = 0 if taking.locked() or chrome_running(profile) else gone + 1
+            if gone >= 3 and taking.acquire(blocking=False):
+                break
         print("AI Browser: Chrome closed.", flush=True)
         _extension_stop({"session_id": _ext_current})
         task = _ext_thread
@@ -5620,13 +5658,9 @@ def _run_ai_browser():
     from AppKit import NSApplication, NSObject
 
     class AIBrowserReopen(NSObject):
-        # A click on the Dock icon while this runs.
+        # A click on the Dock icon while this runs (take, off the main thread).
         def applicationShouldHandleReopen_hasVisibleWindows_(self, ns_app, visible):
-            try:
-                if chrome_running(profile):
-                    bring_chrome_forward(profile)
-            except Exception as e:
-                print(f"AI Browser: Chrome could not come forward: {e}", flush=True)
+            threading.Thread(target=take, daemon=True).start()
             return False
 
     ns_app = NSApplication.sharedApplication()
