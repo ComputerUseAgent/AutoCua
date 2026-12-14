@@ -11,6 +11,8 @@
     "check": "npm run typecheck && npm run build"
   },
   "dependencies": {
+    "border-beam": "^1.4.1",
+    "distortion-waves": "^0.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

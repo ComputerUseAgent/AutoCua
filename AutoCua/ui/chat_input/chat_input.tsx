@@ -7,6 +7,10 @@
 // the orbs, streaming) and fires 'chatinput:ready' for the parts' scripts.
 // The two orbs stay separate pages in iframes (send_button.html,
 // pc_button.html): the browser extension and the banners load them too.
+import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+import { BorderBeam } from 'border-beam';
+import { WaveController, snapshot } from 'distortion-waves';
 import { AgentMode } from '../agent_mode/agent_mode.tsx';
 import { MemoryBar } from '../memory_bar/memory_bar.tsx';
 import { Popup } from './popup/popup.tsx';
@@ -77,6 +81,180 @@ const PICK_MARK = (
     </span>
 );
 
+// Daisy chain pairing (agent_mode/daisy_session.js): while the phones pair, a
+// colourful glow pulses outside the chat box, the strip and the box under it
+// as one: the border-beam library's pulse-outside, in its light theme for the
+// white page. daisy_session.js turns it on and off ('daisy:pairing'). The
+// library glows around its one child (the ocean line's box, as big as the
+// stack): it reads its corner and size, and draws the glow behind it.
+function PairBeam({ children }: { children: ReactNode }) {
+    const [on, setOn] = useState(false);
+    useEffect(() => {
+        const set = (e: Event) => setOn(!!(e as CustomEvent<boolean>).detail);
+        document.addEventListener('daisy:pairing', set);
+        return () => document.removeEventListener('daisy:pairing', set);
+    }, []);
+    return (
+        <BorderBeam className="pair-beam" size="pulse-outside" colorVariant="colorful" theme="light" duration={1.96} active={on}>
+            <ChatLine><div className="chat-box-stack">{children}</div></ChatLine>
+        </BorderBeam>
+    );
+}
+
+// The chat box's ocean line (owner, 2026-12-14: the playground's border beam,
+// Rotate family, Line type, Ocean colour, as it set it: 2.4 s a run, brightness
+// 1.3): a light runs along the box's bottom edge, again and again, in every
+// mode. It reads the stack's corner (chat_input.css). The library's line
+// clips its box; chat_input.css lets the menus out of it again.
+function ChatLine({ children }: { children: ReactNode }) {
+    return (
+        <BorderBeam className="chat-line" size="line" colorVariant="ocean" theme="light" duration={2.4} brightness={1.3} active>
+            {children}
+        </BorderBeam>
+    );
+}
+
+// What the pairing wave bends as it passes: "Made to do..." in a new chat,
+// else the chat.
+function underWave(): HTMLElement | null {
+    const hero = document.getElementById('welcomeHero');
+    if (hero && !hero.classList.contains('hidden')) return hero;
+    return document.getElementById('chatScroll');
+}
+
+// Daisy chain paired ('daisy:paired', once every phone has answered): a wave
+// (the distortion-waves library, vertical, colorful) comes out of the chat
+// box and goes up over the whole window, in and around the main container,
+// bending and blurring the text it passes. Its layer is this one invisible
+// box, stretched side to side over the window (chat_input.css), rendered by
+// index.tsx between the main container and the chat box. What it bends is a
+// picture: the white page with what is in the main container drawn where it
+// is (the library's own snapshot of it). It holds no GPU until the phones
+// pair, and lets it go a while after the wave.
+export function PairWave() {
+    const layer = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        const root = layer.current;
+        if (!root) return;
+        const wave = new WaveController(root, root);
+        wave.update({
+            type: 'vertical',
+            palette: 'colorful',
+            live: false,
+            prewarm: false,
+            resolution: Math.min(2, window.devicePixelRatio || 1),
+            capture: async ({ width, height, scale, background }) => {
+                const pic = document.createElement('canvas');
+                pic.width = Math.round(width * scale);
+                pic.height = Math.round(height * scale);
+                const g = pic.getContext('2d');
+                if (!g) return pic;
+                g.fillStyle = background;
+                g.fillRect(0, 0, pic.width, pic.height);
+                const el = underWave();
+                const r = el && el.getBoundingClientRect();
+                if (el && r && r.width && r.height) {
+                    // Pinned to the picture's corner, as the library pins its own
+                    // element: else the title keeps its fixed left and the chat its
+                    // negative margin, and the bent text lands off the real one.
+                    const pin = {
+                        position: 'absolute', left: '0', top: '0', right: 'auto', bottom: 'auto', margin: '0',
+                        transform: 'none', translate: 'none', rotate: 'none', scale: 'none', opacity: '1', visibility: 'visible',
+                        width: r.width + 'px', height: r.height + 'px', 'box-sizing': 'border-box',
+                        'min-width': '0', 'min-height': '0', 'max-width': 'none', 'max-height': 'none',
+                    };
+                    // Only the turns in view are pictured (a 60-turn chat took 200 ms):
+                    // the rest are left out, and #chatPast keeps its height and starts
+                    // its first one where it is. Its last turn's bottom margin passes
+                    // through it in the page and spaces the live turn; the picture
+                    // loses that, so #chatPast carries it there.
+                    const past = el.querySelector('#chatPast');
+                    const left = new Set<Element>();
+                    let keep: Record<string, string> | undefined;
+                    if (past) {
+                        const off = (t: Element) => {
+                            const b = t.getBoundingClientRect();
+                            return b.bottom <= r.top || b.top >= r.bottom;
+                        };
+                        let first: Element | null = null;
+                        for (const t of Array.from(past.children)) {
+                            if (off(t)) left.add(t);
+                            else if (!first) first = t;
+                        }
+                        const live = document.getElementById('liveTurn');
+                        if (live && off(live)) left.add(live);
+                        const pr = past.getBoundingClientRect();
+                        const last = past.lastElementChild;
+                        keep = {
+                            'box-sizing': 'border-box',
+                            height: pr.height + 'px',
+                            'padding-top': (first ? first.getBoundingClientRect().top - pr.top - parseFloat(getComputedStyle(first).marginTop) : 0) + 'px',
+                            'margin-bottom': last ? getComputedStyle(last).marginBottom : '0px',
+                        };
+                    }
+                    const shot = await snapshot(el, {
+                        width: r.width, height: r.height, scale, background,
+                        skip: (m) => left.has(m),
+                        force: (m) => (m === el ? pin : m === past ? keep : undefined),
+                    });
+                    g.drawImage(shot.canvas, Math.round(r.left * scale), Math.round(r.top * scale));
+                }
+                return pic;
+            },
+            // The chat box stands over the wave while it goes (chat_input.css).
+            onFinish: () => root.classList.remove('on'),
+        });
+        // What the picture shows, written on the layer: the library takes its
+        // picture again when something in its layer changes, so a view changed
+        // meanwhile (the chat scrolled, the window or the bar resized, a new
+        // turn) is pictured afresh when the wave goes.
+        const seen = () => {
+            const el = underWave();
+            const r = el && el.getBoundingClientRect();
+            const shows = el && r ? [el.id, r.left, r.top, r.width, r.height, el.scrollTop, el.scrollHeight].join(' ') : '';
+            if (root.dataset.shows !== shows) root.dataset.shows = shows;
+        };
+        // The picture is taken while the phones pair, once the glow has come in
+        // (0.6 s) and the page has a moment: taken as the wave starts, it held
+        // the wave's first frames. Pairing left with no wave: the GPU goes a
+        // while after, as after one.
+        let pairing = false;
+        const ready = (e: Event) => {
+            pairing = !!(e as CustomEvent<boolean>).detail;
+            if (!pairing) {
+                if (!root.classList.contains('on')) wave.reset();
+                return;
+            }
+            const take = () => {
+                if (!pairing) return;
+                seen();
+                void wave.prepare();
+            };
+            window.setTimeout(() => {
+                if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(take, { timeout: 600 });
+                else take();
+            }, 600);
+        };
+        const play = () => {
+            const from = document.querySelector('#chatWrapper .chat-box-stack');
+            if (!from) return;
+            seen();
+            wave.play({ source: from, focus: null });
+            // After play(): a change in the layer before it would have the
+            // picture taken again, at the wave's start.
+            root.classList.add('on');
+        };
+        document.addEventListener('daisy:pairing', ready);
+        document.addEventListener('daisy:paired', play);
+        return () => {
+            document.removeEventListener('daisy:pairing', ready);
+            document.removeEventListener('daisy:paired', play);
+            wave.destroy();
+        };
+    }, []);
+    return <div className="pair-wave" ref={layer}></div>;
+}
+
 export function ChatInput() {
     return (
         <div className="chat-container-content">
@@ -95,6 +273,8 @@ export function ChatInput() {
                 <div className="cli-stream-list" id="cliStreamList"></div>
             </div>
 
+            {/* The strip and the chat box, in Daisy chain's pairing glow (PairBeam). */}
+            <PairBeam>
             {/* The strip above the chat box: always there, in every mode, as wide as
                 the chat box, round on top, its bottom behind the chat box
                 (chat_input.css). In its row, from the left: the picker, and right of
@@ -226,6 +406,7 @@ export function ChatInput() {
                 {/* The agent mode picker, the composer's bottom-left control. */}
                 <AgentMode />
             </div>
+            </PairBeam>
         </div>
     );
 }

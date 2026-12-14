@@ -104,15 +104,50 @@ body.left-bar-animating .chat-container-wrapper {
     /* Opaque fill (no backdrop-filter: it flickers in WebView2/Chromium while
        the top-left globe/shell animations run — same reasoning as the old .chat-input).
        White, the page colour: the thin grey line (the zones' line) marks its
-       edge, with its soft shadow and glow. */
+       edge, with its soft shadow. */
     background: rgba(255, 255, 255, 0.96);
     border: 1px solid rgba(0, 0, 0, 0.08);
     border-radius: clamp(16px, 1.8vw, 22px);
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
     overflow: visible;
     transition: padding-bottom 0.34s cubic-bezier(0.25, 0.8, 0.25, 1),
-                border-radius 0.4s cubic-bezier(0.25, 0.8, 0.25, 1),
-                box-shadow 0.6s ease;   /* the Agent-mode selection glow morphs smoothly */
+                border-radius 0.4s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+
+/* Daisy chain pairing's glow (PairBeam in chat_input.tsx, the border-beam
+   library) goes around the strip and the chat box as one: the stack. The
+   library takes its corner from the stack and draws the glow behind it, so
+   while the glow shows the two are solid white: only its outside is seen. */
+.chat-box-stack {
+    border-radius: clamp(16px, 1.8vw, 22px);
+}
+.pair-beam[data-active] .chat-box-stack > .agent-response-strip,
+.pair-beam[data-active] .chat-box-stack > .input-area-wrapper,
+.pair-beam[data-fading] .chat-box-stack > .agent-response-strip,
+.pair-beam[data-fading] .chat-box-stack > .input-area-wrapper {
+    background: #fff;
+}
+/* The ocean line along the chat box's bottom edge (ChatLine): the library's
+   line hides what goes past its box; the menus that open up out of the chat
+   box must show. Its own light is clipped to the box anyway. */
+.chat-line[data-beam] {
+    overflow: visible;
+}
+
+/* Daisy chain paired: the wave's layer (PairWave in chat_input.tsx), one
+   invisible box over the whole window, side to side. Over the main
+   container (the same z-index as #mainGrid, just after it in the page) and
+   "Made to do...", whose picture it bends; under the left bar and the
+   mode's bot. Takes no clicks. While a wave goes (.on) the chat box, just
+   after it, stands over it: the wave comes out of it. */
+.pair-wave {
+    position: fixed;
+    inset: 0;
+    z-index: 13;
+    pointer-events: none;
+}
+.pair-wave.on + .chat-container-wrapper {
+    z-index: 14;
 }
 
 /* Tools group — absolutely anchored to the box's bottom-right (the model picker + orb).

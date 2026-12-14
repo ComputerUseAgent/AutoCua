@@ -17,7 +17,7 @@ import { UserContainer } from './container/user/user.tsx';
 import { AskContainer } from './container/ask/ask.tsx';
 import { ScreenContainer, LiveButton } from './container/screen/screen.tsx';
 import { AgentContainer } from './container/agent/agent.tsx';
-import { ChatInput } from './chat_input/chat_input.tsx';
+import { ChatInput, PairWave } from './chat_input/chat_input.tsx';
 import { LeftBar } from './left_bar/left_bar.tsx';
 
 // The SVG filters the liquid-glass layers use (filter: url(#...), css/style.css).
@@ -342,6 +342,9 @@ function App() {
 
             {/* Chat input (the bottom text box): chat_input.js wires it and fires
                 'chatinput:ready' for the parts inside it. */}
+            {/* Daisy chain paired: the wave's invisible layer, over the whole
+                window: over the main container, under the chat box (chat_input.tsx). */}
+            <PairWave />
             <div className="chat-container-wrapper" id="chatWrapper"><ChatInput /></div>
 
             <SettingsOverlay />
