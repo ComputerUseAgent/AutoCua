@@ -147,13 +147,24 @@
     // left, from wherever it is, out from behind the bar on the way (its wake
     // goes on meanwhile). There the run's bot takes over: done(where it is).
     // Cut short (a mode picked, New chat, a chat opened), the run's bot takes
-    // over from wherever it is.
-    function flyTo(to, done) {
+    // over from wherever it is. With `after` (an Agent screen run) it is that
+    // run's bot from now on, but goes only once `after` is done (the screen
+    // is up): macOS adding the Agent screen's display stopped the whole
+    // screen for about 0.3 s (measured 2026-12-14), and the flight jumped in
+    // that stop. Till then it stays as it is, and goes on blinking.
+    function flyTo(to, done, after) {
+        handing = done;
+        if (!after) return go(to);
+        flight = null;                       // nothing on its way yet, for retarget
+        function then() { if (handing === done) go(to); }
+        after.then(then, then);
+    }
+
+    function go(to) {
         var p = find();
         var from = p.bot.getBoundingClientRect();
         clearTimeout(timer);
         if (glide) glide.cancel();
-        handing = done;
         flew = performance.now();
         p.bot.style.transform = '';
         // Its eyes stay open on the way, and no blink starts (bot_blink.js).

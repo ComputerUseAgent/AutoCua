@@ -407,6 +407,15 @@
             return { runBot: runBot, chatGoesOn: chatGoesOn, agentMode: agentMode };
         }
 
+        // Done once the run's Agent screen is up (/api/agent_screen/made), at
+        // most 3 s after it is asked.
+        function agentScreenMade() {
+            return Promise.race([
+                fetch('/api/agent_screen/made').then(r => r.json()).catch(() => null),
+                new Promise(done => setTimeout(done, 3000)),
+            ]);
+        }
+
         // The run is on (the backend said 'started'): adopt its chat and run
         // ids, bring the run's bot in, lock the mode.
         function runStarted(data, run) {
@@ -427,7 +436,10 @@
                 // tool box is marked LIVE, and a click on that shows that
                 // screen big (live_view.js).
                 if (window.screenLive) window.screenLive(data.control === 'agent_screen');
-                if (window.chainBot) window.chainBot.enter(runBot);
+                // There the chat box's bot flies over once that screen is up:
+                // macOS adding its display stopped the whole screen for about
+                // 0.3 s (measured 2026-12-14), and the flight jumped in it.
+                if (window.chainBot) window.chainBot.enter(runBot, data.control === 'agent_screen' ? agentScreenMade() : null);
             }
             // First run commits the chat to this mode — lock the picker.
             // Coder included: the lock fires only on a STARTED run (this

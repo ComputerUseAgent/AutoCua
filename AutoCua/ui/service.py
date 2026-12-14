@@ -2034,6 +2034,35 @@ def agent_screen_opened():
     return jsonify({'apps': apps})
 
 
+AGENT_SCREEN_MADE_WAIT = 5.0   # seconds /api/agent_screen/made waits at most
+
+
+@app.route('/api/agent_screen/made')
+def agent_screen_made():
+    """Answers once the Agent screen a run makes is up: {"made": true}, or
+    {"made": false} when none came within AGENT_SCREEN_MADE_WAIT seconds. One
+    made already answers at once; asking never makes one. The page holds the
+    run's bot till then (chat_input.js, mode_bot.js): macOS adding the
+    Agent screen's display stopped the whole screen for about 0.3 s
+    (measured 2026-12-14), and the bot's flight jumped in that stop. On
+    macOS and Windows."""
+    one = None
+    if IS_MAC or IS_WINDOWS:
+        try:
+            if IS_MAC:
+                from AutoCua.agent_screen.mac.service import running
+            else:
+                from AutoCua.agent_screen.windows.service import running
+            end = time.monotonic() + AGENT_SCREEN_MADE_WAIT
+            one = running()
+            while one is None and time.monotonic() < end:
+                time.sleep(0.05)
+                one = running()
+        except Exception:
+            debug_exception("agent screen made")
+    return jsonify({'made': one is not None})
+
+
 # =============================================================================
 # Frontend push callbacks (agent -> webview)
 # =============================================================================
