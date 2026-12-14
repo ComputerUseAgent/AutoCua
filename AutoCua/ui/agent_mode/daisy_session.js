@@ -16,9 +16,9 @@
 // While pairing, the chat box is read only (nothing is sent), its placeholder
 // animates "Pairing mobile over Wi-Fi." → ".." → "..." (or "over cable"), a
 // colourful glow pulses outside the chat box (chat_input.tsx, on the
-// 'daisy:pairing' event) and the circle beside the picker turns. Once every
+// 'phone:pairing' event) and the circle beside the picker turns. Once every
 // phone has answered, the box types again, a wave comes out of the chat box
-// over the whole window (chat_input.tsx, on 'daisy:paired') and
+// over the whole window (chat_input.tsx, on 'phone:paired') and
 // the placeholder lists each one ("iPhone online · Android offline") until a
 // run starts. An offline phone holds nothing up: the run goes on without it.
 //
@@ -132,7 +132,7 @@
     function write(el, text) { el.placeholder = text; ownLine = text; }
 
     // The colourful glow outside the chat box, on while pairing (chat_input.tsx).
-    function beam(on) { document.dispatchEvent(new CustomEvent('daisy:pairing', { detail: on })); }
+    function beam(on) { document.dispatchEvent(new CustomEvent('phone:pairing', { detail: { who: 'daisy', on: on } })); }
 
     function startPairingAnim() {
         beam(true);
@@ -243,7 +243,7 @@
                 : (paused && paused[p]) ? ' paused (WebDriverAgent missing, see Settings)' : ' offline');
         }).join(' · '));
         // Done: the wave comes out of the chat box (chat_input.tsx).
-        document.dispatchEvent(new CustomEvent('daisy:paired'));
+        document.dispatchEvent(new CustomEvent('phone:paired'));
     }
 
     // Daisy chain left: its phones go, except the one the new pick (Mobile use

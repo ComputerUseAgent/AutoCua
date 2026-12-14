@@ -81,56 +81,89 @@ const PICK_MARK = (
     </span>
 );
 
-// Daisy chain pairing (agent_mode/daisy_session.js): while the phones pair, a
-// colourful glow pulses outside the chat box, the strip and the box under it
-// as one: the border-beam library's pulse-outside, in its light theme for the
-// white page. daisy_session.js turns it on and off ('daisy:pairing'). The
-// library glows around its one child (the ocean line's box, as big as the
-// stack): it reads its corner and size, and draws the glow behind it.
+// A phone pairing, by Daisy chain (agent_mode/daisy_session.js) or by Mobile
+// use's iPhone or Android (ios_session.js, android_session.js): each says
+// when its pairing starts and ends ('phone:pairing', detail {who, on}). Calls
+// back whether any is pairing, so one that ends as the next starts never
+// turns it off.
+function onPairing(cb: (on: boolean) => void): () => void {
+    const who = new Set<string>();
+    const hear = (e: Event) => {
+        const d = (e as CustomEvent<{ who: string; on: boolean }>).detail;
+        if (d.on) who.add(d.who);
+        else who.delete(d.who);
+        cb(who.size > 0);
+    };
+    document.addEventListener('phone:pairing', hear);
+    return () => document.removeEventListener('phone:pairing', hear);
+}
+
+// A phone pairing (onPairing), and a sent task's run: a colourful glow
+// pulses outside the chat box, the strip and the box under it as one: the
+// border-beam library's pulse-outside, in its light theme for the white page
+// (owner, 2026-12-14: Daisy chain's pairing glow "when it's running and also
+// when it's pairing", and the same for the iPhone and Android). A run is the
+// chat input's agent-active class (chat_input.js), from the moment the task
+// is sent till its run ends (it also comes off while the agent waits on the
+// user's answer). The library glows around its one child (the stack): it
+// reads its corner and size, and draws the glow behind it. A run's is a
+// little fainter than a pairing's, so the two read apart (owner, 2026-12-14:
+// "a little more subtle").
+const RUN_GLOW = 0.6;
+
 function PairBeam({ children }: { children: ReactNode }) {
-    const [on, setOn] = useState(false);
+    const stack = useRef<HTMLDivElement>(null);
+    const [pairing, setPairing] = useState(false);
+    const [running, setRunning] = useState(false);
+    // its strength (the library's, 0 to 1): while it fades out it keeps the one it had
+    const [level, setLevel] = useState(1);
+    const want = pairing ? 1 : running ? RUN_GLOW : level;
+    if (want !== level) setLevel(want);
     useEffect(() => {
-        const set = (e: Event) => setOn(!!(e as CustomEvent<boolean>).detail);
-        document.addEventListener('daisy:pairing', set);
-        return () => document.removeEventListener('daisy:pairing', set);
+        const quit = onPairing(setPairing);
+        const input = stack.current && stack.current.querySelector('.chat-input');
+        const run = () => setRunning(!!input && input.classList.contains('agent-active'));
+        run();
+        const seen = new MutationObserver(run);
+        if (input) seen.observe(input, { attributes: true, attributeFilter: ['class'] });
+        return () => {
+            quit();
+            seen.disconnect();
+        };
     }, []);
     return (
-        <BorderBeam className="pair-beam" size="pulse-outside" colorVariant="colorful" theme="light" duration={1.96} active={on}>
-            <ChatLine><div className="chat-box-stack">{children}</div></ChatLine>
+        <BorderBeam className="pair-beam" size="pulse-outside" colorVariant="colorful" theme="light" duration={1.96}
+                    strength={want} active={pairing || running}>
+            <div className="chat-box-stack" ref={stack}>{children}</div>
         </BorderBeam>
     );
 }
 
-// The chat box's ocean line (owner, 2026-12-14: the playground's border beam,
-// Rotate family, Line type, Ocean colour, as it set it: 2.4 s a run, brightness
-// 1.3): a light runs along the box's bottom edge, again and again, in every
-// mode. It reads the stack's corner (chat_input.css). The library's line
-// clips its box; chat_input.css lets the menus out of it again.
-function ChatLine({ children }: { children: ReactNode }) {
-    return (
-        <BorderBeam className="chat-line" size="line" colorVariant="ocean" theme="light" duration={2.4} brightness={1.3} active>
-            {children}
-        </BorderBeam>
-    );
-}
-
-// What the pairing wave bends as it passes: "Made to do..." in a new chat,
-// else the chat.
-function underWave(): HTMLElement | null {
+// What the wave bends as it passes: "Made to do..." in a new chat, and
+// Coder's terminal in Coder (it fills the frame, cli/cli_stage.js); with
+// neither, the chat.
+function underWave(): HTMLElement[] {
+    const shown: HTMLElement[] = [];
     const hero = document.getElementById('welcomeHero');
-    if (hero && !hero.classList.contains('hidden')) return hero;
-    return document.getElementById('chatScroll');
+    if (hero && !hero.classList.contains('hidden')) shown.push(hero);
+    const term = document.body.classList.contains('cli-coder') && document.getElementById('cliContainer');
+    if (term) shown.push(term);
+    const chat = !shown.length && document.getElementById('chatScroll');
+    if (chat) shown.push(chat);
+    return shown;
 }
 
-// Daisy chain paired ('daisy:paired', once every phone has answered): a wave
-// (the distortion-waves library, vertical, colorful) comes out of the chat
-// box and goes up over the whole window, in and around the main container,
-// bending and blurring the text it passes. Its layer is this one invisible
-// box, stretched side to side over the window (chat_input.css), rendered by
-// index.tsx between the main container and the chat box. What it bends is a
-// picture: the white page with what is in the main container drawn where it
-// is (the library's own snapshot of it). It holds no GPU until the phones
-// pair, and lets it go a while after the wave.
+// A phone paired ('phone:paired': Daisy chain once every phone has answered,
+// the iPhone or Android once it is connected, never when it is not), or
+// another mode picked: a wave (the distortion-waves library, vertical,
+// colorful) comes out of the chat box and goes up over the whole window, in
+// and around the main container, bending and blurring the text it passes.
+// Its layer is this one invisible box, stretched side to side over the
+// window (chat_input.css), rendered by index.tsx between the main container
+// and the chat box. What it bends is a picture: the white page with what is
+// in the main container drawn where it is (the library's own snapshot of
+// each). It holds no GPU till a phone pairs or a mode is picked, and lets it
+// go a while after the wave.
 export function PairWave() {
     const layer = useRef<HTMLDivElement>(null);
     useEffect(() => {
@@ -151,9 +184,10 @@ export function PairWave() {
                 if (!g) return pic;
                 g.fillStyle = background;
                 g.fillRect(0, 0, pic.width, pic.height);
-                const el = underWave();
-                const r = el && el.getBoundingClientRect();
-                if (el && r && r.width && r.height) {
+                let n = 0;
+                for (const el of underWave()) {
+                    const r = el.getBoundingClientRect();
+                    if (!r.width || !r.height) continue;
                     // Pinned to the picture's corner, as the library pins its own
                     // element: else the title keeps its fixed left and the chat its
                     // negative margin, and the bent text lands off the real one.
@@ -197,6 +231,10 @@ export function PairWave() {
                         skip: (m) => left.has(m),
                         force: (m) => (m === el ? pin : m === past ? keep : undefined),
                     });
+                    // Each picture is white where it has nothing: a second one (Coder's
+                    // terminal, after "Made to do...") goes on with darken, so its
+                    // white leaves the first as it is.
+                    g.globalCompositeOperation = n++ ? 'darken' : 'source-over';
                     g.drawImage(shot.canvas, Math.round(r.left * scale), Math.round(r.top * scale));
                 }
                 return pic;
@@ -209,18 +247,19 @@ export function PairWave() {
         // meanwhile (the chat scrolled, the window or the bar resized, a new
         // turn) is pictured afresh when the wave goes.
         const seen = () => {
-            const el = underWave();
-            const r = el && el.getBoundingClientRect();
-            const shows = el && r ? [el.id, r.left, r.top, r.width, r.height, el.scrollTop, el.scrollHeight].join(' ') : '';
+            const shows = underWave().map((el) => {
+                const r = el.getBoundingClientRect();
+                return [el.id, r.left, r.top, r.width, r.height, el.scrollTop, el.scrollHeight].join(' ');
+            }).join(' | ');
             if (root.dataset.shows !== shows) root.dataset.shows = shows;
         };
-        // The picture is taken while the phones pair, once the glow has come in
+        // The picture is taken while a phone pairs, once the glow has come in
         // (0.6 s) and the page has a moment: taken as the wave starts, it held
-        // the wave's first frames. Pairing left with no wave: the GPU goes a
+        // the wave's first frames. Pairing over with no wave: the GPU goes a
         // while after, as after one.
         let pairing = false;
-        const ready = (e: Event) => {
-            pairing = !!(e as CustomEvent<boolean>).detail;
+        const quitPairing = onPairing((on) => {
+            pairing = on;
             if (!pairing) {
                 if (!root.classList.contains('on')) wave.reset();
                 return;
@@ -234,7 +273,7 @@ export function PairWave() {
                 if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(take, { timeout: 600 });
                 else take();
             }, 600);
-        };
+        });
         const play = () => {
             const from = document.querySelector('#chatWrapper .chat-box-stack');
             if (!from) return;
@@ -244,11 +283,69 @@ export function PairWave() {
             // picture taken again, at the wave's start.
             root.classList.add('on');
         };
-        document.addEventListener('daisy:pairing', ready);
-        document.addEventListener('daisy:paired', play);
+        // Any mode picked (owner, 2026-12-14: "i moved to any mode bascially i
+        // get the wave"; the mode changes only before a chat's first task): a
+        // pick of yours ('agentmode:changed'; New chat and a reopened chat set
+        // the picker silently, 'agentmode:set'). The wave goes the moment that
+        // mode's bot starts out from behind the bar ('modebot:out',
+        // mode_bot.js): "the bot land new from left, that animation". A
+        // phone's mode (Mobile use, Daisy chain) waves once it has paired
+        // instead; the same pick again, none. Coder's terminal is there at
+        // once when it is picked; when Coder is left it slides away (0.55 s,
+        // cli/cli_stage.css), and the wave waits for that. Its picture is
+        // taken first, so it starts with its lens; a wave still going gives way
+        // to it (play() starts it afresh).
+        let mode = 'computer';
+        let pick = 'computer/thispc';   // the picker's own start (agent_mode.js)
+        let want = '';
+        let still = 0;
+        let soon = 0;
+        const picked = (e: Event) => {
+            const d = (e as CustomEvent<{ mode?: string; sub?: string | null }>).detail || {};
+            const to = d.mode || '';
+            const from = mode;
+            const was = pick;
+            mode = to;
+            pick = to + '/' + (d.sub || 'none');
+            want = '';
+            window.clearTimeout(soon);
+            if (pick === was || to === 'mobile' || pick === 'computer/daisy') return;
+            want = to;
+            still = performance.now() + (from === 'coder' ? 650 : 0);
+        };
+        const botOut = (e: Event) => {
+            const kind = ((e as CustomEvent<{ kind?: string }>).detail || {}).kind || '';
+            if (!want || kind !== want) return;
+            want = '';
+            soon = window.setTimeout(async () => {
+                if (mode !== kind) return;
+                seen();
+                await wave.prepare();
+                if (mode === kind) play();
+            }, Math.max(0, still - performance.now()));
+        };
+        const set = () => {
+            want = '';
+            window.setTimeout(() => {
+                const wrap = document.getElementById('agentModeWrap');
+                if (!wrap || !wrap.dataset.mode) return;
+                mode = wrap.dataset.mode;
+                pick = mode + '/' + (wrap.dataset.sub || 'none');
+            }, 0);
+        };
+        document.addEventListener('phone:paired', play);
+        // Heard before mode_bot.js hears it: with no bot out (a chat with
+        // turns), Coder's comes out within that very call.
+        window.addEventListener('agentmode:changed', picked, true);
+        document.addEventListener('modebot:out', botOut);
+        document.addEventListener('agentmode:set', set);
         return () => {
-            document.removeEventListener('daisy:pairing', ready);
-            document.removeEventListener('daisy:paired', play);
+            quitPairing();
+            window.clearTimeout(soon);
+            document.removeEventListener('phone:paired', play);
+            window.removeEventListener('agentmode:changed', picked, true);
+            document.removeEventListener('modebot:out', botOut);
+            document.removeEventListener('agentmode:set', set);
             wave.destroy();
         };
     }, []);
@@ -273,7 +370,7 @@ export function ChatInput() {
                 <div className="cli-stream-list" id="cliStreamList"></div>
             </div>
 
-            {/* The strip and the chat box, in Daisy chain's pairing glow (PairBeam). */}
+            {/* The strip and the chat box, in the glow of Daisy chain's pairing and of a run (PairBeam). */}
             <PairBeam>
             {/* The strip above the chat box: always there, in every mode, as wide as
                 the chat box, round on top, its bottom behind the chat box

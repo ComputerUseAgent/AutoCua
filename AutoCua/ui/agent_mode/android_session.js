@@ -79,7 +79,13 @@
     function chatInput() { return document.querySelector('.chat-input'); }
     var dotsTimer = null, restoreTimer = null, savedPlaceholder = null;
 
+    // The colourful glow outside the chat box while it pairs, as Daisy chain's
+    // (chat_input.tsx, 'phone:pairing'), and the wave once it is connected
+    // ('phone:paired'): one that does not pair has no wave, its glow just goes.
+    function beam(on) { document.dispatchEvent(new CustomEvent('phone:pairing', { detail: { who: 'android', on: on } })); }
+
     function startPairingAnim(label) {
+        beam(true);
         label = label || 'Pairing';
         var el = chatInput();
         if (!el) return;
@@ -98,6 +104,7 @@
         }, 400);
     }
     function endPairingAnim(message, holdMs) {
+        beam(false);
         clearInterval(dotsTimer); dotsTimer = null;
         var el = chatInput();
         if (!el) { savedPlaceholder = null; return; }
@@ -129,6 +136,7 @@
     // line (chat_input.css), and the box stays read only till it pairs or
     // another mode is picked (endPairingAnim(null) then).
     function failPairingAnim(message) {
+        beam(false);
         clearInterval(dotsTimer); dotsTimer = null;
         var el = chatInput();
         if (!el) return;
@@ -165,6 +173,7 @@
                 pairing = false;
                 pairState('');
                 endPairingAnim(sim ? 'Emulator ready' : 'Device connected', 2200);
+                document.dispatchEvent(new CustomEvent('phone:paired'));
             },
             onFail: function (why) {
                 pairing = false;

@@ -14,8 +14,8 @@
 // to the run's bot's place itself and is the run's bot there (chain_bot.js;
 // Coder: beside its terminal box, cli_container/coder_card.js). Any other
 // task sent or opening a saved chat sends it back behind the bar.
-// It fires 'modebot:intro-end' when its entrance is over (out, on its way
-// over, or going back).
+// It fires 'modebot:out' (detail {kind}) as a bot starts out from behind
+// the bar: a mode picked waves then (chat_input.tsx).
 //   window.modeBot.enter(kind)   a mode was picked: 'computer', 'browser', 'mobile', 'coder'
 //   window.modeBot.hide()        away (a task sent, a chat opened)
 //   window.modeBot.ready(kind)   a fresh chat's bot, as kind's?
@@ -127,21 +127,11 @@
         ], { delay: WAKE_AT, duration: span, fill: 'both' });
     }
 
-    // The entrance is over: Coder's chat comes back (cli_stage.css) and says
-    // hello (cli_stage.js).
-    function introEnd() {
-        document.body.classList.remove('mode-fresh');
-        if (!document.body.classList.contains('mode-intro')) return;
-        document.body.classList.remove('mode-intro');
-        document.dispatchEvent(new CustomEvent('modebot:intro-end'));
-    }
-
     // Out: the entrance is over.
     function landed(p) {
         clear();
         p.bot.style.transform = '';
         p.bot.classList.add('home');
-        introEnd();
     }
 
     // A fresh chat's run started (chain_bot.js): is it this chat's bot (coming
@@ -168,7 +158,6 @@
         p.bot.style.transform = '';
         // Its eyes stay open on the way, and no blink starts (bot_blink.js).
         p.bot.classList.add('home', 'flying');
-        introEnd();
         fly(p, from, to.getBoundingClientRect(), FLY, EASE_EXPO);
     }
 
@@ -302,7 +291,6 @@
         if (handing) return release();
         if (!p || !p.host.classList.contains('on') || leaving) return;
         leaving = true;
-        if (!next) introEnd();
         if (reduced()) return gone(p);
         var at = getComputedStyle(p.bot).transform;
         if (glide) glide.cancel();
@@ -331,7 +319,6 @@
         p.host.classList.remove('copy-on');
         drawn = null;
         p.eyes.style.removeProperty('transform');
-        introEnd();
     }
 
     function use(p, kind) {
@@ -360,14 +347,12 @@
         p.host.classList.add('on');
         place(p);
         stay = fresh();
+        document.dispatchEvent(new CustomEvent('modebot:out', { detail: { kind: kind } }));
         if (reduced()) {
             if (stay) landed(p);
             else off(p);
             return;
         }
-        document.body.classList.add('mode-intro');
-        // a fresh chat's entrance: Coder's chat waits for it (cli_stage.css)
-        document.body.classList.toggle('mode-fresh', stay);
         glide = p.bot.animate([{ transform: HIDDEN }, { transform: 'none' }],
                               { duration: OUT, easing: EASE_SETTLE });
         anims.push(glide);
@@ -388,12 +373,8 @@
         if (!p) return;
         if (!p.host.classList.contains('on')) return out(p, kind);
         // A bot out already (or on its way out or back): back behind the bar
-        // first, then this one comes out. Coder's chat waits for it from now.
+        // first, then this one comes out.
         next = kind;
-        if (!reduced()) {
-            document.body.classList.add('mode-intro');
-            document.body.classList.toggle('mode-fresh', fresh());
-        }
         leave();
     }
 
@@ -429,8 +410,7 @@
     // A mode picked in the menu (agent_mode.js; every pick, not the silent
     // sets below). On the next frame: leaving Coder takes its stage away
     // in its own listener first (cli_stage.js), and the bot's place shows only then.
-    // Coder at once: its chat comes up in the same moment (cli_stage.js) and
-    // waits for the bot from its first frame (cli_stage.css).
+    // Coder at once: its chat is there in the same moment (cli_stage.js).
     // Coder picked again while it is already the mode: nothing (its chat
     // stays as it is; the old Coder bot did the same).
     document.addEventListener('agentmode:changed', function (e) {

@@ -114,10 +114,11 @@ body.left-bar-animating .chat-container-wrapper {
                 border-radius 0.4s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 
-/* Daisy chain pairing's glow (PairBeam in chat_input.tsx, the border-beam
-   library) goes around the strip and the chat box as one: the stack. The
-   library takes its corner from the stack and draws the glow behind it, so
-   while the glow shows the two are solid white: only its outside is seen. */
+/* The glow of a phone's pairing (Daisy chain, iPhone, Android) and of a run
+   (PairBeam in chat_input.tsx, the border-beam library) goes around the
+   strip and the chat box as one: the stack. The library takes its corner
+   from the stack and draws the glow behind it, so while the glow shows the
+   two are solid white: only its outside is seen. */
 .chat-box-stack {
     border-radius: clamp(16px, 1.8vw, 22px);
 }
@@ -127,19 +128,13 @@ body.left-bar-animating .chat-container-wrapper {
 .pair-beam[data-fading] .chat-box-stack > .input-area-wrapper {
     background: #fff;
 }
-/* The ocean line along the chat box's bottom edge (ChatLine): the library's
-   line hides what goes past its box; the menus that open up out of the chat
-   box must show. Its own light is clipped to the box anyway. */
-.chat-line[data-beam] {
-    overflow: visible;
-}
 
-/* Daisy chain paired: the wave's layer (PairWave in chat_input.tsx), one
-   invisible box over the whole window, side to side. Over the main
-   container (the same z-index as #mainGrid, just after it in the page) and
-   "Made to do...", whose picture it bends; under the left bar and the
-   mode's bot. Takes no clicks. While a wave goes (.on) the chat box, just
-   after it, stands over it: the wave comes out of it. */
+/* A phone paired, or another mode picked: the wave's layer (PairWave in
+   chat_input.tsx), one invisible box over the whole window, side to side.
+   Over the main container (the same z-index as #mainGrid, just after it in
+   the page) and "Made to do...", whose picture it bends; under the left bar
+   and the mode's bot. Takes no clicks. While a wave goes (.on) the chat box,
+   just after it, stands over it: the wave comes out of it. */
 .pair-wave {
     position: fixed;
     inset: 0;
