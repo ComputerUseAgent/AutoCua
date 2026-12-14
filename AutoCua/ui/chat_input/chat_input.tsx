@@ -397,7 +397,7 @@ export function ChatInput() {
                 <div className="pick-row">
                     <div className="pick-options" id="pickMenu" role="menu">
                         <button className="pick-option selected" data-group="control" data-value="full" role="menuitemradio" aria-checked="true" type="button">{PICK_PC}<span>Full control</span>{PICK_MARK}</button>
-                        <button className="pick-option" data-group="control" data-value="agent_screen" role="menuitemradio" aria-checked="false" type="button">{PICK_BOX}<span>Agent screen</span>{PICK_MARK}</button>
+                        <button className="pick-option" data-group="control" data-value="agent_screen" role="menuitemradio" aria-checked="false" type="button">{PICK_BOX}<span>Agent screen</span><span className="pick-beta">(Beta)</span>{PICK_MARK}</button>
                         <button className="pick-option selected" data-group="browser" data-value="headful" role="menuitemradio" aria-checked="true" type="button">{PICK_WINDOW}<span>Headful</span>{PICK_MARK}</button>
                         <button className="pick-option" data-group="browser" data-value="headless" role="menuitemradio" aria-checked="false" type="button">{PICK_NO_WINDOW}<span>Headless</span>{PICK_MARK}</button>
                         <button className="pick-option selected" data-group="phone" data-value="hardware" role="menuitemradio" aria-checked="true" type="button">{PICK_PHONE}<span>Real device</span>{PICK_MARK}</button>

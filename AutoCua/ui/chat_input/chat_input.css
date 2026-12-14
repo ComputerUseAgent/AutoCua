@@ -815,6 +815,9 @@ body.left-bar-animating .chat-container-wrapper {
 .pick-option[data-value="full"] .pick-pc-screen { fill: #ffedd5; }
 .pick-option[data-value="agent_screen"] { color: #0d9488; }
 .pick-option[data-value="agent_screen"] .pick-box-top { fill: #ccfbf1; }
+/* Agent screen is in beta (owner, 2026-12-14): "(Beta)" on the right of its name,
+   on every system, a little lighter than the name. */
+.pick-beta { font-weight: 500; opacity: 0.7; }
 .pick-option[data-value="auto"] { color: #7c3aed; }
 .pick-option[data-value="auto"] .pick-auto-face { fill: #ede9fe; }
 .pick-option[data-value="manual"] { color: #2563eb; }

@@ -238,7 +238,22 @@
     overflow: hidden;
     interpolate-size: allow-keywords;
     transition: width 0.3s cubic-bezier(0.25, 0.8, 0.25, 1), height 0.3s cubic-bezier(0.25, 0.8, 0.25, 1),
-                min-height 0.3s cubic-bezier(0.25, 0.8, 0.25, 1), margin-left 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+                min-height 0.3s cubic-bezier(0.25, 0.8, 0.25, 1), margin-left 0.3s cubic-bezier(0.25, 0.8, 0.25, 1),
+                border-color 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+/* Coder: the box has no border (owner, 2026-12-14); opened in Manual (body.cli-typing,
+   below) it shows whole, its border back and, inside it, border-beam's pulse-inner
+   glow, mono (big_center_container.tsx TermBeam). The glow is drawn on a box of its
+   own laid over this one's inside, under its words, letting clicks through to the
+   prompt; it stays (unseen) once Manual closes, so this box holds it while it fades. */
+body.cli-coder #cliContainer .coder-card.has-head .cc-out { border-color: transparent; }
+body.cli-coder.cli-typing #cliContainer .coder-card.has-head:not(.cc-running) .cc-out { border-color: rgba(0, 0, 0, 0.08); }
+#cliContainer .coder-card.has-head .cc-out { position: relative; isolation: isolate; }
+#cliContainer .coder-card.has-head .cc-out > .term-beam {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
 }
 .coder-card.has-head.cc-running .cc-out { width: 90%; }
 /* The run's bot (coder_card.js botIn): the CoderUse bot beside the live box while a run
