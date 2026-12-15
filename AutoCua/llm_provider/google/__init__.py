@@ -92,7 +92,51 @@ if _service.__name__ not in _sys.modules:
         _sys.modules.pop(_service.__name__, None)
         raise
     service = _service
-del _bind_view, _view, _bind_service, _service, _native, _sys
+
+
+def _build_sdk_models_without_caller_frames():
+    """Let the SDK's models be built on a thread that Rust started.
+
+    google-genai builds each of its pydantic models on first use
+    (defer_build), and pydantic's model_rebuild looks up its CALLER's frame
+    for names the annotations may use: sys._getframe(n). The Rust parts call
+    the SDK from threads Rust started (the browser agent sends its requests
+    from one: browser/tool_registry/service.rs send_py), with no Python frame
+    under the call. There the first types.Content, ThinkingConfig or
+    GenerateContentConfig of the process raised "ValueError: call stack is
+    not deep enough", and every Gemini request of an extension task failed
+    with it. The SDK's models only name types of their own module, so on
+    that error the model is built without the caller's frame (depth 0, as
+    pydantic builds a model made at module level)."""
+    try:
+        from google.genai import _common
+    except ImportError:
+        return
+    sdk_rebuild = _common.BaseModel.model_rebuild.__func__
+    if getattr(sdk_rebuild, "_without_caller_frames", False):
+        return      # already in place (a reload of this package)
+
+    def model_rebuild(cls, *, force=False, raise_errors=True,
+                      _parent_namespace_depth=2, _types_namespace=None):
+        # One frame more than the caller counted: this one, in between.
+        depth = _parent_namespace_depth + 1 if _parent_namespace_depth > 0 else 0
+        try:
+            return sdk_rebuild(cls, force=force, raise_errors=raise_errors,
+                               _parent_namespace_depth=depth,
+                               _types_namespace=_types_namespace)
+        except ValueError as error:
+            if depth == 0 or "call stack is not deep enough" not in str(error):
+                raise
+            return sdk_rebuild(cls, force=force, raise_errors=raise_errors,
+                               _parent_namespace_depth=0,
+                               _types_namespace=_types_namespace)
+
+    model_rebuild._without_caller_frames = True
+    _common.BaseModel.model_rebuild = classmethod(model_rebuild)
+
+
+_build_sdk_models_without_caller_frames()
+del _bind_view, _view, _bind_service, _service, _native, _sys, _build_sdk_models_without_caller_frames
 
 from .service import GoogleProvider  # noqa: E402
 from .view import MODEL_MAPPINGS, get_model_info  # noqa: E402
