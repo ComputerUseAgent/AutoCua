@@ -10,10 +10,16 @@
 //! nothing on it may come in front of your apps, and the agent's input may
 //! not use your pointer or your keyboard.
 //!
-//! The display sits corner to corner with your main screen: the two touch at
-//! one point only, so your pointer does not slide onto it by accident. (For
-//! its first half second it is at the right edge of your screen.) macOS
-//! takes it away when this program ends, however it ends.
+//! Your pointer cannot stay on it. The display sits corner to corner with
+//! your main screen, so the two touch at one point only (for its first
+//! moments it is at the right edge of your screen). And a fence stands at its
+//! border for as long as it is there, on any Mac and with any screens: a
+//! pointer that gets onto it, by your hand through that corner or put there
+//! by a program, is back on your own screen at once, at the place of the
+//! border it ran into, as at the edge of a screen with nothing behind it (see
+//! "the fence"; on a Mac with no screen of yours there is nowhere to put it
+//! back to). macOS takes the display away when this program ends, however it
+//! ends.
 //!
 //! Apps: a NEW copy is started hidden, its windows are moved onto the display
 //! through Accessibility, then it is shown. A file is handed to it after
@@ -85,7 +91,9 @@
 //! Permissions, for the app this runs in (Terminal, VS Code, AutoCua), in
 //! System Settings > Privacy & Security: Screen Recording for the pictures,
 //! Accessibility for moving windows. It never asks for one: it says in
-//! words what is missing.
+//! words what is missing. The fence needs none of its own: where macOS does
+//! not let this program listen to the mouse, it looks at the pointer about a
+//! hundred times a second.
 //!
 //! It stands on parts of macOS that Apple does not document or wants
 //! replaced, so a later macOS can change them: CGVirtualDisplay, the old
@@ -133,7 +141,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -224,6 +232,19 @@ const WINDOW_STYLE: usize = 1 | 2 | 4 | 8; // titled, closable, miniaturizable, 
 const BUFFERED: usize = 2; // NSBackingStoreBuffered
 const TERMINATE_CANCEL: usize = 0; // NSTerminateCancel
 const EVENT_APPLICATION_DEFINED: usize = 15; // NSEventTypeApplicationDefined
+
+const AGENT_VENDOR: u32 = 0xAC0A; // the maker's number the Agent screen says it has: no real monitor has it
+const SERIAL_TRIES: u32 = 8; // so many serial numbers are tried for a new Agent screen (`make_display`)
+// The fence listens to these: the mouse moved, with a button held or not (kCGEventMouseMoved 5,
+// Left, Right and OtherMouseDragged 6, 7, 27), and a button went down or up (1 to 4, 25, 26).
+const MOUSE_EVENTS: u64 = 1 << 5 | 1 << 6 | 1 << 7 | 1 << 27 | 1 << 1 | 1 << 2 | 1 << 3 | 1 << 4 | 1 << 25 | 1 << 26;
+const SESSION_TAP: u32 = 1; // kCGSessionEventTap: where the events come into your login session
+const HEAD_INSERT: u32 = 0; // kCGHeadInsertEventTap
+const LISTEN_ONLY: u32 = 1; // kCGEventTapOptionListenOnly: the events go on untouched, and never wait for this program
+const TAP_OFF_BY_TIMEOUT: u32 = 0xFFFF_FFFE; // kCGEventTapDisabledByTimeout: macOS switched the listening off
+const TAP_OFF_BY_INPUT: u32 = 0xFFFF_FFFF; // kCGEventTapDisabledByUserInput
+const RUN_LOOP_FINISHED: i32 = 1; // kCFRunLoopRunFinished: the run loop had nothing to wait for
+const QOS_USER_INTERACTIVE: u32 = 0x21; // QOS_CLASS_USER_INTERACTIVE: the work a person waits for, like the pointer's own
 
 // macOS's own structs, field for field as its headers lay them out.
 
@@ -350,6 +371,9 @@ extern "C" {
     fn CFDataGetLength(data: Id) -> isize;
     fn CFDataGetBytePtr(data: Id) -> *const u8;
     fn CFRunLoopRunInMode(mode: Id, seconds: f64, return_after_one: u8) -> i32;
+    fn CFRunLoopGetCurrent() -> Id;
+    fn CFRunLoopAddSource(run_loop: Id, source: Id, mode: Id);
+    fn CFMachPortCreateRunLoopSource(alloc: *const c_void, port: Id, order: isize) -> Id;
     #[link_name = "kCFRunLoopDefaultMode"]
     static RUN_LOOP_DEFAULT_MODE: Id;
     #[link_name = "kCFRunLoopCommonModes"]
@@ -361,6 +385,7 @@ extern "C" {
     fn CGMainDisplayID() -> u32;
     fn CGGetOnlineDisplayList(max: u32, ids: *mut u32, count: *mut u32) -> i32;
     fn CGDisplayBounds(display: u32) -> Rect;
+    fn CGDisplaySerialNumber(display: u32) -> u32;
     fn CGBeginDisplayConfiguration(config: *mut Id) -> i32;
     fn CGConfigureDisplayOrigin(config: Id, display: u32, x: i32, y: i32) -> i32;
     fn CGCompleteDisplayConfiguration(config: Id, option: u32) -> i32;
@@ -408,7 +433,22 @@ extern "C" {
 
     fn CGEventCreate(source: Id) -> Id;
     fn CGEventGetLocation(event: Id) -> Point;
+
+    // The fence: which display is whose, listening to the mouse, and putting the pointer back.
+    fn CGDisplayIsOnline(display: u32) -> i32;
+    fn CGDisplayVendorNumber(display: u32) -> u32;
+    /// Whether macOS lets this program listen to events. It only answers: it never asks you.
+    fn CGPreflightListenEventAccess() -> bool;
+    fn CGEventTapCreate(tap: u32, place: u32, options: u32, events: u64, callback: PointerEvent,
+                        info: *mut c_void) -> Id;
+    fn CGEventTapEnable(tap: Id, enable: bool);
+    fn CGEventTapIsEnabled(tap: Id) -> bool;
+    fn CGWarpMouseCursorPosition(to: Point) -> i32;
+    fn CGAssociateMouseAndMouseCursorPosition(connected: i32) -> i32;
 }
+
+/// CGEventTapCallBack: what macOS calls with each event the fence listens to.
+type PointerEvent = unsafe extern "C" fn(proxy: *mut c_void, kind: u32, event: Id, info: *mut c_void) -> Id;
 
 // The letters of the Agent screen's own menu bar are written with these.
 #[link(name = "CoreText", kind = "framework")]
@@ -471,6 +511,8 @@ extern "C" {
     fn open(path: *const c_char, flags: i32, ...) -> i32;
     fn dup2(from: i32, to: i32) -> i32;
     fn close(file: i32) -> i32;
+    /// How soon macOS runs this thread when others want the processor too.
+    fn pthread_set_qos_class_self_np(class: u32, relative_priority: i32) -> i32;
 }
 
 /// OSStatus GetProcessPID(const ProcessSerialNumber *, pid_t *)
@@ -628,6 +670,8 @@ struct Display {
 
 impl Drop for Display {
     fn drop(&mut self) {
+        // The fence goes first: it stands around this display only.
+        let _ = FENCED.compare_exchange(self.id, 0, Ordering::SeqCst, Ordering::SeqCst);
         unsafe { msg!((); self.object, "release") }
     }
 }
@@ -638,6 +682,18 @@ unsafe fn displays() -> Vec<u32> {
     let mut count = 0u32;
     CGGetOnlineDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count);
     ids[..(count as usize).min(ids.len())].to_vec()
+}
+
+/// The serial number a new Agent screen gets: the lowest that no Agent
+/// screen that is on has. So it is 1 at every start: macOS knows the monitor
+/// again, and keeps the one colour profile it made for it the first time. A
+/// second program at the same time gets 2. (With the process id as the
+/// number, every start was a monitor macOS had never seen, and each left a
+/// profile file in /Library/ColorSync/Profiles/Displays: 328 of them, seen.)
+unsafe fn free_serial() -> u32 {
+    let taken: Vec<u32> = displays().into_iter().filter(|id| CGDisplayVendorNumber(*id) == AGENT_VENDOR)
+        .map(|id| CGDisplaySerialNumber(id)).collect();
+    (1..).find(|serial| !taken.contains(serial)).unwrap_or(1)
 }
 
 /// Make the Agent screen: `width` by `height` points, and with `retina`
@@ -662,18 +718,30 @@ unsafe fn make_display(width: u32, height: u32, retina: bool) -> Res<Display> {
     // its size on a desk, at 110 points an inch like an ordinary monitor
     let millimeters = Size { width: width as f64 * 25.4 / 110.0, height: height as f64 * 25.4 / 110.0 };
     msg!((); about, "setSizeInMillimeters:", millimeters => Size);
-    msg!((); about, "setVendorID:", 0xAC0Au32 => u32);
+    msg!((); about, "setVendorID:", AGENT_VENDOR => u32);
     msg!((); about, "setProductID:", 0xC0A1u32 => u32);
-    msg!((); about, "setSerialNum:", std::process::id() => u32); // two programs make two monitors
     let queue = dispatch_queue_create(b"autocua.second.display\0".as_ptr() as *const c_char, null());
     msg!((); about, "setQueue:", queue => Id);
 
-    let object = msg!(Id; msg!(Id; class("CGVirtualDisplay"), "alloc"), "initWithDescriptor:", about => Id);
+    // Its serial number: see `free_serial`. With the number of an Agent screen that is on,
+    // macOS makes no display (seen). Two programs started in the same moment both find the
+    // same number free: so the next ones are tried.
+    let first = free_serial();
+    let mut object: Id = null_mut();
+    for serial in first..first + SERIAL_TRIES {
+        msg!((); about, "setSerialNum:", serial => u32);
+        object = msg!(Id; msg!(Id; class("CGVirtualDisplay"), "alloc"), "initWithDescriptor:", about => Id);
+        if !object.is_null() {
+            break;
+        }
+    }
     msg!((); about, "release");
     if object.is_null() {
         return Err("macOS did not make the Agent screen".to_string());
     }
     let display = Display { object, id: msg!(u32; object, "displayID") };
+    // Before it comes on: for its first moments it is at the right edge of your screen.
+    fence_up(display.id);
 
     // The one picture size it offers, 60 times a second.
     let mode = msg!(Id; msg!(Id; class("CGVirtualDisplayMode"), "alloc"), "initWithWidth:height:refreshRate:",
@@ -700,7 +768,9 @@ unsafe fn make_display(width: u32, height: u32, retina: bool) -> Res<Display> {
 
 /// Put the Agent screen's top left on the main screen's bottom right. The
 /// two then touch at one point only, and a pointer that runs into the edge
-/// of the main screen stays on the main screen.
+/// of the main screen stays on the main screen. Through that one point, and
+/// wherever macOS puts the display when the corner is taken, the pointer
+/// could still get onto it: that is what the fence is for.
 unsafe fn place_at_corner(display: u32) -> Res<()> {
     let main = CGDisplayBounds(CGMainDisplayID());
     let (x, y) = ((main.origin.x + main.size.width) as i32, (main.origin.y + main.size.height) as i32);
@@ -749,9 +819,195 @@ unsafe fn open_display(args: &Args) -> Res<(u32, Option<Display>)> {
     let (width, height) = args.size.unwrap_or((main.size.width as u32, main.size.height as u32));
     let display = make_display(width, height, args.retina)?;
     if let Err(e) = place_at_corner(display.id) {
-        eprintln!("{e}: it stays beside your main screen, where your pointer can reach it");
+        eprintln!("{e}: it stays where macOS put it, and the fence alone keeps your pointer off it");
     }
     Ok((display.id, Some(display)))
+}
+
+// ---------------------------------------------------------------- the fence
+
+/// The Agent screen the fence stands around: its id, and 0 while there is none.
+static FENCED: AtomicU32 = AtomicU32::new(0);
+
+/// What the fence keeps from one look to the next.
+struct Fence {
+    /// Where your pointer last was on a screen of yours.
+    last: Option<Point>,
+    /// Your screens (`your_screens`), and when macOS gave them.
+    yours: Vec<Rect>,
+    asked: Option<Instant>,
+    /// When the fence went up.
+    up: Option<Instant>,
+}
+
+static FENCE: Mutex<Fence> = Mutex::new(Fence { last: None, yours: Vec::new(), asked: None, up: None });
+/// The fence's listening to the mouse, null while it has none.
+static TAP: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+/// Whether the fence's thread runs: one for the whole program.
+static FENCE_RUNS: AtomicBool = AtomicBool::new(false);
+
+const FENCE_CHECK: f64 = 0.1; // seconds between two looks at the pointer while the mouse is listened to
+const FENCE_LOOK: f64 = 1.0 / 120.0; // the same where macOS does not let this program listen
+/// The display's first moments: this long after the fence goes up. The display comes on
+/// within 10 seconds or not at all (`make_display`), and gets its place right after. macOS
+/// is busy then with putting it among the screens, and the mouse's events reach this program
+/// 15 to 150 thousandths of a second late (measured): so the pointer is looked at every
+/// FENCE_LOOK seconds besides.
+const FENCE_FIRST: Duration = Duration::from_secs(12);
+/// Your screens are asked from macOS again when the answer is this old: a mouse sends up
+/// to a thousand events a second, and the question takes 30 millionths of a second for
+/// each screen.
+const FENCE_SCREENS_KEPT: Duration = Duration::from_millis(100);
+
+/// Where a pointer that is on the Agent screen at `at` goes back to: the
+/// point nearest to it on the screen of yours it was on last (`last`). So
+/// it stops at the border it ran into and slides along it, as at the edge of
+/// a screen with nothing behind it, and a corner of your screen stays a
+/// corner (your hot corners work). When that screen is not known or is gone,
+/// the nearest point on any screen of yours. None when you have no screen.
+fn back_on_yours(at: Point, last: Option<Point>, yours: &[Rect]) -> Option<Point> {
+    let nearest = |screen: &Rect| Point {
+        x: at.x.max(screen.origin.x).min(screen.origin.x + screen.size.width - 1.0),
+        y: at.y.max(screen.origin.y).min(screen.origin.y + screen.size.height - 1.0),
+    };
+    let far = |point: &Point| (point.x - at.x).powi(2) + (point.y - at.y).powi(2);
+    let was_on = last.and_then(|last| yours.iter().find(|screen| holds(screen, last.x, last.y)));
+    match was_on {
+        Some(screen) => Some(nearest(screen)),
+        None => yours.iter().map(nearest).min_by(|a, b| far(a).total_cmp(&far(b))),
+    }
+}
+
+/// The place of the Agent screen the fence stands around, while it is on.
+unsafe fn fenced() -> Option<Rect> {
+    let display = FENCED.load(Ordering::SeqCst);
+    if display == 0 || CGDisplayIsOnline(display) == 0 {
+        return None;
+    }
+    let place = CGDisplayBounds(display);
+    if place.size.width < 1.0 || place.size.height < 1.0 { None } else { Some(place) }
+}
+
+/// Your screens now: every display but the fenced one, and but the Agent
+/// screen of another copy of this program (known by its maker's number).
+unsafe fn your_screens() -> Vec<Rect> {
+    let fenced = FENCED.load(Ordering::SeqCst);
+    let yours = displays().into_iter().filter(|id| *id != fenced && CGDisplayVendorNumber(*id) != AGENT_VENDOR);
+    yours.map(|id| CGDisplayBounds(id)).filter(|place| place.size.width >= 1.0 && place.size.height >= 1.0).collect()
+}
+
+/// One look of the fence, with your pointer at `at`. On a screen of yours
+/// nothing is done but to keep the place. On no screen of yours it is on the
+/// Agent screen, and is put back on yours (`back_on_yours`) at once. Your
+/// screens are asked from macOS (FENCE_SCREENS_KEPT), and asked again before
+/// the pointer is moved: so the fence holds wherever the displays are, also
+/// when a screen is plugged in or taken away, or changes its size, while the
+/// Agent screen is on.
+unsafe fn fence(at: Point) {
+    if FENCED.load(Ordering::SeqCst) == 0 {
+        return;
+    }
+    let mut known = FENCE.lock().unwrap_or_else(|broken| broken.into_inner());
+    let on = |screens: &[Rect]| screens.iter().any(|screen| holds(screen, at.x, at.y));
+    let kept = known.asked.is_some_and(|asked| asked.elapsed() < FENCE_SCREENS_KEPT);
+    if kept && on(&known.yours) {
+        known.last = Some(at);
+        return;
+    }
+    known.yours = your_screens();
+    known.asked = Some(Instant::now());
+    if on(&known.yours) {
+        known.last = Some(at);
+        return;
+    }
+    // On no screen of yours: on the Agent screen. Only when macOS gives a place for the
+    // Agent screen and the pointer is not there, it is somewhere this program does not know
+    // (the Agent screen of another copy, which has its own fence), and is left alone. No
+    // place counts as "on it": in the display's first moments macOS gives this program none
+    // yet, up to 40 thousandths of a second after your pointer can be on it (measured).
+    if fenced().is_some_and(|place| !holds(&place, at.x, at.y)) {
+        return;
+    }
+    let Some(back) = back_on_yours(at, known.last, &known.yours) else { return };
+    CGWarpMouseCursorPosition(back);
+    // macOS can hold the pointer still for a quarter second after it was put somewhere. This
+    // call is how programs that put it somewhere keep macOS from that. (Not measured here:
+    // only a real mouse shows it.)
+    CGAssociateMouseAndMouseCursorPosition(1);
+    known.last = Some(back);
+}
+
+/// What macOS calls with each mouse event while the fence listens: one look
+/// at where your pointer is now. Not at the place the event names: an event
+/// handed to one app (a click of the agent's on the Agent screen) names a
+/// place where your pointer is not. The fence only listens (LISTEN_ONLY):
+/// what this gives back is not used, and your events never wait for it.
+unsafe extern "C" fn pointer_event(_proxy: *mut c_void, kind: u32, event: Id, _info: *mut c_void) -> Id {
+    if kind == TAP_OFF_BY_TIMEOUT || kind == TAP_OFF_BY_INPUT {
+        // macOS switched the listening off: on again.
+        let tap = TAP.load(Ordering::SeqCst);
+        if !tap.is_null() {
+            CGEventTapEnable(tap, true);
+        }
+    } else {
+        fence(pointer());
+    }
+    event
+}
+
+/// The fence's thread, for as long as this program runs. Where macOS lets
+/// this program listen to the mouse without asking you, every move of the
+/// pointer is one look, the moment it is made, and the pointer is looked at
+/// every FENCE_CHECK seconds besides: a program can put it somewhere with no
+/// event, and a display can be moved under it. Elsewhere, while macOS has
+/// the listening switched off, and in the display's first moments
+/// (FENCE_FIRST), it is looked at every FENCE_LOOK seconds. While there is
+/// no Agent screen a look does nothing.
+unsafe fn fence_loop() {
+    // As quick as your pointer itself, also on a busy Mac: a look is very little work.
+    pthread_set_qos_class_self_np(QOS_USER_INTERACTIVE, 0);
+    let mut tap: Id = null_mut();
+    if CGPreflightListenEventAccess() {
+        tap = CGEventTapCreate(SESSION_TAP, HEAD_INSERT, LISTEN_ONLY, MOUSE_EVENTS, pointer_event, null_mut());
+    }
+    if !tap.is_null() {
+        let source = CFMachPortCreateRunLoopSource(null(), tap, 0);
+        if source.is_null() {
+            CFRelease(tap);
+            tap = null_mut();
+        } else {
+            TAP.store(tap, Ordering::SeqCst);
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, RUN_LOOP_COMMON_MODES);
+            CFRelease(source); // the run loop keeps it
+            CGEventTapEnable(tap, true);
+        }
+    }
+    loop {
+        let pool = objc_autoreleasePoolPush();
+        if !tap.is_null() && !CGEventTapIsEnabled(tap) {
+            CGEventTapEnable(tap, true); // macOS switched the listening off: on again
+        }
+        let listens = !tap.is_null() && CGEventTapIsEnabled(tap);
+        let first = FENCE.lock().unwrap_or_else(|broken| broken.into_inner()).up.is_some_and(|up| up.elapsed() < FENCE_FIRST);
+        let wait = if listens && !first { FENCE_CHECK } else { FENCE_LOOK };
+        // The mouse's events come in here, each one a look (`pointer_event`).
+        if tap.is_null() || CFRunLoopRunInMode(RUN_LOOP_DEFAULT_MODE, wait, 0) == RUN_LOOP_FINISHED {
+            sleep(wait);
+        }
+        fence(pointer());
+        objc_autoreleasePoolPop(pool);
+    }
+}
+
+/// Put the fence up around the Agent screen `display`: from now on your
+/// pointer cannot stay on it. Called before the display comes on.
+unsafe fn fence_up(display: u32) {
+    *FENCE.lock().unwrap_or_else(|broken| broken.into_inner()) =
+        Fence { last: Some(pointer()), yours: Vec::new(), asked: None, up: Some(Instant::now()) };
+    FENCED.store(display, Ordering::SeqCst);
+    if !FENCE_RUNS.swap(true, Ordering::SeqCst) {
+        thread::spawn(|| unsafe { fence_loop() });
+    }
 }
 
 // ---------------------------------------------------------------- the apps
