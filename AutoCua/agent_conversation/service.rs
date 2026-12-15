@@ -1750,6 +1750,11 @@ fn shell_bridge_value(
     } else if status.eq("error")? {
         let reason = if message.is_truthy()? { format!(": {}", fmt_text(message)?) } else { String::new() };
         ("failure", format!("{what_cap} ended with an error{reason}. Continue from here."))
+    } else if status.eq("waiting")? {
+        // Coder mode's question (ask_user, user_choice), left before its answer came: the step that asked
+        // it was not kept, so this says it, and the next request is the answer.
+        let question = if message.is_truthy()? { format!(": {}", fmt_text(message)?) } else { String::new() };
+        ("result", format!("{what_cap} paused on your question to the user{question}\nThe next request is their answer. Continue from there."))
     } else {
         ("result", format!("The agent stopped {what} before it finished. Continue from here."))
     };

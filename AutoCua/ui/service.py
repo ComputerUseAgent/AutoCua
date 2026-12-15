@@ -3822,7 +3822,7 @@ def _coder_outcome(result) -> dict:
 
 def run_coder_task(task, provider, model, api_key, run_pkg,
                    cli_callback=None, stop_event=None,
-                   history_file=None, request_no=None):
+                   history_file=None, request_no=None, ask=None):
     """Coder — a DIRECT line from the composer to the coder (CLI) agent.
 
     Runs ONE task on the coder and BLOCKS until it finishes; call from a
@@ -3846,6 +3846,8 @@ def run_coder_task(task, provider, model, api_key, run_pkg,
         cli_callback: send_cli_event_to_frontend — drives the CLI stage.
         stop_event: threading.Event shared with /api/stop-agent, so the
             composer's stop orb kills the coder subprocess mid-run.
+        ask: Coder mode's question box (start_coder ask_coder): the coder
+            gets ask_user and user_choice, and asks the user through it.
 
     Returns:
         The agent_wait result dict: {"status", "completed": [...]}, or
@@ -3868,6 +3870,7 @@ def run_coder_task(task, provider, model, api_key, run_pkg,
         cli_report_usage=True,
         cli_history_file=history_file,
         cli_request_no=request_no,
+        cli_ask=ask,
     )
 
     logging.getLogger(__name__).info(f"Coder: dispatching the coder agent for: {task[:120]}")
@@ -3931,6 +3934,10 @@ def start_coder():
     global active_agent_stop_event, active_agent_session_id, _latest_run_id, _run_thread
 
     try:
+        # A question still waiting that the page shows no more (it was
+        # reloaded): that run is saved as waiting first, so this task's chat
+        # reads it and goes on from there (as _start_agent_run does).
+        _pause_question(wait=5.0)
         data = request.get_json() or {}
         provider = data.get('provider')
         model = data.get('model')
@@ -4016,6 +4023,51 @@ def start_coder():
         current_session_id = active_agent_session_id
         stop_event = active_agent_stop_event
 
+        # The question the user left waiting (_pause_question): the run is
+        # saved as waiting with it, not as stopped. And this run's questions
+        # and their answers, saved with it (save_run asks=) for the reopened
+        # chat (chat.js), which asks a waiting one again.
+        left_question = []
+        run_asks = []
+
+        def ask_coder(tool, question, options):
+            """The coder's ask_user / user_choice (AutoCua/coder, controller/service.rs
+            ask_user), asked as the browser agent's are (ask_in_page in
+            _start_agent_run): a choice in the pop-up above the chat box, ask_user's
+            question in the chat with the chat box open for the answer (popup.tsx,
+            through cli_stage.js cliCoderAsk, which also shows the run waiting). The
+            run is held, with no time limit, until the user answers
+            (/api/user-answer). Returns (row picked, text); None once the run is
+            stopped; "paused" once the user left the question waiting (New chat,
+            another chat, the app closing): the chat then asks it again when
+            opened, and the answer is its next request."""
+            global _question
+            waiting = {"event": threading.Event(), "answer": None, "paused": False, "stop": stop_event,
+                       "taking": False}
+            asked = {"question": question, "options": list(options), "answer": None}
+            run_asks.append(asked)
+            with _question_lock:
+                _question = waiting
+            box = {"question": md_render(question), "options": [md_render_inline(o) for o in options],
+                   "approve": False, "command": ""}
+            if webview_window and current_session_id == active_agent_session_id:
+                webview_window.evaluate_js(f"window.cliCoderAsk && window.cliCoderAsk({json.dumps(box)})")
+            try:
+                while not stop_event.is_set():
+                    if waiting["event"].wait(0.25):
+                        pick, text = waiting["answer"]
+                        asked["answer"] = {"pick": pick, "text": text}
+                        return waiting["answer"]
+                if waiting["paused"]:
+                    listed = "".join(f"\n{n}. {o}" for n, o in enumerate(options, 1))
+                    left_question.append(question + ("\n" + listed if listed else ""))
+                    return "paused"
+                return None
+            finally:
+                with _question_lock:
+                    if _question is waiting:
+                        _question = None
+
         def run_coder():
             outcome = {"status": "incomplete", "message": ""}
             try:
@@ -4029,6 +4081,7 @@ def start_coder():
                     stop_event=stop_event,
                     history_file=history_file,
                     request_no=request_no,
+                    ask=ask_coder,
                 )
                 outcome = _coder_outcome(result)
             except Exception as coder_exc:
@@ -4036,6 +4089,8 @@ def start_coder():
                 outcome = {"status": "error", "message": str(coder_exc)}
             finally:
                 stop_event.set()
+                if left_question:
+                    outcome = {"status": "waiting", "message": left_question[-1]}
 
                 # ── Persist this run via the conversation service — BEFORE the
                 # window guard, same as run_agent, so memory survives a mid-run
@@ -4067,6 +4122,7 @@ def start_coder():
                         run_pkg=PLATFORM_PKG,
                         agent_mode="coder",             # keeps the chat locked to Coder
                         request_no=request_no,          # zero-step runs still record their request
+                        asks=run_asks or None,          # its questions + answers, for reopen
                     )
                 except Exception:
                     debug_exception("persist coder chat on finish")
