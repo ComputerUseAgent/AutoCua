@@ -49,6 +49,7 @@ _PROGRAM = _HERE / "build" / "Mac_CUA"
 _START_WAIT = 20
 _RUN_WAIT = 40
 _APPS_WAIT = 5
+_EXCHANGE_WAIT = 40      # send, back, take: each window is put, looked for in macOS's list, and put again (Mac_CUA.rs)
 _FIRST_PICTURE_WAIT = 5
 
 # The live view: a picture for the app's screen box is made no wider or higher
@@ -729,6 +730,35 @@ class AgentScreen:
         windows back on the person's screen, where they were."""
         self._lent = set()
         self.ask("give_back", _APPS_WAIT)
+
+    def send(self, pid):
+        """An app of the Agent screen goes to the person's screen with every
+        window it has there (the order `send`, for the agent's app_exchange,
+        mac/controller/view.py). One the agent started is theirs to work in
+        until `back`: gives "sent". One of theirs that was lent goes back where
+        it was and is lent no longer: gives "returned". The program checks
+        each window by macOS's own list; one that will not go is put back, and
+        the reason comes as AgentScreenError."""
+        kind = (self.ask(f"send {int(pid)}", _EXCHANGE_WAIT).split() or [""])[0]
+        if kind == "returned":
+            self._lent.discard(int(pid))
+        return kind
+
+    def back(self, pid):
+        """The app that was sent comes back onto the Agent screen, each window
+        where it was (the order `back`). Gives how many windows came; None
+        when the app has ended meanwhile."""
+        words = self.ask(f"back {int(pid)}", _EXCHANGE_WAIT).split()
+        if words[1:2] == ["gone"]:
+            return None
+        return int(words[1]) if len(words) > 1 and words[1].isdigit() else 0
+
+    def take(self, window):
+        """A window of an app of the person's, by its id in macOS's list, comes
+        onto the Agent screen, and its app is lent to the agent as `lend`
+        lends (the order `take`). Gives the lent apps' process ids."""
+        self._lent = {int(pid) for pid in self.ask(f"take {int(window)}", _EXCHANGE_WAIT).split()[1:]}
+        return set(self._lent)
 
     def lent(self):
         """The process ids of the person's apps lent to the agent that still run."""

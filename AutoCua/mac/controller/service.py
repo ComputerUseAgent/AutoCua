@@ -1365,6 +1365,31 @@ class ControllerService:
             logger.info("request_access: the command took the front app on your screen: %s",
                         "it was given back" if _front_pid() == pid else "it could not be given back")
 
+    def bring_in_front(self, pid, harder=False):
+        """app_exchange: the app `pid`, sent to your screen, is put in front
+        there, so its window is on top and has your keyboard (_give_front_back;
+        when your screen shows another Space, macOS goes to the app's). With
+        `harder`, for a second try: AppKit is asked too, for every window of
+        the app, and its main window is raised. Gives whether it is the front
+        app."""
+        from AppKit import NSRunningApplication, NSApplicationActivateAllWindows
+        _give_front_back(pid)
+        if harder:
+            app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+            if app is not None and not app.isTerminated():
+                app.activateWithOptions_(NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps)
+            window = ax_attr(AXUIElementCreateApplication(pid), "AXMainWindow")
+            if window is not None:
+                AXUIElementPerformAction(window, "AXRaise")
+        return _front_pid() == pid
+
+    def forget_key_window(self, pid):
+        """app_exchange: the app was yours to work in on your screen for a
+        while, with a key window of its own choosing. The window made key in
+        it on the Agent screen is known no longer, so the next keys there
+        make it key again (_agent_screen_key_window)."""
+        self._agent_screen_keys.pop(pid, None)
+
     def switch_app_on_agent_screen(self, app_id):
         """switch_app on the Agent screen: the app with that id in the last
         <switch_app> sent (the Agent screen's list, AgentScreenScanner's

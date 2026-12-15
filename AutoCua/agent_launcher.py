@@ -721,6 +721,17 @@ def run_agent(mode, provider, model, task=None, os=None,
             from AutoCua.utils import consent
             if consent.can_ask():
                 def ask_here(tool, question, options, command=""):
+                    if tool == "app_exchange":     # an app changes screens: Yes or No, then Enter for Done
+                        if list(options) == ["Done"]:
+                            # no time limit: asked again for as long as no key comes
+                            while consent.ask("    It is on your screen now. Press Enter here when you are done "
+                                              "with it: ", 3600) is None:
+                                pass
+                            return (1, "Done")
+                        print("\n🔁 The agent asks to exchange an app with your screen:")
+                        print(f"    {question}")
+                        yes = consent.ask("    Allow it? [y/N] ") in ("y", "yes")
+                        return (1, "Yes") if yes else (2, "No")
                     if not command:      # a question: the app's chat box only
                         return "nobody"
                     print("\n🔑 The agent asks to run a command on your Mac, outside the Agent screen:")

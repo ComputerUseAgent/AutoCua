@@ -440,22 +440,31 @@ fn main_tools<'py>(
                 "Bring an app from <switch_app> on top, by its id there ([2], [3] and on). That is all it does: it opens and closes nothing. To open an app, use `shell`.\n",
                 "    1. Example: switch_app {\"id\": 2}",
             ))))?,
-        tool("request_access", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any()), ("command", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
-                "Agent screen only. Two uses, by `command`: the user's Yes or No to one shell command, or, with `command` empty, a question the user answers in their own words. The run holds here, with no time limit, until they answer.\n",
-                "    1. A command: run that one shell command on the user's own Mac, outside the Agent screen, once they allow it. They see `value` and `command` in a pop-up and answer Yes or No.\n",
-                "      1. When: the task needs an app that is open on the user's screen, such as Finder (it has one copy only, the user's). The command puts a window of it on the Agent screen. When you are done with it, a second request_access with the reverse command puts it back on the user's screen: close a window the command opened, or move a window of the user's back to its `was` bounds.\n",
-                "      2. While it runs, $AGENT_SCREEN and $USER_SCREEN hold room for a window on each screen, as \"left, top, right, bottom\": the order AppleScript's `bounds` takes.\n",
-                "      3. No: the reply is \"User denied the command.\" and nothing ran. Do not ask again for the same thing. Yes: the reply has the command's output and the user's apps that now have a window on the Agent screen. Use them there with the screen tools, as your own apps.\n",
-                "    2. A question (`command` \"\"): the user sees `value` above the chat box and writes the answer there. Nothing runs.\n",
-                "      1. You are not a chat bot: ask only for what blocks <user_request> and only the user can settle. Something missing that only they know (which of several files, a name, a code). A request that can be read more than one way, when the screen cannot settle it. Their yes to a step that cannot be undone (delete for good, send, pay) that <user_request> does not ask for: what it asks for, you do without asking. Everything else you settle yourself, from the request and the screen.\n",
-                "      2. Be specific: one question per call, with everything they need to answer it in one message, in the screen's own names and numbers. When you can see the likely answers, name them in the question.\n",
-                "      3. The reply is ground truth: \"User replied: ...\". It fills the gap and nothing more: go on with the same <user_request> from where you stopped. When it says to stop or not to do it, do not: end with `done`. Never ask again about what is answered, nor the same thing in other words, and never a chain of guesses: when something is still open after the reply, settle it yourself or end with `done` saying what is missing.\n",
-                "      4. A step of its own: no other action with it.\n",
-                "    3. `value`: Markdown (the chat renders it), one short line: why you need the command, or the question. `command`: the one shell command, or \"\" for a question.\n",
+        tool("request_access", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
+                "Agent screen only. A question the user answers in their own words. The run holds here, with no time limit, until they answer.\n",
+                "    1. The user sees `value` above the chat box and writes the answer there. Nothing runs. (To have an app of the user's on the Agent screen, or to hand them one of yours, use app_exchange.)\n",
+                "    2. You are not a chat bot: ask only for what blocks <user_request> and only the user can settle. Something missing that only they know (which of several files, a name, a code). A request that can be read more than one way, when the screen cannot settle it. Their yes to a step that cannot be undone (delete for good, send, pay) that <user_request> does not ask for: what it asks for, you do without asking. Everything else you settle yourself, from the request and the screen.\n",
+                "    3. Be specific: one question per call, with everything they need to answer it in one message, in the screen's own names and numbers. When you can see the likely answers, name them in the question.\n",
+                "    4. The reply is ground truth: \"User replied: ...\". It fills the gap and nothing more: go on with the same <user_request> from where you stopped. When it says to stop or not to do it, do not: end with `done`. Never ask again about what is answered, nor the same thing in other words, and never a chain of guesses: when something is still open after the reply, settle it yourself or end with `done` saying what is missing.\n",
+                "    5. A step of its own: no other action with it.\n",
+                "    6. `value`: Markdown (the chat renders it), one short line: the question.\n",
+                "    7. Example: request_access {\"value\": \"You asked me to delete **the first file**. Do you mean **report.pdf**, first in the Trash, or **notes.txt**, first on the Desktop?\"}",
+            ))))?,
+        tool("app_exchange", &|| Ok(display(py, &[("action", display(py, &[("type", intern!(py, "string").as_any())])?.as_any()), ("app", display(py, &[("type", intern!(py, "string").as_any())])?.as_any()), ("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any()), ("open", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
+                "Agent screen only. An app changes screens, by `action`: \"send\" or \"take\". Every move is checked, and one that fails is undone and told in the reply.\n",
+                "    1. \"send\": an app of the Agent screen goes to the user's own screen, in front, for something only the user can do in it: sign in, enter a code or a password, pass a captcha, pick what is theirs to pick. They see `value` with Yes and No.\n",
+                "      1. Yes: the app is theirs. They do it and press Done, and the app is back on the Agent screen by itself, each window where it was. The run holds here meanwhile, with no time limit. Then look at the screen again: they changed the app.\n",
+                "      2. No: nothing moved. Do not ask again for the same thing.\n",
+                "      3. `app`: its id in <switch_app> ([2], [3] and on; 1 is the selected app), or its name. `value`: exactly what the user is to do in it.\n",
+                "    2. \"take\": an app that is open on the user's own screen comes onto the Agent screen, for you to work in. They see `value` with Yes and No.\n",
+                "      1. When: the task needs the user's own copy of an app: Finder (it has one copy on a Mac, the user's), or an app they are signed in to. An app that is not open on their screen, open on the Agent screen yourself with `shell`.\n",
+                "      2. `app`: its name, as in the Dock. `open`: what it is to show, in a window of its own: the path of a file or a folder, or \"trash\". With \"\" the window it has in front is taken.\n",
+                "      3. Yes: the app is lent to you. Use it on the Agent screen with the screen tools, as your own apps. It goes back to the user's screen by itself when the run ends. To give it back earlier, send it: a lent app goes back where it was and is theirs again, with no question.\n",
+                "    3. `value`: Markdown (the chat renders it), one short line. `open`: \"\" for send. A step of its own: no other action with it.\n",
                 "    4. Examples:\n",
-                "      1. request_access {\"value\": \"To empty the Trash, I need Finder's Trash window on the Agent screen.\", \"command\": \"osascript -e 'tell application \\\"Finder\\\" to set bounds of (make new Finder window to trash) to {'\\\"$AGENT_SCREEN\\\"'}'\"}\n",
-                "      2. request_access {\"value\": \"You asked me to delete **the first file**. Do you mean **report.pdf**, first in the Trash, or **notes.txt**, first on the Desktop?\", \"command\": \"\"}\n",
-                "      3. request_access {\"value\": \"Done with the Trash: its window closes.\", \"command\": \"osascript -e 'tell application \\\"Finder\\\" to close (every Finder window whose name is \\\"Trash\\\")'\"}",
+                "      1. app_exchange {\"action\": \"take\", \"app\": \"Finder\", \"value\": \"To empty the Trash, I need Finder's Trash window on the Agent screen.\", \"open\": \"trash\"}\n",
+                "      2. app_exchange {\"action\": \"send\", \"app\": \"1\", \"value\": \"Please sign in to your account in this window, then press **Done**.\", \"open\": \"\"}\n",
+                "      3. app_exchange {\"action\": \"send\", \"app\": \"Finder\", \"value\": \"Done with the Trash.\", \"open\": \"\"}",
             ))))?,
         tool("wait", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "Pause execution to allow UI loading or to trigger a fresh screen scan.\n",
@@ -778,7 +787,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     // The tools of an Agent screen run alone: in a run on your own screen the
     // main driver takes them out of the tool list sent to the model and out of
     // the names it may call (computer/service.rs).
-    store(m, "AGENT_SCREEN_TOOLS", PyTuple::new(py, [intern!(py, "request_access")])?.as_any())?;
+    store(m, "AGENT_SCREEN_TOOLS", PyTuple::new(py, [intern!(py, "request_access"), intern!(py, "app_exchange")])?.as_any())?;
 
     // def _main_tools(track: dict, notes: dict = None) -> list:
     define(m, "_main_tools", wrap_pyfunction!(main_tools, m)?)?;
@@ -810,6 +819,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
         ("hotkey", display(py, &[("value", &empty)])?.as_any()),
         ("switch_app", display(py, &[("id", &zero)])?.as_any()),
         ("request_access", display(py, &[("value", &empty), ("command", &empty)])?.as_any()),
+        ("app_exchange", display(py, &[("action", &empty), ("app", &empty), ("value", &empty), ("open", &empty)])?.as_any()),
         ("wait", display(py, &[("value", &empty)])?.as_any()),
         ("scan", display(py, &[("value", &empty)])?.as_any()),
         ("web", display(py, &[("value", &empty)])?.as_any()),

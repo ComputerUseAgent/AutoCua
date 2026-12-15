@@ -357,6 +357,7 @@ extern "C" {
                                                is_folder: u8) -> Id;
     fn CFRelease(object: *const c_void);
     fn CFRetain(object: *const c_void) -> Id;
+    fn CFEqual(a: *const c_void, b: *const c_void) -> u8;
     fn CFGetTypeID(object: *const c_void) -> usize;
     fn CFStringGetTypeID() -> usize;
     fn CFNumberGetTypeID() -> usize;
@@ -367,6 +368,8 @@ extern "C" {
     fn CFDictionaryGetValue(dictionary: Id, key: *const c_void) -> Id;
     fn CFNumberGetValue(number: Id, kind: isize, value: *mut c_void) -> u8;
     fn CFBooleanGetValue(boolean: Id) -> u8;
+    #[link_name = "kCFBooleanFalse"]
+    static FALSE: Id;
     fn CFDataCreate(alloc: *const c_void, bytes: *const u8, len: isize) -> Id;
     fn CFDataGetLength(data: Id) -> isize;
     fn CFDataGetBytePtr(data: Id) -> *const u8;
@@ -467,6 +470,7 @@ extern "C" {
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXIsProcessTrusted() -> u8;
+    fn AXUIElementIsAttributeSettable(element: Id, attribute: Id, settable: *mut u8) -> i32;
     fn AXUIElementCreateApplication(pid: i32) -> Id;
     fn AXUIElementCopyAttributeValue(element: Id, attribute: Id, value: *mut Id) -> i32;
     fn AXUIElementSetAttributeValue(element: Id, attribute: Id, value: Id) -> i32;
@@ -525,6 +529,8 @@ type KeyFocusProcess = unsafe extern "C" fn(*mut Serial, *mut u32) -> i32;
 type FrontProcess = unsafe extern "C" fn(*mut Serial) -> i32;
 /// pid_t responsibility_get_pid_responsible_for_pid(pid_t): the app macOS holds responsible for a process.
 type ResponsibleFor = unsafe extern "C" fn(i32) -> i32;
+/// AXError _AXUIElementGetWindow(AXUIElementRef, CGWindowID *): the window server's id of a window Accessibility gave.
+type WindowOfElement = unsafe extern "C" fn(Id, *mut u32) -> i32;
 
 // ---------------------------------------------------------------- small helpers
 
@@ -1218,6 +1224,9 @@ enum Stage {
     Returning,
     /// It came in front of your apps again right after that: it stays hidden.
     Withdrawn,
+    /// It is with you, on your screen, until the order `back` (`send_away`):
+    /// in front there and with your keyboard it is where it should be.
+    WithYou,
 }
 
 /// One app this program started.
@@ -2121,6 +2130,10 @@ unsafe fn keep(display: u32, windows: &[Window]) {
         if !alive(&app.process) {
             continue;
         }
+        if app.stage == Stage::WithYou {
+            follow_away(display, pid, windows);
+            continue;
+        }
         let astray = shows_on_your_screen(&app, display, windows);
         if app.stage == Stage::Hidden {
             let found = app_windows(pid);
@@ -2216,6 +2229,11 @@ unsafe fn lend(display: u32) -> Vec<i32> {
 /// goes and macOS puts them wherever it likes.
 unsafe fn give_back_all(display: u32) {
     *HOLD.lock().unwrap() = None;
+    // Each lent app the checked way first (`send_away`): a window that does not go at once is put
+    // again, and one whose app keeps it on its screen is moved while the app is hidden (VLC, seen).
+    for pid in lent_now() {
+        let _ = send_away(display, pid);
+    }
     LENT.lock().unwrap().clear();
     send_home(display, &windows_on_screen());
 }
@@ -2322,6 +2340,558 @@ unsafe fn send_home(display: u32, windows: &[Window]) {
     }
 }
 
+// ---- the exchange: an app goes to your screen and comes back, and a window of yours comes here
+//
+// The agent's app_exchange (AutoCua/mac/controller/view.py) asks you first. Its three orders:
+// `send`: an app on the Agent screen goes to your screen, every window of it, for something
+// you do in it yourself (an app of yours that was lent goes back to you for good); `back`:
+// it comes back, each window where it was; `take`: a window of an app of yours comes onto
+// the Agent screen and its app is lent to the agent (`lend`).
+// Every one moves the windows through Accessibility, reads each place back, and then asks
+// the window server's own list whether the window is where it should be, and puts it again
+// when it is not. One that will not go is put back where it was and the order answers with
+// an error: nothing is left half way.
+
+/// One round of the watcher, or one exchange: never both at a time.
+static ROUND: Mutex<()> = Mutex::new(());
+
+/// A window that went to your screen with its app: the window itself, kept
+/// (a retained AXUIElementRef), its id in the window server's list when this
+/// macOS gives it, and its place on the Agent screen. The window is kept
+/// because Accessibility lists only the windows of the Space that is up: when
+/// your screen shows another one (an app of yours in full screen), the app's
+/// window is in no list, and could not be found to bring it back (seen).
+struct SentWindow {
+    window: usize,
+    id: Option<u32>,
+    home: Rect,
+}
+
+/// An app that is with you now (`send_away`): its process and its windows.
+struct Away {
+    process: Process,
+    windows: Vec<SentWindow>,
+}
+
+static AWAY: Mutex<Vec<Away>> = Mutex::new(Vec::new());
+
+/// How long an exchange puts its windows again, until the window server's list has each at its new place.
+const EXCHANGE_WAIT: f64 = 5.0;
+/// One round of that: so long the list is looked at before the windows that are not there are put again.
+const EXCHANGE_ROUND: f64 = 1.0;
+/// How long a window gets to come out of full screen, or out of the Dock, before it is moved.
+const UNFOLD_WAIT: f64 = 4.0;
+/// How long a window is set again until it stays at its new place and size (`put`).
+const PUT_WAIT: f64 = 0.8;
+/// The time between two looks at a window that was put somewhere (`put`).
+const PUT_LOOK: f64 = 0.04;
+
+/// The window server's id of a window Accessibility gave. None when this macOS does not say.
+unsafe fn window_id(window: Id) -> Option<u32> {
+    let ask = std::mem::transmute::<*mut c_void, WindowOfElement>(private_function("_AXUIElementGetWindow")?);
+    let mut id = 0u32;
+    if ask(window, &mut id) == 0 && id != 0 { Some(id) } else { None }
+}
+
+/// Whether an element says yes to a yes-or-no attribute (AXFullScreen, AXMinimized).
+unsafe fn ax_is(element: Id, name: &str) -> bool {
+    ax_get(element, name)
+        .is_some_and(|value| CFGetTypeID(value.0) == CFBooleanGetTypeID() && CFBooleanGetValue(value.0) != 0)
+}
+
+fn middle_on(screen: &Rect, frame: &Rect) -> bool {
+    holds(screen, frame.origin.x + frame.size.width / 2.0, frame.origin.y + frame.size.height / 2.0)
+}
+
+fn same_frame(a: &Rect, b: &Rect) -> bool {
+    (a.origin.x - b.origin.x).abs() < 3.0 && (a.origin.y - b.origin.y).abs() < 3.0
+        && (a.size.width - b.size.width).abs() < 3.0 && (a.size.height - b.size.height).abs() < 3.0
+}
+
+/// Whether Accessibility calls it a window. An app lists more than that among
+/// its windows: Finder its desktop on every display, a scroll area (seen).
+unsafe fn is_window(window: Id) -> bool {
+    ax_text(window, "AXRole").is_some_and(|role| role == "AXWindow")
+}
+
+/// A window that can be moved: a window, whose place can be set. One in full
+/// screen cannot until it is out (`unfold`).
+unsafe fn movable(window: Id) -> bool {
+    let name = Cf(cf_string("AXPosition"));
+    let mut settable = 0u8;
+    is_window(window) && AXUIElementIsAttributeSettable(window, name.0, &mut settable) == 0 && settable != 0
+}
+
+/// The Agent screen shows its desktop. A window in full screen there has a
+/// Space of its own, and a window put onto the Agent screen meanwhile lands
+/// on the desktop behind it, on show nowhere (seen). So a window of the
+/// agent's apps, or of an app lent to it, that is in full screen there is
+/// brought out first.
+unsafe fn desktop_up(display: u32) {
+    let bounds = CGDisplayBounds(display);
+    let mut theirs: Vec<i32> = started_apps().iter()
+        .filter(|app| alive(&app.process) && app.stage != Stage::WithYou).map(|app| app.process.pid).collect();
+    theirs.extend(lent_now());
+    for pid in theirs {
+        for window in app_windows(pid) {
+            if ax_is(window.0, "AXFullScreen") && ax_frame(window.0).is_some_and(|frame| middle_on(&bounds, &frame)) {
+                unfold(window.0);
+            }
+        }
+    }
+}
+
+/// A window in full screen has a Space of its own and one in the Dock has no
+/// place: neither can be moved. It is brought out first, and waited for: it
+/// is out when the window server's list has it at the place the app says,
+/// no longer the whole screen, for three looks one after the other. (Its way
+/// out is drawn for most of a second, and a place set meanwhile is lost: seen.)
+unsafe fn unfold(window: Id) {
+    for folded in ["AXFullScreen", "AXMinimized"] {
+        if !ax_is(window, folded) {
+            continue;
+        }
+        let filled = ax_frame(window); // in full screen: the whole screen
+        ax_set(window, folded, FALSE);
+        let id = window_id(window);
+        let late = Instant::now() + Duration::from_secs_f64(UNFOLD_WAIT);
+        let (mut was, mut stays) = (None::<Rect>, 0);
+        while Instant::now() < late {
+            sleep(0.1);
+            let now = ax_frame(window);
+            let out = !ax_is(window, folded) && match (&now, id) {
+                (Some(now), Some(id)) => windows_on_screen().iter().any(|w| w.id == id && same_frame(&w.frame, now)),
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            let moved_out = folded != "AXFullScreen"
+                || !matches!((&now, &filled), (Some(now), Some(filled)) if same_frame(now, filled));
+            let still = matches!((&was, &now), (Some(a), Some(b)) if same_frame(a, b));
+            stays = if out && moved_out && still { stays + 1 } else { 0 };
+            if stays >= 3 {
+                break;
+            }
+            was = now;
+        }
+    }
+}
+
+/// Put a window at a place, with a size when one is given, and read it back
+/// until it stays: true when it is at the place. The size is set on both
+/// sides of the move. Before it, as a size set right after a jump to another
+/// screen does not hold: the app takes the size it had when it jumped back
+/// (seen with TextEdit: 574 wide asked, 586 as before a moment later). After
+/// it, as a size is cut to the screen the window is on, so a window can only
+/// grow for a bigger screen once it is there. Then the place again, which
+/// the size may have shifted. It is there when two looks PUT_LOOK apart both
+/// find it so; until then it is set again, for PUT_WAIT at the longest. An
+/// app that keeps to a size of its own keeps it: the place alone decides.
+unsafe fn put(window: Id, to: Point, size: Option<Size>) -> bool {
+    let at = Cf(AXValueCreate(AX_POINT, &to as *const Point as *const c_void));
+    let wanted = size.map(|size| Cf(AXValueCreate(AX_SIZE, &size as *const Size as *const c_void)));
+    let set = || {
+        if let Some(wanted) = &wanted {
+            ax_set(window, "AXSize", wanted.0);
+        }
+        ax_set(window, "AXPosition", at.0);
+        if let Some(wanted) = &wanted {
+            ax_set(window, "AXSize", wanted.0);
+            ax_set(window, "AXPosition", at.0);
+        }
+    };
+    let late = Instant::now() + Duration::from_secs_f64(PUT_WAIT);
+    let mut stays = 0;
+    set();
+    loop {
+        sleep(PUT_LOOK);
+        let now = ax_frame(window);
+        let there = now.is_some_and(|now| (now.origin.x - to.x).abs() < 3.0 && (now.origin.y - to.y).abs() < 3.0);
+        let fits = now.is_some_and(|now| size.is_none_or(|size| {
+            (now.size.width - size.width).abs() < 3.0 && (now.size.height - size.height).abs() < 3.0
+        }));
+        if there && fits {
+            stays += 1;
+            if stays >= 2 {
+                return true;
+            }
+            continue;
+        }
+        stays = 0;
+        if Instant::now() >= late {
+            return there;
+        }
+        set();
+    }
+}
+
+/// One window of an exchange: the window (kept by the one who asks), its id
+/// in the window server's list when this macOS gives it, and the place and
+/// the size it is to get.
+struct Move {
+    window: Id,
+    id: Option<u32>,
+    to: Point,
+    size: Option<Size>,
+}
+
+/// Put every window of the app `pid` at its place, and look at the window
+/// server's list until each is where `arrived` wants it: on show there. One
+/// that is on show nowhere counts by the place its app says, unless `on_show`
+/// asks for it on show: on a screen of yours the desktop may not be up (an
+/// app of yours in full screen), and a macOS may give no ids. Those that are
+/// not there are put again, round after round, for EXCHANGE_WAIT at the
+/// longest: a window on its way between two Spaces takes no place until it
+/// is through. From the second round on the app is hidden while its window
+/// is put, and shown again: an app may keep its window on the screen it is
+/// on, and then it stops at that screen's edge (seen with VLC, whose window
+/// would not go up from the Agent screen to a screen above it); a hidden
+/// window is on no screen, and goes. Then every window has to be there still
+/// a moment later. Gives the windows that did not arrive, by their number in
+/// `moves`: none when all went well.
+unsafe fn put_all(pid: i32, moves: &[Move], arrived: &dyn Fn(&Rect) -> bool, on_show: bool) -> Vec<usize> {
+    let late = Instant::now() + Duration::from_secs_f64(EXCHANGE_WAIT);
+    let missing_now = |among: &[usize]| -> Vec<usize> {
+        let listed = windows_on_screen();
+        among.iter().copied().filter(|&n| {
+            let shown = moves[n].id.and_then(|id| listed.iter().find(|w| w.id == id));
+            let there = match shown {
+                Some(shown) => arrived(&shown.frame),
+                None => !(on_show && moves[n].id.is_some()) && ax_frame(moves[n].window).is_some_and(|frame| arrived(&frame)),
+            };
+            !there
+        }).collect()
+    };
+    let all: Vec<usize> = (0..moves.len()).collect();
+    let mut missing = all.clone();
+    let mut rounds = 0;
+    loop {
+        let hidden = rounds > 0 && !missing.is_empty();
+        if hidden {
+            hide_app(pid);
+            sleep(0.3);
+        }
+        for &n in &missing {
+            put(moves[n].window, moves[n].to, moves[n].size);
+        }
+        if hidden {
+            show_app(pid);
+            sleep(0.3);
+        }
+        rounds += 1;
+        let round = Instant::now() + Duration::from_secs_f64(EXCHANGE_ROUND);
+        loop {
+            missing = missing_now(&all);
+            if missing.is_empty() || Instant::now() >= round {
+                break;
+            }
+            sleep(0.05);
+        }
+        if missing.is_empty() {
+            sleep(0.15); // and it stays: a window that jumps back is put again
+            missing = missing_now(&all);
+            if missing.is_empty() {
+                return missing;
+            }
+        }
+        if Instant::now() >= late {
+            return missing;
+        }
+    }
+}
+
+/// The screen of yours an app goes to: the one your pointer is on, else your main one.
+unsafe fn your_screen(display: u32) -> Option<Rect> {
+    let at = pointer();
+    let yours: Vec<u32> = displays().into_iter()
+        .filter(|&other| other != display && CGDisplayVendorNumber(other) != AGENT_VENDOR).collect();
+    yours.iter().find(|&&other| holds(&CGDisplayBounds(other), at.x, at.y))
+        .or(yours.iter().find(|&&other| other == CGMainDisplayID())).or(yours.first())
+        .map(|&home| CGDisplayBounds(home))
+}
+
+/// Where a window of the Agent screen goes on a screen of yours: the place it
+/// had on the Agent screen, kept inside your screen and below its menu bar,
+/// and made smaller when it does not fit there (`send_home` does the same).
+fn place_on_yours(frame: &Rect, from: &Rect, screen: &Rect) -> (Point, Option<Size>) {
+    let room = Size { width: screen.size.width - 20.0, height: screen.size.height - MENU_BAR - 20.0 };
+    let size = Size { width: frame.size.width.min(room.width), height: frame.size.height.min(room.height) };
+    let cut = size.width != frame.size.width || size.height != frame.size.height;
+    let to = Point {
+        x: (screen.origin.x + frame.origin.x - from.origin.x).min(screen.origin.x + screen.size.width - size.width - 10.0)
+            .max(screen.origin.x + 10.0),
+        y: (screen.origin.y + frame.origin.y - from.origin.y).min(screen.origin.y + screen.size.height - size.height - 10.0)
+            .max(screen.origin.y + MENU_BAR),
+    };
+    (to, cut.then_some(size))
+}
+
+/// The windows of an app that are on the Agent screen and can be moved, each
+/// brought out of full screen or out of the Dock first, with its place.
+/// Only those: of an app of yours, a window on your own screen is not touched.
+unsafe fn movable_here(pid: i32, bounds: &Rect) -> Vec<(Cf, Rect)> {
+    let mut here = Vec::new();
+    for round in 0..3 {
+        for window in app_windows(pid) {
+            if !ax_frame(window.0).is_some_and(|frame| middle_on(bounds, &frame)) || !is_window(window.0) {
+                continue;
+            }
+            unfold(window.0);
+            if let Some(frame) = ax_frame(window.0).filter(|frame| middle_on(bounds, frame) && movable(window.0)) {
+                here.push((window, frame));
+            }
+        }
+        // An app that is busy gives no list for a moment: asked again while the window server shows a window of it here.
+        let shows = windows_on_screen().iter().any(|w| w.pid == pid && w.layer == 0 && real(w) && middle_on(bounds, &w.frame));
+        if !here.is_empty() || !shows || round == 2 {
+            break;
+        }
+        sleep(0.3);
+    }
+    here
+}
+
+/// The order `send`: the app `pid` of the Agent screen goes to your screen
+/// with every window it has here. One this program started is yours to work
+/// in until the order `back`: the keeper and the watcher leave it alone
+/// meanwhile (Stage::WithYou), and the answer is "sent" and how many windows
+/// went. One of yours that was lent to the agent goes back where it was on
+/// your screen and is lent no longer: the answer is "returned" and how many.
+/// It is not brought in front: the one who asked does that.
+unsafe fn send_away(display: u32, pid: i32) -> Res<String> {
+    let _round = ROUND.lock().unwrap_or_else(|broken| broken.into_inner());
+    let Some(process) = process(pid) else { return Err(format!("process {pid} has ended")) };
+    let started = started_apps().into_iter().rev().find(|app| app.process == process);
+    let lent = LENT.lock().unwrap().contains(&process);
+    if started.is_none() && !lent {
+        return Err(format!("process {pid} is no app on the Agent screen"));
+    }
+    if AWAY.lock().unwrap().iter().any(|away| away.process == process) {
+        return Err(format!("{} is on your screen already", app_name(pid)));
+    }
+    if AXIsProcessTrusted() == 0 {
+        return Err("Accessibility is not allowed for the Agent screen program: it cannot move a window".to_string());
+    }
+    let name = started.as_ref().map(|app| app.name.clone()).unwrap_or_else(|| app_name(pid));
+    if started.as_ref().is_some_and(|app| matches!(app.stage, Stage::Starting | Stage::Hidden)) {
+        return Err(format!("{name} has no window yet"));
+    }
+    let Some(screen) = your_screen(display) else { return Err("there is no screen of yours to send it to".to_string()) };
+    let bounds = CGDisplayBounds(display);
+    if started.is_some() {
+        show_app(pid); // one that was hidden because it came in front: it is wanted in front now
+    }
+    let windows = movable_here(pid, &bounds);
+    if windows.is_empty() {
+        return Err(format!("{name} has no window on the Agent screen"));
+    }
+    if started.is_some() {
+        set_stage(pid, Stage::WithYou);
+    }
+    let lent_homes = HOMES.lock().unwrap().clone();
+    let moves: Vec<Move> = windows.iter().map(|(window, frame)| {
+        let id = window_id(window.0);
+        // a window that was yours before it was lent goes where it was on your screen
+        let home = id.and_then(|id| lent_homes.iter().find(|(known, _)| *known == id).map(|(_, home)| *home));
+        let (to, size) = match home {
+            Some(home) => (home.origin, Some(home.size)),
+            None => place_on_yours(frame, &bounds, &screen),
+        };
+        Move { window: window.0, id, to, size }
+    }).collect();
+    let yours = your_screens();
+    let stuck = put_all(pid, &moves, &|frame| yours.iter().any(|screen| middle_on(screen, frame)), false);
+    if !stuck.is_empty() {
+        // Nothing half way: every window is put where it was.
+        let back: Vec<Move> = windows.iter().zip(&moves).map(|((window, frame), went)| {
+            Move { window: window.0, id: went.id, to: frame.origin, size: Some(frame.size) }
+        }).collect();
+        put_all(pid, &back, &|frame| middle_on(&bounds, frame), false);
+        if started.is_some() {
+            set_stage(pid, Stage::Shown);
+        }
+        expect_window();
+        eprintln!("{name} (process {pid}): {} of its {} window(s) would not move to your screen", stuck.len(), moves.len());
+        return Err(format!("a window of {name} would not move to your screen: it is on the Agent screen as before"));
+    }
+    let went: Vec<u32> = moves.iter().filter_map(|went| went.id).collect();
+    if started.is_none() {
+        // Yours again: the loan of this app ends here, and its places on your screen need no keeping.
+        LENT.lock().unwrap().retain(|other| *other != process);
+        HOMES.lock().unwrap().retain(|(id, _)| !went.contains(id));
+        eprintln!("{name} (process {pid}) was lent to the agent: it is back on your screen, {} window(s)", moves.len());
+        return Ok(format!("returned {}", moves.len()));
+    }
+    let kept = windows.iter().zip(&moves)
+        .map(|((window, frame), went)| SentWindow { window: CFRetain(window.0) as usize, id: went.id, home: *frame }).collect();
+    AWAY.lock().unwrap().push(Away { process, windows: kept });
+    eprintln!("{name} (process {pid}) was sent to your screen: {} window(s), until it is taken back", moves.len());
+    Ok(format!("sent {}", moves.len()))
+}
+
+/// The keeper's round for an app that is with you: a window of it that comes
+/// up on the Agent screen meanwhile (an app opens a window where its last one
+/// was) follows it to your screen, where you can reach it.
+unsafe fn follow_away(display: u32, pid: i32, windows: &[Window]) {
+    let bounds = CGDisplayBounds(display);
+    if !windows.iter().any(|w| w.pid == pid && w.layer == 0 && real(w) && middle_on(&bounds, &w.frame)) {
+        return;
+    }
+    let Some(screen) = your_screen(display) else { return };
+    for window in app_windows(pid) {
+        if let Some(frame) = ax_frame(window.0).filter(|frame| middle_on(&bounds, frame) && movable(window.0)) {
+            let (to, size) = place_on_yours(&frame, &bounds, &screen);
+            put(window.0, to, size);
+        }
+    }
+}
+
+/// The order `back`: the app `pid` that was sent to you comes back onto the
+/// Agent screen. A window that went comes back to the place and the size it
+/// had here, and one the app opened on your screen meanwhile comes too, to
+/// a free place. The app is the agent's again from here (Stage::Shown: the
+/// keeper and the watcher have it back). Gives how many windows came, or
+/// "gone" when it has ended. An app that is not away is no error: there is
+/// nothing to do.
+unsafe fn come_back(display: u32, pid: i32) -> Res<String> {
+    let _round = ROUND.lock().unwrap_or_else(|broken| broken.into_inner());
+    let away = {
+        let mut all = AWAY.lock().unwrap();
+        match all.iter().position(|away| away.process.pid == pid) {
+            Some(n) => all.remove(n),
+            None => return Ok("back 0".to_string()),
+        }
+    };
+    let kept: Vec<(Cf, Option<u32>, Rect)> = away.windows.iter()
+        .map(|known| (Cf(known.window as Id), known.id, known.home)).collect(); // let go of when this ends
+    if !alive(&away.process) {
+        return Ok("back gone".to_string());
+    }
+    let name = started_apps().into_iter().rev().find(|app| app.process == away.process)
+        .map(|app| app.name).unwrap_or_else(|| app_name(pid));
+    let bounds = CGDisplayBounds(display);
+    show_app(pid); // one you hid meanwhile: it comes out, and its windows can be told
+    desktop_up(display);
+    let ours: Vec<i32> = started_apps().iter().map(|app| app.process.pid).collect();
+    let mut taken: Vec<Rect> = windows_on_screen().iter()
+        .filter(|w| w.layer == 0 && ours.contains(&w.pid) && real(w) && middle_on(&bounds, &w.frame)).map(|w| w.frame).collect();
+    let mut moves: Vec<Move> = Vec::new();
+    // The windows that went, each back to the place and the size it had here. One you closed has no place.
+    for (window, id, home) in &kept {
+        unfold(window.0); // you may have put it in full screen, or in the Dock
+        let Some(frame) = ax_frame(window.0) else { continue };
+        if !middle_on(&bounds, &frame) {
+            moves.push(Move { window: window.0, id: *id, to: home.origin, size: Some(home.size) });
+        }
+    }
+    // The ones it opened while it was with you, as far as Accessibility lists them now: each to a free
+    // place here, made smaller when it does not fit. (One it lists later, the keeper brings.)
+    let listed = app_windows(pid);
+    for window in &listed {
+        let id = window_id(window.0);
+        if kept.iter().any(|(known, known_id, _)| (id.is_some() && *known_id == id) || CFEqual(known.0, window.0) != 0)
+            || !is_window(window.0) {
+            continue;
+        }
+        unfold(window.0);
+        let Some(frame) = ax_frame(window.0) else { continue };
+        if middle_on(&bounds, &frame) || !movable(window.0) {
+            continue; // here already, or no window that moves
+        }
+        let room = Size { width: bounds.size.width - 40.0, height: bounds.size.height - MENU_BAR - 34.0 };
+        let size = Size { width: frame.size.width.min(room.width), height: frame.size.height.min(room.height) };
+        let cut = size.width != frame.size.width || size.height != frame.size.height;
+        let to = free_place(&bounds, size, &taken);
+        taken.push(Rect { origin: to, size });
+        moves.push(Move { window: window.0, id, to, size: cut.then_some(size) });
+    }
+    let stuck = put_all(pid, &moves, &|frame| middle_on(&bounds, frame), true);
+    set_stage(pid, Stage::Shown); // from here the keeper moves what is still on your screen, every round
+    raise(pid); // on top of the others here, as the app the agent was working in
+    expect_window();
+    if !stuck.is_empty() {
+        return Err(format!("{} window(s) of {name} would not come back onto the Agent screen", stuck.len()));
+    }
+    eprintln!("{name} (process {pid}) is back on the Agent screen: {} window(s)", moves.len());
+    Ok(format!("back {}", moves.len()))
+}
+
+/// The order `take`: the window `id` of an app of yours, on your screen,
+/// comes onto the Agent screen, to a free place there (made smaller when it
+/// does not fit), and its app is lent to the agent as `lend` lends: its place
+/// on your screen is kept, and it goes back there when the loan ends
+/// (`send_home`, or the order `send`). Gives the lent apps' process ids.
+unsafe fn take_window(display: u32, id: u32) -> Res<String> {
+    let _round = ROUND.lock().unwrap_or_else(|broken| broken.into_inner());
+    let before = windows_on_screen();
+    let Some(wanted) = before.iter().copied().find(|w| w.id == id) else {
+        return Err(format!("window {id} is not on show"));
+    };
+    let pid = wanted.pid;
+    let ours: Vec<i32> = started_apps().iter().map(|app| app.process.pid).collect();
+    if ours.contains(&pid) || pid == std::process::id() as i32
+        || descendants(&ours).into_iter().chain(helpers(&ours)).any(|theirs| theirs == pid) {
+        return Err(format!("window {id} is of an app on the Agent screen already"));
+    }
+    if AXIsProcessTrusted() == 0 {
+        return Err("Accessibility is not allowed for the Agent screen program: it cannot move a window".to_string());
+    }
+    let name = app_name(pid);
+    let bounds = CGDisplayBounds(display);
+    let app = ax_app(pid);
+    // by its id, and where this macOS gives none, by its place; an app that is busy gives no list for a moment
+    let (mut listed, mut found) = (Vec::new(), None);
+    for round in 0..4 {
+        listed = ax_list(app.0, "AXWindows");
+        found = listed.iter().position(|window| window_id(window.0) == Some(id))
+            .or_else(|| listed.iter().position(|window| window_id(window.0).is_none()
+                && ax_frame(window.0).is_some_and(|frame| same_frame(&frame, &wanted.frame))));
+        if found.is_some() || round == 3 {
+            break;
+        }
+        sleep(0.3);
+    }
+    let Some(window) = found.map(|n| &listed[n]) else {
+        return Err(format!("{name} does not give its window to Accessibility: it cannot be moved"));
+    };
+    if !is_window(window.0) {
+        return Err(format!("that window of {name} cannot be moved"));
+    }
+    unfold(window.0);
+    if !movable(window.0) {
+        return Err(format!("that window of {name} cannot be moved"));
+    }
+    desktop_up(display);
+    let Some(frame) = ax_frame(window.0) else { return Err(format!("{name} does not say where its window is")) };
+    if middle_on(&bounds, &frame) {
+        return Err(format!("that window of {name} is on the Agent screen already"));
+    }
+    let room = Size { width: bounds.size.width - 40.0, height: bounds.size.height - MENU_BAR - 34.0 };
+    let size = Size { width: frame.size.width.min(room.width), height: frame.size.height.min(room.height) };
+    let cut = size.width != frame.size.width || size.height != frame.size.height;
+    let taken: Vec<Rect> = before.iter()
+        .filter(|w| w.layer == 0 && real(w) && middle_on(&bounds, &w.frame)).map(|w| w.frame).collect();
+    let to = free_place(&bounds, size, &taken);
+    // As a command you allowed (`hold`): the window's place on your screen is kept by `lend`.
+    let mut seen = before.clone();
+    if let Some(known) = seen.iter_mut().find(|w| w.id == id) {
+        known.frame = frame; // where it is now it is out of full screen or out of the Dock
+    }
+    *HOLD.lock().unwrap() = Some((Instant::now(), seen));
+    let there = put_all(pid, &[Move { window: window.0, id: Some(id), to, size: cut.then_some(size) }],
+                        &|frame| middle_on(&bounds, frame), true).is_empty();
+    let lent = if there { lend(display) } else { Vec::new() };
+    if !lent.contains(&pid) {
+        // Not on show on the Agent screen: it goes back where it was, and nothing is lent that was not before.
+        *HOLD.lock().unwrap() = None;
+        let yours = your_screens();
+        put_all(pid, &[Move { window: window.0, id: Some(id), to: frame.origin, size: Some(frame.size) }],
+                &|frame| yours.iter().any(|screen| middle_on(screen, frame)), false);
+        return Err(format!("the window of {name} would not move onto the Agent screen: it is on your screen as before"));
+    }
+    eprintln!("{name} (process {pid}) is lent to the agent: its window {id} is on the Agent screen");
+    Ok(format!("lent {}", lent.iter().map(|pid| pid.to_string()).collect::<Vec<_>>().join(" ")))
+}
+
 /// Remember something the watcher saw.
 fn saw(what: String) {
     let mut seen = SEEN.lock().unwrap();
@@ -2346,8 +2916,8 @@ unsafe fn look() {
     let (front, keyboard) = (front_process(), keyboard_process());
     for app in started_apps() {
         let pid = app.process.pid;
-        if !alive(&app.process) {
-            continue;
+        if !alive(&app.process) || app.stage == Stage::WithYou {
+            continue; // with you (`send_away`), in front is where it should be
         }
         if front == Some(pid) {
             saw(format!("{} was the front app", app.name));
@@ -2400,6 +2970,9 @@ fn watch(display: u32) {
         }
         unsafe {
             let pool = objc_autoreleasePoolPush();
+            // Not while an app changes screens (`send_away`, `come_back`, `take_window`): a round
+            // that began before would move its windows back.
+            let _round = ROUND.lock().unwrap_or_else(|broken| broken.into_inner());
             let windows = windows_on_screen();
             if read_groups() {
                 expect_window(); // a command of the agent's shell has started: what it opens is seen at once
@@ -2445,6 +3018,7 @@ unsafe fn process_state(app: &App) -> String {
         (true, Stage::Shown) => "still running".to_string(),
         (true, Stage::Returning) => "still running, hidden for a moment: it came in front of your apps".to_string(),
         (true, Stage::Withdrawn) => "still running, hidden: it came in front of your apps".to_string(),
+        (true, Stage::WithYou) => "still running, on your screen: it was sent to you".to_string(),
         (true, _) => "still running, hidden: it has made no window".to_string(),
     }
 }
@@ -3752,6 +4326,17 @@ fn send(kind: &str, data: &[u8]) -> bool {
 ///                        those before (LENT). Answer: "ok lent" and their ids.
 ///   give_back            every loan ends: the lent windows go back to your
 ///                        screen, where they were. Answer: "ok given back".
+///   send <pid>           an app on the Agent screen goes to your screen with
+///                        every window it has here, and is yours until `back`
+///                        (`send_away`). Answer: "ok sent" and how many windows;
+///                        for an app of yours that was lent, which is lent no
+///                        longer, "ok returned" and how many.
+///   back <pid>           it comes back, each window where it was
+///                        (`come_back`). Answer: "ok back" and how many, or
+///                        "ok back gone" when it has ended.
+///   take <window id>     a window of an app of yours comes onto the Agent
+///                        screen and its app is lent to the agent
+///                        (`take_window`). Answer: "ok lent" and the lent apps' ids.
 ///
 /// The pictures have no mouse in them: the other program draws the agent's
 /// mouse into what it shows (AutoCua/agent_screen/mac/service.py).
@@ -3847,9 +4432,27 @@ unsafe fn serve(frames: &Arc<Frames>) -> Res<()> {
             Ok(format!("lent {}", lent.iter().map(|pid| pid.to_string()).collect::<Vec<_>>().join(" ")))
         } else if line.trim() == "give_back" {
             *HOLD.lock().unwrap() = None;
+            for pid in lent_now() {
+                let _ = send_away(frames.display, pid); // checked, and put again when it does not go at once
+            }
             LENT.lock().unwrap().clear();
             expect_window(); // the keeper looks every 10 ms for a second: the windows go back at once
             Ok("given back".to_string())
+        } else if let Some(pid) = line.strip_prefix("send ") {
+            match pid.trim().parse::<i32>() {
+                Ok(pid) => send_away(frames.display, pid),
+                Err(_) => Err("the order send takes the process id of an app on the Agent screen".to_string()),
+            }
+        } else if let Some(pid) = line.strip_prefix("back ") {
+            match pid.trim().parse::<i32>() {
+                Ok(pid) => come_back(frames.display, pid),
+                Err(_) => Err("the order back takes the process id of an app that was sent".to_string()),
+            }
+        } else if let Some(id) = line.strip_prefix("take ") {
+            match id.trim().parse::<u32>() {
+                Ok(id) => take_window(frames.display, id),
+                Err(_) => Err("the order take takes the id of a window on your screen".to_string()),
+            }
         } else if line.trim() == "apps" {
             // By id and birth (`alive`): a later process that macOS gave an ended app's id is not one.
             let running: Vec<String> =
