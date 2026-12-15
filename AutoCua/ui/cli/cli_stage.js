@@ -233,6 +233,10 @@
     var pendingHistory = null;    // a reopened chat's rows, waiting for its terminal (cliCoderHistory)
     var runEnded = true;          // the latest run's ending (answer / stop) is already printed
     var runChat = null;           // the chat a running command was sent in
+    // Coder mode's question to you (cliCoderAsk): the card whose run waits for your answer,
+    // and a choice's question, kept back while the pop-up shows it: it goes into the chat
+    // with your answer (askOver), as the pop-up's goes up into the ask box.
+    var askCard = null, heldAsk = '';
 
     // Your message as the chat's bubble: its text in .cc-user-text, the part that
     // scrolls once it is longer than four lines (coder_card.css).
@@ -241,6 +245,24 @@
     }
     function printUser(card, text) {
         card.print('<div class="cc-user-text">' + esc(text) + '</div>', 'cc-user', 'html');
+    }
+
+    // The question is over (answered, or the run stopped): a choice's question goes into the
+    // chat now, then your answer, if one came. Gives the card whose run waited for it.
+    function askOver(answer, card) {
+        var waited = askCard;
+        card = card || waited;
+        askCard = null;
+        if (card && heldAsk) card.print(heldAsk, 'cc-answer cc-fresh md', 'typehtml');
+        heldAsk = '';
+        if (card && answer) printUser(card, answer);
+        return waited;
+    }
+    // The question a run was left on (its chat's last, waiting): the last one, with no answer.
+    function leftAsk(x) {
+        var asks = (x && x.status === 'waiting' && Array.isArray(x.asks)) ? x.asks : [];
+        var a = asks[asks.length - 1];
+        return (a && a.answer_html == null && a.answer_text == null) ? a : null;
     }
 
     // A fresh chat says hello on its live line, written there at once (owner,
@@ -269,15 +291,27 @@
         else if (card.botEnd) card.botEnd();
     }
 
-    // A reopened chat: each run's request as your message and its done message as the
-    // answer under it (Markdown already rendered by markdown.py), all at once. None: hello.
+    // A reopened chat: each run's request as your message, its questions to you and your
+    // answers (Coder mode's ask_user, user_choice), and its done message as the answer
+    // under them (Markdown already rendered by markdown.py), all at once. None: hello.
+    // The question the chat's last run was left on is asked again (chat.js -> cliCoderAsk):
+    // a choice's in the pop-up, so not here; ask_user's here, the chat box open for the
+    // answer. That run has no ending of its own: the answer is the next request.
     function fillHistory(card, rows) {
         if (!card || !card.clear) return;
         card.clear();
         if (!rows || !rows.length) { greet(card); return; }
-        rows.forEach(function (x) {
+        rows.forEach(function (x, i) {
             x = x || {};
             if (x.task) printUser(card, x.task);
+            var left = i === rows.length - 1 ? leftAsk(x) : null;
+            (Array.isArray(x.asks) ? x.asks : []).forEach(function (a) {
+                if (!a || (a === left && (a.options_html || []).length)) return;
+                if (a.question_html) card.print(String(a.question_html), 'cc-answer md', 'html');
+                if (a.answer_html != null) card.print('<div class="cc-user-text">' + a.answer_html + '</div>', 'cc-user', 'html');
+                else if (a.answer_text != null) printUser(card, a.answer_text);
+            });
+            if (left) return;
             var answer = x.answer_html || x.done_html;
             var cls = 'cc-answer' + ((x.status || 'success') === 'success' ? '' : ' is-ended');
             if (answer) card.print(String(answer), cls + ' md', 'html');
@@ -427,6 +461,8 @@
         document.addEventListener('chat:new', function () {
             pendingHistory = null;                         // fresh chat — nothing to fill in
             runChat = null;
+            askCard = null;                                // a question waiting went with the old chat
+            heldAsk = '';
             boxes.clear(); boxSubagents.clear();             // the coders' boxes went with the old chat
             if (!coderPinned) {
                 // a Coder run's card still on the stage belongs to the old chat (a
@@ -491,6 +527,7 @@
                 // the next run with all of it still there (it is the chat's).
                 if (coderPinned) {
                     var ended = cards.get(taskId);
+                    if (askCard && askCard === ended) askOver('');   // its question, never answered
                     // only the run your message on screen started answers here (another
                     // chat's run, or a Computer use coder, just goes back to waiting)
                     if (isCoderCard(ended) && !runEnded) printAnswer(ended, status, summary, summaryHtml);
@@ -564,6 +601,8 @@
         // in this terminal is left as it is.
         window.cliCoderHistory = function (exchanges) {
             var rows = Array.isArray(exchanges) ? exchanges : [];
+            askCard = null;                               // a question of the chat left is not this chat's
+            heldAsk = '';
             if (cards.size) {
                 // a run is going: its own chat keeps it as it is; another chat's rows
                 // wait for its end, then take a fresh terminal (demote)
@@ -578,6 +617,38 @@
             else pendingHistory = rows;
         };
 
+        // Coder mode's question (ask_user, user_choice: ui/service.py start_coder ask_coder),
+        // asked as the browser agent's are (popup.tsx showUserChoice): a choice in the pop-up
+        // above the chat box, its question kept back till it is answered; ask_user's question
+        // in the chat at once, the chat box open for the answer (chat_input.js chatAnswerOpen).
+        // Meanwhile the run's live line says it waits for your reply (coder_card.js askWait),
+        // with no time limit. `saved`: a reopened chat's run was left on it (chat.js): no run
+        // waits, the answer is the chat's next request (cliCoderSend), and ask_user's question
+        // is in the chat already (fillHistory).
+        window.cliCoderAsk = function (box) {
+            box = box || {};
+            var options = (Array.isArray(box.options) ? box.options : []).filter(function (o) { return String(o || '').trim() !== ''; });
+            var question = String(box.question || '');
+            var card = (coderPinned && !box.saved && !runEnded) ? liveCoderCard() : null;
+            askOver('');                                   // one question at a time
+            if (options.length) heldAsk = question;
+            if (card) {
+                askCard = card;
+                if (!options.length && question.trim()) card.print(question, 'cc-answer cc-fresh md', 'typehtml');
+                if (card.askWait) card.askWait(true);
+            }
+            if (window.showUserChoice) window.showUserChoice(box);
+        };
+        // Your answer, from the pop-up (popup.tsx 'userchoice:submit') or sent from the chat
+        // box (chat_input.js sendAnswer): under the question, and the run goes on.
+        function answered(text) {
+            var card = askOver(String(text || '').trim());
+            if (card && card.askWait) card.askWait(false);
+            if (card && card.toEnd) card.toEnd();
+        }
+        document.addEventListener('userchoice:submit', function (e) { if (askCard) answered((e.detail || {}).text); });
+        window.cliCoderAnswer = function (text) { if (askCard) answered(text); };
+
         // Coder: your message, the chat's next line the moment you send it
         // (chat_input.js); its run follows under it.
         window.cliCoderSend = function (text) {
@@ -587,6 +658,7 @@
             var card = currentCard();
             if (!card) return;
             if (card.leaveTyping) card.leaveTyping();
+            askOver('', card);                         // a reopened chat's choice (cliCoderAsk): its question, then this
             if (card.print && String(text || '').trim()) printUser(card, text);
             if (card.botReserve) card.botReserve();    // room for the run's bot, before it comes
             if (card.toEnd) card.toEnd();              // the chat glides down to it
@@ -607,6 +679,7 @@
         // again at once; the run's own late end finds no card.
         window.cliCoderStop = function () {
             if (!coderPinned) return;
+            askOver('');                               // a question it waited on, never answered
             var ids = Array.from(cards.keys());
             if (!ids.length) {
                 if (runEnded) return;

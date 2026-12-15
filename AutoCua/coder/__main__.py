@@ -16,6 +16,9 @@ it after every step, so a chat remembers its earlier requests), --request-no
 (which request of the chat this is) and --report-usage (each call's token
 usage, for the memory bar). With stdout read by the app (not a terminal),
 the usage and the todo list go up as marker lines the controller takes off.
+Coder mode adds --user-tools: the coder may ask the user (ask_user,
+user_choice), the question going up as a marker line and the answer coming
+down stdin.
 The API key comes in --api_key or in the AutoCua_CODER_API_KEY environment
 variable; without either the provider falls back to .env and the app's
 saved key.
@@ -74,6 +77,30 @@ def _write_result(path, task, summary, status):
         traceback.print_exc()
 
 
+def _answer_pipe():
+    """Coder mode's answers come down stdin (the controllers' _answer_coder): the pipe is kept for ask_user
+    alone and this process's stdin becomes the null device, as the app's own is (ui/service.py
+    _keep_shell_pipe), so a command the coder runs never waits on the pipe or reads an answer. If the copy
+    fails, ask_user reads stdin itself."""
+    try:
+        fd = sys.stdin.fileno()
+        answers = os.fdopen(os.dup(fd), "rb")
+        null = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(null, fd)
+    except (AttributeError, OSError, ValueError):
+        return sys.stdin.buffer if sys.stdin else None
+    os.close(null)
+    if os.name == "nt":
+        # Children get Windows' own stdin handle, which dup2 moves only in a console Python.
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.SetStdHandle.argtypes = (wintypes.DWORD, wintypes.HANDLE)
+        kernel32.SetStdHandle(-10 & 0xFFFFFFFF, msvcrt.get_osfhandle(fd))   # STD_INPUT_HANDLE
+    return answers
+
+
 def main():
     parser = argparse.ArgumentParser(description="Coder - the coding agent, as a child process")
     parser.add_argument("--task", type=str, required=True,
@@ -96,6 +123,10 @@ def main():
                         help="Which request of the chat this is (1 = first)")
     parser.add_argument("--history", type=str, default=None,
                         help="The chat's history file: seeded from, rewritten after every step")
+    # The app's Coder mode: the coder may ask the user (ask_user, user_choice).
+    parser.add_argument("--user-tools", action="store_true", default=False,
+                        help="Let the coder ask the user: the question goes up stdout, "
+                             "the answer comes down stdin (the app's Coder mode)")
     args = parser.parse_args()
 
     # Taken out of the environment once read, so the coder's own shell
@@ -108,7 +139,8 @@ def main():
         agent = AgentService(provider=args.provider, model=args.model, save_conversation=True,
                              api_key=api_key, external_terminal=not args.no_external_terminal,
                              report_usage=args.report_usage, request_no=args.request_no,
-                             history_file=args.history, ui_markers=not sys.stdout.isatty())
+                             history_file=args.history, ui_markers=not sys.stdout.isatty(),
+                             user_tools=_answer_pipe() if args.user_tools else None)
         outcome = agent.process_request(args.task)
     except KeyboardInterrupt:
         _write_result(args.result, args.task, "Stopped before the coder finished.", "partial")

@@ -299,8 +299,24 @@ fn get_thinking_params<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'p
     for info in entries(py)? {
         let info = info?;
         if matches(&info, &api_name, "effort")? {
-            let thinking = g(py, "dict")?.call1((g(py, "ADAPTIVE_THINKING")?,))?;
             let effort = g(py, "entry_value")?.call1((&info, "effort", &cli_agent))?;
+            // thinking.json's "off" and "on" (llm_manager.rs write_level puts
+            // them in the entry): "off" turns thinking off (Opus 5, Sonnet 5,
+            // Haiku 4.5); "on" is Haiku 4.5's thinking at the smallest budget,
+            // 1,024 tokens, since it takes neither adaptive thinking nor effort.
+            if effort.eq("off")? || effort.eq("on")? {
+                let thinking = PyDict::new(py);
+                if effort.eq("on")? {
+                    thinking.set_item(PyString::intern(py, "type"), PyString::intern(py, "enabled"))?;
+                    thinking.set_item(PyString::intern(py, "budget_tokens"), 1024)?;
+                } else {
+                    thinking.set_item(PyString::intern(py, "type"), PyString::intern(py, "disabled"))?;
+                }
+                let fields = PyDict::new(py);
+                fields.set_item(PyString::intern(py, "thinking"), thinking)?;
+                return Ok(fields.into_any());
+            }
+            let thinking = g(py, "dict")?.call1((g(py, "ADAPTIVE_THINKING")?,))?;
             let config = PyDict::new(py);
             config.set_item(PyString::intern(py, "effort"), effort)?;
             let fields = PyDict::new(py);

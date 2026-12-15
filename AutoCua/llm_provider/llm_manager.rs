@@ -973,6 +973,207 @@ fn drop_bundled_terminal<'py>(actions: Obj<'py>, calls: Obj<'py>, rejects: Obj<'
     Ok(PyTuple::new(py, [first.into_any(), second.into_any(), results.into_any()])?.into_any())
 }
 
+// ---------------------------------------------------------------------------
+// Thinking levels: thinking.json and the run's pick
+// ---------------------------------------------------------------------------
+
+/// Where the run's thinking level waits (set_thinking): {"provider", "model",
+/// "level"} as JSON. In the environment, so the agents' own processes (the
+/// phones', the browser's children) take it too.
+const THINKING_ENV: &str = "AutoCua_THINKING";
+
+/// The keys write_level may change in a table entry, as the table had them
+/// before its first change, per "<provider>/<model>": None where a key was
+/// not there.
+static THINKING_FIRST: PyOnceLock<Py<PyDict>> = PyOnceLock::new();
+
+/// Set once thinking.json could not be used, so that is said once.
+static THINKING_BROKEN: AtomicBool = AtomicBool::new(false);
+
+#[pyfunction]
+#[doc = "thinking.json, beside this file, as a dict: for each provider, each of\n\
+its models' thinking levels, lowest first (\"off\" turns thinking off, \"on\"\n\
+turns it on for a model that has no levels). The chat boxes' Thinking\n\
+button lists them, and resolve_model_info writes the run's into the tables."]
+fn thinking_levels(py: Python<'_>) -> PyResult<Obj<'_>> {
+    let package = g(py, "__package__")?.extract::<String>()?;
+    let init = py.import(package.as_str())?.getattr("__file__")?.extract::<String>()?;
+    let path = std::path::Path::new(&init).with_file_name("thinking.json");
+    let text = std::fs::read_to_string(&path).map_err(|e| PyRuntimeError::new_err(format!("{}: {e}", path.display())))?;
+    py.import("json")?.call_method1("loads", (text,))
+}
+
+/// A model's levels in thinking.json; None when the file, the provider or
+/// the model is not there.
+fn listed_levels(py: Python<'_>, provider: &str, model: &str) -> Option<Vec<String>> {
+    let table = thinking_levels(py).ok()?;
+    table.get_item(provider).ok()?.get_item(model).ok()?.extract::<Vec<String>>().ok()
+}
+
+#[pyfunction]
+#[pyo3(signature = (provider, model, level=None))]
+#[doc = "This run's thinking level: `level` for `model` of `provider` (the chat\n\
+box's Thinking button, or run_agent's thinking=), the lowest level that\n\
+thinks for every other model. No level (None or \"\") leaves every model on\n\
+its lowest. A level thinking.json does not list for that model is a\n\
+ValueError that names the ones it does. It waits in the environment\n\
+(AutoCua_THINKING) until resolve_model_info writes it into the tables."]
+fn set_thinking<'py>(provider: Obj<'py>, model: Obj<'py>, level: Option<Obj<'py>>) -> PyResult<()> {
+    let py = provider.py();
+    let environ = py.import("os")?.getattr("environ")?;
+    let level = match level {
+        Some(level) if level.is_truthy()? => level.str()?.to_string().trim().to_lowercase(),
+        _ => String::new(),
+    };
+    if level.is_empty() {
+        environ.call_method1("pop", (THINKING_ENV, py.None()))?;
+        return Ok(());
+    }
+    let (provider, model) = (provider.str()?.to_string(), model.str()?.to_string());
+    if let Some(levels) = listed_levels(py, &provider, &model) {
+        if !levels.contains(&level) {
+            let listed = if levels.is_empty() { "none".to_string() } else { levels.join(", ") };
+            return Err(PyValueError::new_err(format!(
+                "thinking \"{level}\" is not a level of {provider}/{model}; its levels: {listed}"
+            )));
+        }
+    }
+    let pick = PyDict::new(py);
+    pick.set_item("provider", provider)?;
+    pick.set_item("model", model)?;
+    pick.set_item("level", level)?;
+    environ.set_item(THINKING_ENV, py.import("json")?.call_method1("dumps", (pick,))?)?;
+    Ok(())
+}
+
+/// The run's pick (set_thinking) when it is for `provider`: (model, level).
+fn thinking_pick(py: Python<'_>, provider: &str) -> Option<(String, String)> {
+    let text = py.import("os").ok()?.getattr("environ").ok()?.call_method1("get", (THINKING_ENV,)).ok()?;
+    if text.is_none() {
+        return None;
+    }
+    let pick = py.import("json").ok()?.call_method1("loads", (text,)).ok()?;
+    let field = |key: &str| pick.get_item(key).ok()?.extract::<String>().ok();
+    let (picked, model, level) = (field("provider")?, field("model")?, field("level")?);
+    (picked == provider).then_some((model, level))
+}
+
+/// Writes this run's thinking level into every model of `provider`'s table
+/// (its view's MODEL_MAPPINGS), where the provider's own request code reads
+/// it, so it goes out in the request as the table's levels always did: the
+/// run's pick (set_thinking) for the picked model and every entry with its
+/// api_name, else the lowest level in thinking.json that thinks (the first
+/// that is not "off"). A model thinking.json does not list, or lists with
+/// no levels, keeps its table's own.
+fn apply_thinking(py: Python<'_>, provider: &Obj<'_>) -> PyResult<()> {
+    let Ok(name) = provider.extract::<String>() else { return Ok(()) };
+    let Ok(levels_of) = thinking_levels(py)?.get_item(&name) else { return Ok(()) };
+    let import_module = g(py, "importlib")?.getattr("import_module")?;
+    let view = import_module.call1((format!(".{name}.view"), g(py, "__package__")?))?;
+    let Ok(mappings) = view.getattr("MODEL_MAPPINGS")?.cast_into::<PyDict>() else { return Ok(()) };
+    let pick = thinking_pick(py, &name);
+    let picked_api = match &pick {
+        Some((model, _)) => match mappings.get_item(model)? {
+            Some(entry) => Some(entry.get_item("api_name")?),
+            None => None,
+        },
+        None => None,
+    };
+    for (model, entry) in mappings.iter() {
+        let Ok(entry) = entry.cast_into::<PyDict>() else { continue };
+        let Some(levels) = levels_of.get_item(&model).ok().and_then(|l| l.extract::<Vec<String>>().ok()) else { continue };
+        let Some(lowest) = levels.iter().find(|l| *l != "off").or(levels.first()) else { continue };
+        let mut level = lowest.clone();
+        if let (Some((_, wanted)), Some(api)) = (&pick, &picked_api) {
+            let same = match entry.get_item("api_name")? {
+                Some(own) => own.eq(api)?,
+                None => false,
+            };
+            if same && levels.contains(wanted) {
+                level = wanted.clone();
+            }
+        }
+        write_level(py, &name, &model.str()?.to_string(), &entry, &level)?;
+    }
+    Ok(())
+}
+
+/// One model's level written into its table entry the way its provider
+/// sends it: under the key the provider reads (thinking_level on Google,
+/// reasoning_effort on OpenAI, reasoning_config on Bedrock's Kimi and Grok,
+/// effort everywhere else) and its coder_ twin, the same, since the coder
+/// takes the same level as every other agent. "off" is "none" there, but
+/// Anthropic's own "off" (anthropic/view.rs sends thinking disabled), and
+/// Bedrock's Claude, which keeps effort low and drops its thinking. "on" (a
+/// model with no levels) is Anthropic's own "on" (Haiku: thinking at the
+/// smallest budget, which takes tool_choice auto and no sampling knobs),
+/// "medium" on Ollama, "low" elsewhere: each of them turns it on. Bedrock's
+/// Claude thinks (adaptive) at every level but off. The keys are put back
+/// as the table had them first, so a level never leaves one behind.
+fn write_level(py: Python<'_>, provider: &str, model: &str, entry: &Bound<'_, PyDict>, level: &str) -> PyResult<()> {
+    let field = match provider {
+        "google" => "thinking_level",
+        "openai" => "reasoning_effort",
+        "aws" if entry.contains("reasoning_config")? => "reasoning_config",
+        _ => "effort",
+    };
+    let coder = format!("coder_{field}");
+    let keys = [field, coder.as_str(), "thinking", "coder_thinking", "tool_choice", "sampling"];
+    let first = THINKING_FIRST.get_or_init(py, || PyDict::new(py).unbind()).bind(py);
+    let id = format!("{provider}/{model}");
+    let was = match first.get_item(&id)? {
+        Some(was) => was.cast_into::<PyDict>()?,
+        None => {
+            let was = PyDict::new(py);
+            for key in keys {
+                was.set_item(key, entry.get_item(key)?)?;
+            }
+            first.set_item(&id, &was)?;
+            was
+        }
+    };
+    for key in keys {
+        match was.get_item(key)? {
+            Some(value) if !value.is_none() => entry.set_item(key, value)?,
+            _ => {
+                if entry.contains(key)? {
+                    entry.del_item(key)?;
+                }
+            }
+        }
+    }
+    let bedrock_claude = provider == "aws" && field == "effort";
+    let value = match level {
+        "off" if provider == "anthropic" => "off",
+        "off" if bedrock_claude => "low",
+        "off" => "none",
+        "on" if provider == "anthropic" => "on",
+        "on" if provider == "ollama" => "medium",
+        "on" => "low",
+        other => other,
+    };
+    entry.set_item(field, value)?;
+    entry.set_item(coder.as_str(), value)?;
+    if bedrock_claude {
+        for key in ["thinking", "coder_thinking"] {
+            if level == "off" {
+                if entry.contains(key)? {
+                    entry.del_item(key)?;
+                }
+            } else {
+                let adaptive = PyDict::new(py);
+                adaptive.set_item("type", "adaptive")?;
+                entry.set_item(key, adaptive)?;
+            }
+        }
+    }
+    if provider == "anthropic" && level == "on" {
+        entry.set_item("tool_choice", "auto")?;
+        entry.set_item("sampling", false)?;
+    }
+    Ok(())
+}
+
 #[pyfunction]
 #[doc = "Provider-appropriate get_model_info; unknown providers pass through.\n\
 \n\
@@ -990,7 +1191,16 @@ fn resolve_model_info<'py>(provider: Obj<'py>, short_name: Obj<'py>) -> PyResult
         return Ok(info.into_any());
     }
     // return _model_info_getter(provider)(short_name)
-    g(py, "_model_info_getter")?.call1((provider,))?.call1((short_name,))
+    let info = g(py, "_model_info_getter")?.call1((&provider,))?.call1((short_name,))?;
+    // The run's thinking levels into this provider's table, before any of its
+    // requests (every agent's manager comes here first). Never fails a run:
+    // what goes wrong is said once, and the table keeps its own levels.
+    if let Err(e) = apply_thinking(py, &provider) {
+        if !THINKING_BROKEN.swap(true, Ordering::Relaxed) {
+            print(py, &lit(py, &format!("[thinking] the model tables keep their own levels: {e}")))?;
+        }
+    }
+    Ok(info)
 }
 
 #[pyfunction]
@@ -1868,6 +2078,8 @@ fn build(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     store(m, "_pick_cli_fallback", wrap_pyfunction!(pick_cli_fallback, m)?)?;
     store(m, "drop_bundled_terminal", wrap_pyfunction!(drop_bundled_terminal, m)?)?;
+    store(m, "thinking_levels", wrap_pyfunction!(thinking_levels, m)?)?;
+    store(m, "set_thinking", wrap_pyfunction!(set_thinking, m)?)?;
     store(m, "resolve_model_info", wrap_pyfunction!(resolve_model_info, m)?)?;
     store(m, "dialect_tools", wrap_pyfunction!(dialect_tools, m)?)?;
     store(m, "_key", wrap_pyfunction!(key, m)?)?;

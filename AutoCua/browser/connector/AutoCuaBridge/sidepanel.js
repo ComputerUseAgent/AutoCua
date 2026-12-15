@@ -92,6 +92,7 @@ const label = () => {
   const m = p && p.models.find((x) => x.id === pick?.model);
   $("provider-name").textContent = p ? p.name : pick?.provider || "AI provider";
   $("model-name").textContent = m ? m.display_name : pick?.model || "Model";
+  paintThink(false);
 };
 
 // The app's lists; `changed` when they differ from the ones the panel had.
@@ -131,6 +132,7 @@ const closeChatMenu = () => {
 const closeMenus = () => {
   $("provider-menu").hidden = true;
   $("model-menu").hidden = true;
+  $("think-menu").hidden = true;
   $("history-menu").hidden = true;
   closeChatMenu();
 };
@@ -238,6 +240,39 @@ const fillModels = (menu) => {
       pick = { provider: p.id, model: m.id };
       save();
       label();
+      paintThink(true);
+      closeMenus();
+    });
+    return b;
+  }));
+};
+
+// Thinking, right of the Model button: the picked model's levels, lowest first, from the
+// app's lists (llm_provider/thinking.json). It starts on the lowest level that thinks and
+// goes back there when the model changes; every task takes it along, and the app runs any
+// other model on its lowest. Gone for a model with no levels.
+const THINK_LABELS = { off: "Off", on: "On", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
+let think = null;
+const levelsOf = () => {
+  const p = providers.find((x) => x.id === pick?.provider);
+  const m = p && p.models.find((x) => x.id === pick?.model);
+  return m && Array.isArray(m.thinking) ? m.thinking : [];
+};
+// fresh: a model was just picked, so it starts on its lowest again.
+function paintThink(fresh) {
+  const levels = levelsOf();
+  if (fresh || !levels.includes(think)) think = levels.find((l) => l !== "off") || levels[0] || null;
+  $("think-pick").hidden = !levels.length;
+  $("think-name").textContent = THINK_LABELS[think] || think || "Thinking";
+}
+const fillThink = (menu) => {
+  const levels = levelsOf();
+  if (!levels.length) return menu.replaceChildren(line("No thinking levels."));
+  menu.replaceChildren(...levels.map((l) => {
+    const b = row(THINK_LABELS[l] || l, { on: l === think });
+    b.addEventListener("click", () => {
+      think = l;
+      paintThink(false);
       closeMenus();
     });
     return b;
@@ -296,12 +331,13 @@ const paintInclude = async () => {
   includeBtn.lastElementChild.textContent = done ? "Tab included" : "Include tab";
   fitInclude();
 };
-// Its icon alone (.tight) where its words do not fit or would push the model's name onto
-// a second line: a narrow panel, a long model name. Looked at again when either changes.
+// Its icon alone (.tight) where its words do not fit or would cut the model's name: a
+// narrow panel, a long model name. Looked at again when either changes.
 const fitInclude = () => {
   includeBtn.classList.remove("tight");
   const words = includeBtn.lastElementChild;
-  if (words.scrollWidth > words.clientWidth + 0.5 || $("model-name").offsetHeight > 20) includeBtn.classList.add("tight");
+  const name = $("model-name");
+  if (words.scrollWidth > words.clientWidth + 0.5 || name.scrollWidth > name.clientWidth + 0.5) includeBtn.classList.add("tight");
 };
 new ResizeObserver(fitInclude).observe(includeBtn.parentElement);
 new ResizeObserver(fitInclude).observe($("model-name"));
@@ -335,6 +371,7 @@ includeBtn.addEventListener("click", async () => {
 
 $("provider").addEventListener("click", () => openMenu($("provider-menu"), fillProviders));
 $("model").addEventListener("click", () => openMenu($("model-menu"), fillModels));
+$("think").addEventListener("click", () => openMenu($("think-menu"), fillThink));
 // A click outside the menus closes them. Inside is read from the click's own path:
 // Insert key swaps the clicked row for the key box, so the row is gone by now.
 document.addEventListener("click", (e) => {
@@ -1257,7 +1294,8 @@ const send = (value, html, typed = html == null) => {
   text.value = "";
   window.showMemoryBar();
   const mine = (run = newRun({ draft, bubble, back: typed ? value : draft, held: answering ? 0 : performance.now() + TOOL_HOLD_MS }));
-  const msg = { type: "chat", text: value, provider: pick?.provider || null, model: pick?.model || null, speed };
+  const msg = { type: "chat", text: value, provider: pick?.provider || null, model: pick?.model || null, speed,
+    thinking: levelsOf().includes(think) ? think : null };
   lockBox();
   afterDying(mine).then(() => {
     if (run !== mine) return null; // let go of before it went: never sent

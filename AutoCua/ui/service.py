@@ -952,6 +952,17 @@ def get_llm_providers():
             providers.append({'id': 'hcompany', 'name': 'hcompany', 'models': format_models(hcompany_models)})
         if ollama_models:
             providers.append({'id': 'ollama', 'name': 'ollama', 'models': format_models(ollama_models)})
+        # The Thinking button's levels for each model, lowest first
+        # (llm_provider/thinking.json); none = no button for that model.
+        try:
+            thinking = importlib.import_module(f"{base}.llm_manager").thinking_levels()
+        except Exception:
+            debug_exception("get_llm_providers: thinking.json")
+            thinking = {}
+        for p in providers:
+            levels = thinking.get(p['id']) or {}
+            for m in p['models']:
+                m['thinking'] = levels.get(m['id']) or []
         return providers
     except Exception:
         debug_exception("get_llm_providers")
@@ -2420,6 +2431,18 @@ def start_agent():
     return _start_agent_run(request.get_json() or {})
 
 
+def _set_thinking(provider, model, level):
+    """The run's thinking level (llm_manager.set_thinking): the chat box's
+    Thinking pick for its model, the lowest level that thinks for every other
+    model, and for all of them when nothing was picked. A level the model does
+    not list (a page from before a model change) falls back to the lowest."""
+    from AutoCua.llm_provider.llm_manager import set_thinking
+    try:
+        set_thinking(provider, model, level or None)
+    except ValueError:
+        set_thinking(provider, model, None)
+
+
 def _start_agent_run(data, via=None, hooks=None):
     """The run behind /api/start-agent, so a task from elsewhere (the Telegram
     bot) starts the same way and the page shows it as a sent message. data:
@@ -2457,6 +2480,7 @@ def _start_agent_run(data, via=None, hooks=None):
 
         if not all([provider, model, task]):
             return jsonify({'error': 'Missing provider, model, or task'}), 400
+        _set_thinking(provider, model, data.get('thinking'))
 
         # ── Agent mode: mobile+ios runs the iOS agent, mobile+android the Android
         # agent; anything else = host desktop ──
@@ -2475,6 +2499,8 @@ def _start_agent_run(data, via=None, hooks=None):
         # answered Yes at once, once (ask_in_page), so it is not asked twice.
         approved = [str(data.get('approved_command') or '').strip()] if agent_screen_run else []
         approved = [c for c in approved if c]
+        # A saved take_screen question's Yes (an approval with no command, so
+        # popup.tsx sends its Yes as the task alone): set below, from the chat.
         if agent_screen_run and not (IS_WINDOWS or IS_MAC):
             return jsonify({'error': 'Agent screen runs on Windows and macOS only for now. '
                                      'Pick Full control to run on this computer.'}), 400
@@ -2513,6 +2539,16 @@ def _start_agent_run(data, via=None, hooks=None):
         # memory-compression system). Seed from the chat's last saved context size
         # so a reopened chat restores where memory was.
         _sess = conversation.get_session(chat_session_id) or {}
+        # This chat was left waiting on a take_screen question (ask_in_page) and
+        # the task is its Yes: this run's take_screen, if it asks that again,
+        # opens the Agent screen at once, so it is not asked twice. Its reason
+        # is kept to tell it by.
+        _was = (_sess.get("exchanges") or [None])[-1]
+        _left = ((_was.get("asks") or [None])[-1]
+                 if isinstance(_was, dict) and _was.get("status") == "waiting" else None)
+        _reason = str(_left.get("reason") or "").strip() if isinstance(_left, dict) else ""
+        take_yes = ([_reason] if agent_screen_run and _reason and _left.get("approve") and not _left.get("command")
+                    and not _left.get("answer") and str(task).strip() == "Yes" else [])
 
         # Per-chat mode lock, coder axis FIRST: a chat owned by Coder never
         # runs the main agent. run_pkg alone can't catch this — coder chats
@@ -2724,11 +2760,13 @@ def _start_agent_run(data, via=None, hooks=None):
 
                 def ask_in_page(tool, question, options, command=""):
                     """The browser agent's user_choice / ask_user (controller/view.rs
-                    ask_user), and Computer use's request_access on the Mac's Agent
+                    ask_user), Computer use's request_access on the Mac's Agent
                     screen (mac/controller/view.py), which asks Yes or No about
                     `command`, or with no command (and no options) asks as ask_user
-                    does: the question in the pop-up in the strip above the
-                    chat box (chat_input/popup), and the run held, with no time
+                    does, and take_screen on Windows' Agent screen
+                    (windows/controller/view.py): the question in the pop-up in
+                    the strip above the chat box (chat_input/popup), and the run
+                    held, with no time
                     limit, until the user answers there (/api/user-answer). Returns
                     (row picked, text); None once the run is stopped; "paused" once
                     the user left the question waiting (New chat, another chat,
@@ -2741,38 +2779,68 @@ def _start_agent_run(data, via=None, hooks=None):
                     if tool == "request_access" and command and approved and command.strip() == approved[0]:
                         approved.clear()
                         return (1, "Yes")
-                    waiting = {"event": threading.Event(), "answer": None, "paused": False, "stop": stop_event}
+                    # take_screen (Windows' Agent screen, windows/controller/view.py): asked as an approval with
+                    # no command, its reason with Yes and No. Yes opens the Agent screen big in the chat
+                    # (live_view.js screenTake), the user's clicks and keys there go to /api/agent_screen/take
+                    # (`taking`), and Done, in the strip above the chat box, is the answer. Said Yes to
+                    # already, in this chat's saved question (`take_yes`), and this run's first take asks
+                    # just that: no pop-up, it opens at once, and nothing is kept, as the page shows none,
+                    # unless it is left waiting again. A first take that asks something else is asked.
+                    take = tool == "take_screen"
+                    said_yes = take and bool(take_yes) and question.strip() == take_yes[0]
+                    if take:
+                        take_yes.clear()
+                        # It opens with Windows' double-click time (the user's mouse setting), which a
+                        # click there waits for a second one.
+                        import ctypes
+                        open_take = f"window.screenTake && window.screenTake(true, {ctypes.windll.user32.GetDoubleClickTime()})"
+                    waiting = {"event": threading.Event(), "answer": None, "paused": False, "stop": stop_event,
+                               "taking": said_yes}
                     # As the chat keeps it: request_access's command under its reason.
                     kept = question + (f"\n\n```\n{command}\n```" if command else "")
                     asked = {"question": kept, "options": list(options), "answer": None}
                     # An approval keeps its parts apart too, so a chat reopened on
                     # it asks it again in the same pop-up (chat.js -> chatAskSaved):
                     # its reason, its command, Yes and No.
-                    if tool == "request_access" and command:
+                    if (tool == "request_access" and command) or take:
                         asked.update({"approve": True, "reason": question, "command": command})
-                    run_asks.append(asked)
+                    if not said_yes:
+                        run_asks.append(asked)
                     with _question_lock:
                         _question = waiting
                     # request_access with a command: an approval, its command in a box of its own (popup.tsx)
                     box = {"question": md_render(question), "options": [md_render_inline(o) for o in options],
-                           "approve": tool == "request_access" and bool(command), "command": command}
+                           "approve": (tool == "request_access" and bool(command)) or take, "command": command}
                     if webview_window and run_is_current():
-                        webview_window.evaluate_js(f"window.showUserChoice && window.showUserChoice({json.dumps(box)})")
+                        webview_window.evaluate_js(open_take if said_yes else
+                                                   f"window.showUserChoice && window.showUserChoice({json.dumps(box)})")
                     try:
                         while not stop_event.is_set():
                             if waiting["event"].wait(0.25):
+                                if take and not waiting["taking"] and waiting["answer"][0] == 1:
+                                    waiting["taking"] = True
+                                    waiting["event"].clear()
+                                    if webview_window and run_is_current():
+                                        webview_window.evaluate_js(open_take)
+                                    continue
                                 pick, text = waiting["answer"]
                                 asked["answer"] = {"pick": pick, "text": text}
                                 return waiting["answer"]
                         if waiting["paused"]:
+                            if said_yes:            # left again: the chat, opened, asks it again
+                                run_asks.append(asked)
                             listed = "".join(f"\n{n}. {o}" for n, o in enumerate(options, 1))
                             left_question.append(kept + ("\n" + listed if listed else ""))
                             return "paused"
+                        if waiting["taking"]:      # stopped in a take: it was said Yes to, as the ask box shows
+                            asked["answer"] = {"pick": 1, "text": "Yes"}
                         return None
                     finally:
                         with _question_lock:
                             if _question is waiting:
                                 _question = None
+                        if waiting["taking"] and webview_window and run_is_current():
+                            webview_window.evaluate_js("window.screenTake && window.screenTake(false)")
 
                 # Computer use → Daisy chain (os "daisy", sent the way Mobile use
                 # sends its device): the phone sub-agents are reachable. This PC,
@@ -2810,7 +2878,9 @@ def _start_agent_run(data, via=None, hooks=None):
                 # The Mac's Agent screen: request_access asks the user Yes or No in
                 # the same box as the browser's questions, and a question with no
                 # command in the chat box, as ask_user (mac/controller/view.py).
-                if run_pkg == 'mac' and agent_screen_run:
+                # Windows' Agent screen: take_screen asks Yes or No there too
+                # (windows/controller/view.py).
+                if run_pkg in ('mac', 'windows') and agent_screen_run:
                     agent.controller.ask = ask_in_page
 
                 # Browser: Chrome came up maximised during the construction
@@ -3310,6 +3380,7 @@ def _run_extension_chat(req, answer) -> None:
                "turn": len((saved or {}).get("exchanges") or [])}
         _ext_sessions[sid]["run"] = run
         _ext_current = sid
+        _set_thinking(pick['provider'], pick['model'], req.get('thinking'))
         _ext_thread = threading.Thread(
             target=_ext_session_run, daemon=True,
             args=(sid, pick['provider'], pick['model'], task,
@@ -3751,7 +3822,7 @@ def _coder_outcome(result) -> dict:
 
 def run_coder_task(task, provider, model, api_key, run_pkg,
                    cli_callback=None, stop_event=None,
-                   history_file=None, request_no=None):
+                   history_file=None, request_no=None, ask=None):
     """Coder — a DIRECT line from the composer to the coder (CLI) agent.
 
     Runs ONE task on the coder and BLOCKS until it finishes; call from a
@@ -3775,6 +3846,8 @@ def run_coder_task(task, provider, model, api_key, run_pkg,
         cli_callback: send_cli_event_to_frontend — drives the CLI stage.
         stop_event: threading.Event shared with /api/stop-agent, so the
             composer's stop orb kills the coder subprocess mid-run.
+        ask: Coder mode's question box (start_coder ask_coder): the coder
+            gets ask_user and user_choice, and asks the user through it.
 
     Returns:
         The agent_wait result dict: {"status", "completed": [...]}, or
@@ -3797,6 +3870,7 @@ def run_coder_task(task, provider, model, api_key, run_pkg,
         cli_report_usage=True,
         cli_history_file=history_file,
         cli_request_no=request_no,
+        cli_ask=ask,
     )
 
     logging.getLogger(__name__).info(f"Coder: dispatching the coder agent for: {task[:120]}")
@@ -3860,6 +3934,10 @@ def start_coder():
     global active_agent_stop_event, active_agent_session_id, _latest_run_id, _run_thread
 
     try:
+        # A question still waiting that the page shows no more (it was
+        # reloaded): that run is saved as waiting first, so this task's chat
+        # reads it and goes on from there (as _start_agent_run does).
+        _pause_question(wait=5.0)
         data = request.get_json() or {}
         provider = data.get('provider')
         model = data.get('model')
@@ -3868,6 +3946,7 @@ def start_coder():
 
         if not all([provider, model, task]):
             return jsonify({'error': 'Missing provider, model, or task'}), 400
+        _set_thinking(provider, model, data.get('thinking'))
 
         api_key = get_provider_api_key(provider)
 
@@ -3944,6 +4023,51 @@ def start_coder():
         current_session_id = active_agent_session_id
         stop_event = active_agent_stop_event
 
+        # The question the user left waiting (_pause_question): the run is
+        # saved as waiting with it, not as stopped. And this run's questions
+        # and their answers, saved with it (save_run asks=) for the reopened
+        # chat (chat.js), which asks a waiting one again.
+        left_question = []
+        run_asks = []
+
+        def ask_coder(tool, question, options):
+            """The coder's ask_user / user_choice (AutoCua/coder, controller/service.rs
+            ask_user), asked as the browser agent's are (ask_in_page in
+            _start_agent_run): a choice in the pop-up above the chat box, ask_user's
+            question in the chat with the chat box open for the answer (popup.tsx,
+            through cli_stage.js cliCoderAsk, which also shows the run waiting). The
+            run is held, with no time limit, until the user answers
+            (/api/user-answer). Returns (row picked, text); None once the run is
+            stopped; "paused" once the user left the question waiting (New chat,
+            another chat, the app closing): the chat then asks it again when
+            opened, and the answer is its next request."""
+            global _question
+            waiting = {"event": threading.Event(), "answer": None, "paused": False, "stop": stop_event,
+                       "taking": False}
+            asked = {"question": question, "options": list(options), "answer": None}
+            run_asks.append(asked)
+            with _question_lock:
+                _question = waiting
+            box = {"question": md_render(question), "options": [md_render_inline(o) for o in options],
+                   "approve": False, "command": ""}
+            if webview_window and current_session_id == active_agent_session_id:
+                webview_window.evaluate_js(f"window.cliCoderAsk && window.cliCoderAsk({json.dumps(box)})")
+            try:
+                while not stop_event.is_set():
+                    if waiting["event"].wait(0.25):
+                        pick, text = waiting["answer"]
+                        asked["answer"] = {"pick": pick, "text": text}
+                        return waiting["answer"]
+                if waiting["paused"]:
+                    listed = "".join(f"\n{n}. {o}" for n, o in enumerate(options, 1))
+                    left_question.append(question + ("\n" + listed if listed else ""))
+                    return "paused"
+                return None
+            finally:
+                with _question_lock:
+                    if _question is waiting:
+                        _question = None
+
         def run_coder():
             outcome = {"status": "incomplete", "message": ""}
             try:
@@ -3957,6 +4081,7 @@ def start_coder():
                     stop_event=stop_event,
                     history_file=history_file,
                     request_no=request_no,
+                    ask=ask_coder,
                 )
                 outcome = _coder_outcome(result)
             except Exception as coder_exc:
@@ -3964,6 +4089,8 @@ def start_coder():
                 outcome = {"status": "error", "message": str(coder_exc)}
             finally:
                 stop_event.set()
+                if left_question:
+                    outcome = {"status": "waiting", "message": left_question[-1]}
 
                 # ── Persist this run via the conversation service — BEFORE the
                 # window guard, same as run_agent, so memory survives a mid-run
@@ -3995,6 +4122,7 @@ def start_coder():
                         run_pkg=PLATFORM_PKG,
                         agent_mode="coder",             # keeps the chat locked to Coder
                         request_no=request_no,          # zero-step runs still record their request
+                        asks=run_asks or None,          # its questions + answers, for reopen
                     )
                 except Exception:
                     debug_exception("persist coder chat on finish")
@@ -4506,6 +4634,26 @@ def user_answer():
     waiting["answer"] = (pick, str(data.get('text') or '').strip())
     waiting["event"].set()
     return jsonify({'status': 'ok'})
+
+
+@app.route('/api/agent_screen/take', methods=['POST'])
+def agent_screen_take():
+    """take_screen on Windows (windows/controller/view.py): one thing of the
+    user's on the Agent screen, opened big in the chat after their Yes
+    (live_view.js screenTake): their keys, a click, a drag or the wheel, done
+    there as their own mouse and keyboard would (ControllerView.user_on_agent_screen).
+    Only until they press Done."""
+    from flask import request
+    with _question_lock:
+        waiting = _question
+    if not IS_WINDOWS or waiting is None or not waiting.get("taking"):
+        return jsonify({'status': 'no_question'})
+    try:
+        from AutoCua.windows.controller import ControllerView
+        did = ControllerView.user_on_agent_screen(request.get_json() or {})
+    except Exception as e:
+        return jsonify({'status': 'error', 'message': str(e)})
+    return jsonify({'status': 'ok', 'did': str(did or '')})
 
 
 def _pause_question(wait=0.0):

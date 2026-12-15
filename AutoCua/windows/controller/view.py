@@ -141,7 +141,7 @@ class _SecondDesktopShell:
 
 
 class ControllerView:
-    def __init__(self, provider: str = None, model: str = None, web_callback=None, shell_callback=None, cli_callback=None, api_key: str = None, stop_event=None, external_terminal: bool = False, cli_report_usage: bool = False, cli_request_no: int = None, cli_history_file=None):
+    def __init__(self, provider: str = None, model: str = None, web_callback=None, shell_callback=None, cli_callback=None, api_key: str = None, stop_event=None, external_terminal: bool = False, cli_report_usage: bool = False, cli_request_no: int = None, cli_history_file=None, cli_ask=None):
         """Initialize the Controller View - central router for all actions
 
         Args:
@@ -165,6 +165,11 @@ class ControllerView:
                 seeds from it and rewrites it after every step. Only the Shell-use
                 path (frontend run_shell_task) passes this; main-agent dispatches
                 never do.
+            cli_ask: Coder mode only (ui/service.py start_coder): asks the user a
+                dispatched coder's question, (tool, question, options), and holds
+                till the answer, (row picked, text), or None / "paused" when none
+                comes. The coder gets `--user-tools` and a stdin pipe for it: the
+                question comes up as its `ask` marker, the answer goes down.
         """
         self.api_key = api_key
         self.stop_event = stop_event
@@ -172,6 +177,7 @@ class ControllerView:
         self.cli_report_usage = cli_report_usage
         self.cli_request_no = cli_request_no
         self.cli_history_file = cli_history_file
+        self.cli_ask = cli_ask
         self.controller_service = ControllerService(stop_event=stop_event)
         self.task_tracker = TaskTrackerService()
         self.scratchpad_service = ScratchpadService()
@@ -211,6 +217,10 @@ class ControllerView:
         self.speed = None             # The main agent's speed, so a browser agent runs the same way
         self.scan_on = True           # The `scan` tool's switch; the main driver reads it each step
         self._control = 'full'        # Agent screen or your own screen: the main driver sets `control`
+        # take_screen's question to the user, Yes or No: ask(tool, question, options) gives (row picked, its
+        # words), None once the run is stopped, or "paused". Set by the app (ui/service.py ask_in_page) on
+        # the Agent screen only; None where nobody can answer (a terminal run).
+        self.ask = None
 
     @property
     def control(self):
@@ -245,6 +255,101 @@ class ControllerView:
         else:
             return None
         return {"status": "error", "action": kind, "message": message}
+
+    def take_screen(self, what):
+        """take_screen, on the Agent screen only: the user does one thing there that the agent cannot (`what`,
+        the model's value), asked Yes or No in the question box of the app (`ask`). Yes: the Agent screen opens
+        big in the chat (ui/container/screen/live_view.js), where the user clicks and types
+        (user_on_agent_screen), and their Done, above the chat box, is the answer.
+        No: nothing is done, and the agent is to recommend Full control."""
+        from ...agent_screen.windows.service import running
+
+        def refused(message):
+            return {"status": "error", "action": "take_screen", "message": message}
+
+        what = str(what or "").strip()
+        if self._control != 'agent_screen':
+            return refused("take_screen is for the Agent screen only.")
+        if not what:
+            return refused("Nothing to ask: write in `value` exactly what the user is to do on the Agent screen.")
+        if self.ask is None:
+            return refused("Not asked: nobody is here to take the screen in this run. End with `done`: this cannot "
+                           "be done on the Agent screen, and Full control is recommended for it.")
+        if running() is None:
+            return refused("Not asked: the Agent screen is not on.")
+        answer = self.ask("take_screen", what, ["Yes", "No"])
+        if answer is None:
+            return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
+        if answer == "paused":     # left waiting (ui/service.py ask_in_page): the answer is the chat's next request
+            return {"status": "stopped", "action": "take_screen", "message":
+                    "The user has not answered yet: the run paused here, and their answer comes as the next request. "
+                    "If it is Yes, call take_screen again with the same value: the Agent screen then opens for them at once."}
+        if answer[0] != 1:
+            logger.info("take_screen: the user said No")
+            return refused("The user said No. End with `done`: tell them this cannot be done on the Agent screen, "
+                           "and recommend Full control (their own screen) for it, to avoid mistakes.")
+        logger.info("take_screen: the user is done")
+        return {"status": "success", "action": "take_screen",
+                "message": "The user did it on the Agent screen and pressed Done. Look at the screen again before going on."}
+
+    @staticmethod
+    def user_on_agent_screen(what):
+        """take_screen, while the user has the Agent screen open big in the chat after their Yes: one thing of
+        theirs there, done on the second desktop as their own mouse and keyboard would, which do not reach it.
+        `what`, from the page (ui/service.py /api/agent_screen/take, ui/container/screen/live_view.js):
+          - {"press": [...]}: their keys in order, each {"vk" (its Windows code), "ext", "ctrl", "shift",
+            "alt", "altgr", "caps", "name", and "text" when it types}. One that types goes down, its character
+            comes, it comes up; any other is pressed as hotkey presses one, with what was held: their own
+            Ctrl+C, Ctrl+V and Ctrl+X too, as they are at the keys and the clipboard is theirs. "dead" (the
+            dead key pressed before it, as {"vk", "shift", "altgr", "caps"}): its sign is typed first, as
+            Windows types it before Enter, Tab, Backspace or Escape.
+          - {"text"}: what a dead key and the key after it made, typed as typewrite types.
+          - {"x", "y"}, shares of the picture (0 to 1), with "clicks" (1 or 2) and "right", or with "wheel"
+            (Windows' wheel steps) and "across"; or {"drag": "down", "move" or "up", "path": its points, shares too}.
+        Gives what was done; raises with the reason when it was not."""
+        from ...agent_screen.windows.service import running
+        from .service import (_on_second_desktop, _agent_screen_click, _agent_screen_dead_sign, _agent_screen_drag,
+                              _agent_screen_type, _agent_screen_type_key, _agent_screen_wheel, _NotDone)
+        from .hotkey.service import _press_on_agent_screen
+        screen = running()
+        if screen is None:
+            raise _NotDone("the Agent screen is not on")
+        if "text" in what:
+            text = str(what["text"])
+            return _on_second_desktop(lambda: _agent_screen_type(text))
+        if "press" in what:
+            presses = list(what["press"])
+            # A dead key's sign, read here, on the user's desktop: their keyboard layout is the one there.
+            signs = [_agent_screen_dead_sign(int(p["dead"]["vk"]) & 0xFF, bool(p["dead"].get("shift")),
+                                             bool(p["dead"].get("altgr")), bool(p["dead"].get("caps")))
+                     if p.get("dead") else "" for p in presses]
+
+            def keys():
+                for p, sign in zip(presses, signs):
+                    if sign:
+                        _agent_screen_type(sign)
+                    key, ext, ctrl, shift, alt = (int(p["vk"]) & 0xFF, bool(p.get("ext")), bool(p.get("ctrl")),
+                                                  bool(p.get("shift")), bool(p.get("alt")))
+                    if p.get("text") and not ctrl and not alt:
+                        _agent_screen_type_key(key, str(p["text"]), ext, shift, bool(p.get("altgr")), bool(p.get("caps")))
+                    else:
+                        _press_on_agent_screen((ctrl, shift, alt, key, ext, str(p.get("name") or key)))
+                return f"{len(presses)} pressed"
+            return _on_second_desktop(keys)
+        place = screen.screen
+
+        def spot(x, y):
+            return (place["x0"] + round(min(max(float(x), 0.0), 1.0) * (place["width"] - 1)),
+                    place["y0"] + round(min(max(float(y), 0.0), 1.0) * (place["height"] - 1)))
+        if "drag" in what:
+            step, points = str(what["drag"]), [spot(x, y) for x, y in what["path"]]
+            return _on_second_desktop(lambda: _agent_screen_drag(step, points))
+        x, y = spot(what["x"], what["y"])
+        if "wheel" in what:
+            turn, across = int(what["wheel"]), bool(what.get("across"))
+            return _on_second_desktop(lambda: _agent_screen_wheel(x, y, turn, across))
+        clicks, right = (2 if what.get("clicks") == 2 else 1), bool(what.get("right"))
+        return _on_second_desktop(lambda: _agent_screen_click(x, y, clicks, right))
 
     def _web_loading_animation(self):
         """Display animated loading indicator for web search.
@@ -307,8 +412,9 @@ class ControllerView:
         """A marker line from a piped coder (AutoCua/coder/__main__.py), taken off
         its output and passed on: `token_usage` to Shell use's memory bar,
         `todo_update` to the coder card's checklist (tagged with its task_id),
-        and the coder's subagents as the card's subagent bots (subagent_start
-        under this task_id, subagent_line, subagent_end)."""
+        the coder's subagents as the card's subagent bots (subagent_start
+        under this task_id, subagent_line, subagent_end), and Coder mode's
+        `ask`, a question for the user (_answer_coder)."""
         try:
             payload = json.loads(line[len(CODER_UI_MARKER):])
         except Exception as e:
@@ -331,6 +437,32 @@ class ControllerView:
         elif event == "subagent_end":
             self._safe_cli_emit("subagent_end", args[0] if args else "",
                                 args[1] if len(args) > 1 else "complete", args[2] if len(args) > 2 else "")
+        # Coder mode's question, asked off this reader, so the coder's other
+        # lines (its subagents') keep coming meanwhile.
+        elif event == "ask":
+            with self._cli_agent_lock:
+                proc = next((t.get("subprocess") for t in self._cli_tasks
+                             if t["result_file"].stem == task_id), None)
+            threading.Thread(target=self._answer_coder, args=(proc, args), daemon=True).start()
+
+    def _answer_coder(self, proc, args):
+        """A coder's question (its `ask` marker: [tool, question, options]),
+        asked through cli_ask, which holds till the user answers. The answer
+        goes down the coder's stdin as one JSON line: {"pick", "text"}, or {}
+        when none came (the run stopped, or the user left the question waiting)."""
+        tool, question, options = (list(args) + ["", "", []])[:3]
+        answer = None
+        if self.cli_ask:
+            try:
+                answer = self.cli_ask(str(tool), str(question), [str(o) for o in options or []])
+            except Exception as e:
+                logger.error(f"cli_ask failed: {e}")
+        line = {"pick": answer[0], "text": answer[1]} if isinstance(answer, tuple) else {}
+        try:
+            proc.stdin.write((json.dumps(line) + "\n").encode("utf-8"))
+            proc.stdin.flush()
+        except Exception:
+            pass   # the coder is gone already (Stop)
 
     def _cli_agent_complete_callback(self, result: dict, result_file: Path):
         """Callback when CLI agent finishes execution"""
@@ -739,6 +871,15 @@ class ControllerView:
                     if result.get("status") == "error":
                         return result
                 
+                elif action_type == "take_screen":
+                    # The Agent screen only: the user does one thing there themselves (the method take_screen).
+                    result = self.take_screen(action_item.get("value"))
+                    results.append(result)
+                    if result.get("status") in ("error", "stopped"):
+                        return result
+                    # The user changed the screen meanwhile: the rest of the turn is not run on the old look.
+                    skip_reason = "Not run: the user had the Agent screen meanwhile. Look at it again first."
+
                 elif action_type == "wait":
                     wait_time = float(action_item.get("value", "1"))
                     logger.info(f"Waiting for {wait_time} seconds...")
@@ -1055,6 +1196,11 @@ class ControllerView:
                     if self.cli_history_file:
                         cli_cmd.extend(["--history", str(self.cli_history_file)])
 
+                    # Coder mode: the coder may ask the user (ask_user, user_choice),
+                    # the answer going down its stdin (_answer_coder).
+                    if self.cli_ask:
+                        cli_cmd.append("--user-tools")
+
                     # Propagate external_terminal to the CLI subprocess. In app.py UI mode
                     # main agent has external_terminal=False; pass --no_external_terminal so
                     # the coder keeps its own subagents out of new terminal windows.
@@ -1103,6 +1249,7 @@ class ControllerView:
                             cli_proc = subprocess.Popen(
                                 cli_cmd,
                                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+                                stdin=subprocess.PIPE if self.cli_ask else None,
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE,
                                 env=cli_env

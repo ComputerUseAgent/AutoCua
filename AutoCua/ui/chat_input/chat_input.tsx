@@ -487,6 +487,25 @@ export function ChatInput() {
                         <div className="model-dropdown-menu"></div>
                     </div>
 
+                    {/* Thinking (drop-up): right after the model picker, so it keeps its
+                        place. The picked model's levels, lowest first, from
+                        llm_provider/thinking.json (the providers list). It starts on the
+                        lowest that thinks, and a new model starts there again; the task
+                        takes it along (chat_input.js). Hidden for a model with no levels.
+                        Wired by script.js (wireChatDropdown), like the model picker. */}
+                    <div className="model-dropdown chat-model-dropdown chat-thinking-dropdown" id="chatThinkingDropdown" hidden>
+                        <button className="model-dropdown-trigger" type="button" aria-label="Thinking level">
+                            <svg className="chat-thinking-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z" />
+                                <path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z" />
+                                <path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4" />
+                            </svg>
+                            <span className="model-dropdown-value placeholder">Thinking</span>
+                            <svg className="chat-dropdown-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6" /></svg>
+                        </button>
+                        <div className="model-dropdown-menu"></div>
+                    </div>
+
                     {/* Orb slot: the send orb (idle) and stop orb (running) are overlaid here
                         and crossfade into one another so the same-shape circles read as one morph. */}
                     <div className="input-orb-slot">

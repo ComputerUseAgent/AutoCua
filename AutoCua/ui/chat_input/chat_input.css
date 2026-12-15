@@ -572,6 +572,18 @@ body.left-bar-animating .chat-container-wrapper {
 /* keep it clickable in the no-provider "disabled" state so the click can still toast */
 .chat-model-dropdown.disabled { opacity: 1; pointer-events: auto; }
 
+/* The Thinking drop-up right after the model picker (chat_input.tsx): the
+   picker's own look, drop-up and run lock, with a brain mark before its level
+   and a narrower menu (a few short levels). Gone for a model with no levels. */
+.chat-thinking-dropdown[hidden] { display: none; }
+.chat-thinking-icon {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    color: rgba(90, 90, 90, 0.75);
+}
+.model-dropdown.chat-thinking-dropdown .model-dropdown-menu { min-width: 150px; }
+
 /* DROP-UP menu: opens upward (above the orb); white card matching the
    Agent-mode menu across the row; height-capped so it SCROLLS.
 

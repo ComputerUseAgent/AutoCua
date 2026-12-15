@@ -47,6 +47,7 @@ Android phones) gives its tasks in `devices` instead of `task` (Part 2).
 | `ui` | every mode | `False` (run `task` in the terminal) | 7 |
 | `save_conversation` | every mode | `False` | 4 |
 | `speed` | `"computer use"`, `"browser"`, `"mobile use, ios"` | `"quality"` | 3 |
+| `thinking` | every mode | the model's lowest level that thinks (`"off"` only when you set it) | each model's levels: [thinking.json](AutoCua/llm_provider/thinking.json) |
 | `external_terminal` | `"computer use"`, `"coder"` | `False` | 8 |
 | `headless` | `"browser"` | `False` (visible Chrome) | 1 |
 | `fullscreen` | `"browser"` | `False` (a normal window) | 1 |

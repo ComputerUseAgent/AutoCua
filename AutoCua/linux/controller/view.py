@@ -68,7 +68,7 @@ CODER_UI_MARKER = "__CODER_UI_EVENT__:"
 
 
 class ControllerView:
-    def __init__(self, provider: str = None, model: str = None, web_callback=None, shell_callback=None, cli_callback=None, api_key: str = None, stop_event=None, external_terminal: bool = False, cli_report_usage: bool = False, cli_request_no: int = None, cli_history_file=None):
+    def __init__(self, provider: str = None, model: str = None, web_callback=None, shell_callback=None, cli_callback=None, api_key: str = None, stop_event=None, external_terminal: bool = False, cli_report_usage: bool = False, cli_request_no: int = None, cli_history_file=None, cli_ask=None):
         """Initialize the Controller View - central router for all actions
 
         Args:
@@ -92,6 +92,11 @@ class ControllerView:
                 seeds from it and rewrites it after every step. Only the Shell-use
                 path (frontend run_shell_task) passes this; main-agent dispatches
                 never do.
+            cli_ask: Coder mode only (ui/service.py start_coder): asks the user a
+                dispatched coder's question, (tool, question, options), and holds
+                till the answer, (row picked, text), or None / "paused" when none
+                comes. The coder gets `--user-tools` and a stdin pipe for it: the
+                question comes up as its `ask` marker, the answer goes down.
         """
         self.api_key = api_key
         self.stop_event = stop_event
@@ -99,6 +104,7 @@ class ControllerView:
         self.cli_report_usage = cli_report_usage
         self.cli_request_no = cli_request_no
         self.cli_history_file = cli_history_file
+        self.cli_ask = cli_ask
         self.controller_service = ControllerService(stop_event=stop_event)
         self.task_tracker = TaskTrackerService()
         self.scratchpad_service = ScratchpadService()
@@ -243,8 +249,9 @@ class ControllerView:
         """A marker line from a piped coder (AutoCua/coder/__main__.py), taken off
         its output and passed on: `token_usage` to Shell use's memory bar,
         `todo_update` to the coder card's checklist (tagged with its task_id),
-        and the coder's subagents as the card's subagent bots (subagent_start
-        under this task_id, subagent_line, subagent_end)."""
+        the coder's subagents as the card's subagent bots (subagent_start
+        under this task_id, subagent_line, subagent_end), and Coder mode's
+        `ask`, a question for the user (_answer_coder)."""
         try:
             payload = json.loads(line[len(CODER_UI_MARKER):])
         except Exception as e:
@@ -267,6 +274,32 @@ class ControllerView:
         elif event == "subagent_end":
             self._safe_cli_emit("subagent_end", args[0] if args else "",
                                 args[1] if len(args) > 1 else "complete", args[2] if len(args) > 2 else "")
+        # Coder mode's question, asked off this reader, so the coder's other
+        # lines (its subagents') keep coming meanwhile.
+        elif event == "ask":
+            with self._cli_agent_lock:
+                proc = next((t.get("subprocess") for t in self._cli_tasks
+                             if t["result_file"].stem == task_id), None)
+            threading.Thread(target=self._answer_coder, args=(proc, args), daemon=True).start()
+
+    def _answer_coder(self, proc, args):
+        """A coder's question (its `ask` marker: [tool, question, options]),
+        asked through cli_ask, which holds till the user answers. The answer
+        goes down the coder's stdin as one JSON line: {"pick", "text"}, or {}
+        when none came (the run stopped, or the user left the question waiting)."""
+        tool, question, options = (list(args) + ["", "", []])[:3]
+        answer = None
+        if self.cli_ask:
+            try:
+                answer = self.cli_ask(str(tool), str(question), [str(o) for o in options or []])
+            except Exception as e:
+                logger.error(f"cli_ask failed: {e}")
+        line = {"pick": answer[0], "text": answer[1]} if isinstance(answer, tuple) else {}
+        try:
+            proc.stdin.write((json.dumps(line) + "\n").encode("utf-8"))
+            proc.stdin.flush()
+        except Exception:
+            pass   # the coder is gone already (Stop)
 
     def _cli_agent_complete_callback(self, result: dict, result_file: Path):
         """Callback when CLI agent finishes execution"""
@@ -1002,6 +1035,11 @@ class ControllerView:
                     if self.cli_history_file:
                         cli_cmd.extend(["--history", str(self.cli_history_file)])
 
+                    # Coder mode: the coder may ask the user (ask_user, user_choice),
+                    # the answer going down its stdin (_answer_coder).
+                    if self.cli_ask:
+                        cli_cmd.append("--user-tools")
+
                     # Propagate external_terminal to the CLI subprocess. In app.py UI mode
                     # main agent has external_terminal=False; pass --no_external_terminal so
                     # the coder keeps its own subagents on PIPE, not in terminal windows.
@@ -1025,6 +1063,7 @@ class ControllerView:
                         try:
                             cli_proc = subprocess.Popen(
                                 cli_cmd,
+                                stdin=subprocess.PIPE if self.cli_ask else None,
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE,
                                 env=cli_env,

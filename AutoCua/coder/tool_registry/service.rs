@@ -54,6 +54,14 @@ pub const META_PROVIDERS: [&str; 2] = ["openrouter", "google"];
 /// constant also names other agents' notes tools, which no list here has.)
 pub const NOTE_TOOLS: &[&str] = &["insight", "next_goal"];
 
+/// The coder's questions to the user, the browser agent's two
+/// (browser/tool_registry/service.rs USER_TOOLS). Offered only when someone
+/// can answer: a coder the app's Coder mode starts (AgentService's
+/// user_tools), which asks through the app and waits for the answer. A
+/// terminal run, a coder Computer use dispatches and a subagent never get
+/// them: they would wait forever.
+pub const USER_TOOLS: [&str; 2] = ["user_choice", "ask_user"];
+
 /// The legacy track params tool_calls_to_steps harvests when it is given
 /// none. No registry carries them any more: both loops pass none, because
 /// each reads its notes off its own `insight` and `next_goal` calls. Kept so
@@ -192,9 +200,10 @@ fn mode_tool(mode: &Mode) -> Value {
 /// (notes_tools) first, then one tool per action type. route_action keys on
 /// these names and fields, so they must never drift. The action tools'
 /// descriptions are the mac coder's own text, with the shell named for this
-/// OS (on_this_os), except `plan` (the owner's text for planning mode) and
-/// `subagent` (its two modes, workflow and critic). The modes' switches
-/// (MODES) sit right before `plan`, in table order.
+/// OS (on_this_os), except `plan` (the owner's text for planning mode),
+/// `subagent` (its two modes, workflow and critic), and `user_choice` and
+/// `ask_user` (USER_TOOLS: the browser agent's, told for code). The modes'
+/// switches (MODES) sit right before `plan`, in table order.
 pub fn coder_tools() -> &'static Vec<Value> {
     static T: OnceLock<Vec<Value>> = OnceLock::new();
     T.get_or_init(|| [notes_tools(CODER_GOAL_FORMAT), vec![
@@ -397,6 +406,41 @@ plan {"op": "set", "from": 0, "to": 0, "value": "# Goal\nThe scratchpad cache in
   4. Parallel: subagent {"mode": "workflow", "value": "Q1..."}, subagent {"mode": "workflow", "value": "Q2..."}
 - Anti-pattern: "use grep to find X" or "use the shell to list Y". Ask for what you need; the subagent picks what to run."#),
 
+        // USER_TOOLS: only in a run the app's Coder mode starts.
+        tool("user_choice", &[
+            ("value", json!({"type": "string"})),
+            ("option_1", json!({"type": "string"})),
+            ("option_2", json!({"type": "string"})),
+            ("option_3", json!({"type": "string"})),
+        ],
+            r#"Let the user choose: a question with 1 to 3 options, ranked by you. The run holds here, with no time limit, until the user answers.
+  1. Format: user_choice {"value": "<the question for the user, in Markdown>", "option_1": "<the option you recommend most>", "option_2": "<the next one, or empty>", "option_3": "<the next one, or empty>"}
+  2. Examples:
+    1. Three options: user_choice {"value": "The sign-in can keep users signed in **three** ways, and the request does not say which. Which one should I build?", "option_1": "**Session cookie**: the way `app/auth.py` already signs users in", "option_2": "**JWT** in local storage: no server state, open to XSS", "option_3": "**Remember me** box on top of the session cookie"}
+    2. Only the recommended one (the user can still write another): user_choice {"value": "`settings.toml` has **no database URL** for the tests. Which one should they use?", "option_1": "`sqlite:///test.db`: a file beside the tests, nothing to install", "option_2": "", "option_3": ""}
+  3. Ranked: `option_1` is ALWAYS the one you recommend most, then `option_2`, then `option_3`. At least one option, at most three: leave `option_2` and `option_3` "" when you have fewer.
+  4. Write it for the user, always in Markdown (the chat renders it): `value` says what they are choosing and why it is theirs to choose; each option is one line of inline Markdown (`**bold**`, backticks, links, never a line break), what it is and what it means for them, in the code's own names.
+  5. The user always gets one more option besides yours: to write their own answer. It is added for you, never write it as an option.
+  6. The answer comes back as this tool's result. An option the user picked is ground truth: carry it out exactly as written, never question it or ask again. An answer the user wrote is followed the same way.
+  7. Use it when the task reaches a choice only the user can make, which <user_request> and the code do not settle, and you can name the answers. A choice the code and its context settle is yours: make it and go on (<engineering_judgment>). An open question, a confirmation or information the user must see goes to `ask_user`; the final summary goes to `exit`.
+  8. A step of its own: no other tool in its turn but `insight` and `next_goal`."#),
+
+        tool("ask_user", &[("value", json!({"type": "string"}))],
+            r#"Ask the user for what you are missing to go on with <user_request>, and wait for their answer. The run holds here, with no time limit, until they answer.
+  1. Format: ask_user {"value": "<your question for the user, in Markdown>"}
+  2. Examples:
+    1. Missing: ask_user {"value": "The deploy script needs the **staging server's address**, and nothing in the repo or `.env` has it. What is it?"}
+    2. Not clear: ask_user {"value": "You asked me to fix **the slow page**, and three pages take over 2 s to load: `/orders`, `/search` and `/reports`. Which one do you mean?"}
+    3. Confirmation: ask_user {"value": "The migration is ready:\n- drops the **legacy_users** table (**12,408 rows**)\n- adds `users.email_verified`\n\nShall I run it on the dev database?"}
+  3. You are not a chat bot: this tool only gets you past what blocks <user_request> and only the user can settle. Everything else you settle yourself, from the request, the code and its context.
+    1. Something is missing: a secret, an address, an account or a detail only they know, that the repo, its config and this machine do not have. Ask them to fill it in.
+    2. Something is not clear: the request can be read more than one way and the code and its context cannot settle it. Ask, so it is clear how to go on, or how to redesign the plan. When they do settle it, choose and go on (<engineering_judgment>).
+    3. A step needs their yes first: deleting or overwriting what you did not make, a migration, a push, anything that cannot be undone (<engineering_judgment>, Act with care).
+  4. When you can name the answers yourself, use `user_choice` instead.
+  5. Write `value` for the user, always in Markdown (the chat renders it): plain words, `**bold**` for the names and numbers that matter, backticks for code, a list for several items, and everything they need to answer in one message, in the code's own names. One question per call.
+  6. The answer comes back as this tool's result, and it is ground truth. It fills the gap and nothing more: go on with the same <user_request> from where you stopped, and update the plan and the ToDo if the answer changes what is asked. It opens no conversation: no going back over what is answered, no offers of more help, no progress reports, never the final summary (that is `exit`).
+  7. A step of its own: no other tool in its turn but `insight` and `next_goal`."#),
+
         tool("exit", &[("value", json!({"type": "string"}))],
             r#"End the run and deliver your final summary to the user. Pass the end-to-end summary as the value.
 - Only start completion after reviewing `<agent_history>` to confirm every requested task is finished.
@@ -556,6 +600,8 @@ pub fn action_defaults() -> &'static Value {
             "wait": {"value": ""},
             "scratchpad": {"value": ""},
             "subagent": {"mode": "", "value": ""},
+            "user_choice": {"value": "", "option_1": "", "option_2": "", "option_3": ""},
+            "ask_user": {"value": ""},
             "exit": {"value": ""},
         });
         for mode in MODES {
