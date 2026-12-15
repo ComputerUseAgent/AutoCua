@@ -163,6 +163,8 @@
             askGlowStop(true);
             askWait(false);
             window.sendUserAnswer(text);
+            // Coder: the answer under its question in the terminal's chat (cli_stage.js)
+            if (window.cliCoderAnswer) window.cliCoderAnswer(text);
             chatInput.value = '';
             chatInput.disabled = true;
             chatInput.classList.add('agent-active');
