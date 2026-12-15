@@ -211,6 +211,10 @@ class ControllerView:
         self.speed = None             # The main agent's speed, so a browser agent runs the same way
         self.scan_on = True           # The `scan` tool's switch; the main driver reads it each step
         self._control = 'full'        # Agent screen or your own screen: the main driver sets `control`
+        # take_screen's question to the user, Yes or No: ask(tool, question, options) gives (row picked, its
+        # words), None once the run is stopped, or "paused". Set by the app (ui/service.py ask_in_page) on
+        # the Agent screen only; None where nobody can answer (a terminal run).
+        self.ask = None
 
     @property
     def control(self):
@@ -245,6 +249,101 @@ class ControllerView:
         else:
             return None
         return {"status": "error", "action": kind, "message": message}
+
+    def take_screen(self, what):
+        """take_screen, on the Agent screen only: the user does one thing there that the agent cannot (`what`,
+        the model's value), asked Yes or No in the question box of the app (`ask`). Yes: the Agent screen opens
+        big in the chat (ui/container/screen/live_view.js), where the user clicks and types
+        (user_on_agent_screen), and their Done, above the chat box, is the answer.
+        No: nothing is done, and the agent is to recommend Full control."""
+        from ...agent_screen.windows.service import running
+
+        def refused(message):
+            return {"status": "error", "action": "take_screen", "message": message}
+
+        what = str(what or "").strip()
+        if self._control != 'agent_screen':
+            return refused("take_screen is for the Agent screen only.")
+        if not what:
+            return refused("Nothing to ask: write in `value` exactly what the user is to do on the Agent screen.")
+        if self.ask is None:
+            return refused("Not asked: nobody is here to take the screen in this run. End with `done`: this cannot "
+                           "be done on the Agent screen, and Full control is recommended for it.")
+        if running() is None:
+            return refused("Not asked: the Agent screen is not on.")
+        answer = self.ask("take_screen", what, ["Yes", "No"])
+        if answer is None:
+            return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
+        if answer == "paused":     # left waiting (ui/service.py ask_in_page): the answer is the chat's next request
+            return {"status": "stopped", "action": "take_screen", "message":
+                    "The user has not answered yet: the run paused here, and their answer comes as the next request. "
+                    "If it is Yes, call take_screen again with the same value: the Agent screen then opens for them at once."}
+        if answer[0] != 1:
+            logger.info("take_screen: the user said No")
+            return refused("The user said No. End with `done`: tell them this cannot be done on the Agent screen, "
+                           "and recommend Full control (their own screen) for it, to avoid mistakes.")
+        logger.info("take_screen: the user is done")
+        return {"status": "success", "action": "take_screen",
+                "message": "The user did it on the Agent screen and pressed Done. Look at the screen again before going on."}
+
+    @staticmethod
+    def user_on_agent_screen(what):
+        """take_screen, while the user has the Agent screen open big in the chat after their Yes: one thing of
+        theirs there, done on the second desktop as their own mouse and keyboard would, which do not reach it.
+        `what`, from the page (ui/service.py /api/agent_screen/take, ui/container/screen/live_view.js):
+          - {"press": [...]}: their keys in order, each {"vk" (its Windows code), "ext", "ctrl", "shift",
+            "alt", "altgr", "caps", "name", and "text" when it types}. One that types goes down, its character
+            comes, it comes up; any other is pressed as hotkey presses one, with what was held: their own
+            Ctrl+C, Ctrl+V and Ctrl+X too, as they are at the keys and the clipboard is theirs. "dead" (the
+            dead key pressed before it, as {"vk", "shift", "altgr", "caps"}): its sign is typed first, as
+            Windows types it before Enter, Tab, Backspace or Escape.
+          - {"text"}: what a dead key and the key after it made, typed as typewrite types.
+          - {"x", "y"}, shares of the picture (0 to 1), with "clicks" (1 or 2) and "right", or with "wheel"
+            (Windows' wheel steps) and "across"; or {"drag": "down", "move" or "up", "path": its points, shares too}.
+        Gives what was done; raises with the reason when it was not."""
+        from ...agent_screen.windows.service import running
+        from .service import (_on_second_desktop, _agent_screen_click, _agent_screen_dead_sign, _agent_screen_drag,
+                              _agent_screen_type, _agent_screen_type_key, _agent_screen_wheel, _NotDone)
+        from .hotkey.service import _press_on_agent_screen
+        screen = running()
+        if screen is None:
+            raise _NotDone("the Agent screen is not on")
+        if "text" in what:
+            text = str(what["text"])
+            return _on_second_desktop(lambda: _agent_screen_type(text))
+        if "press" in what:
+            presses = list(what["press"])
+            # A dead key's sign, read here, on the user's desktop: their keyboard layout is the one there.
+            signs = [_agent_screen_dead_sign(int(p["dead"]["vk"]) & 0xFF, bool(p["dead"].get("shift")),
+                                             bool(p["dead"].get("altgr")), bool(p["dead"].get("caps")))
+                     if p.get("dead") else "" for p in presses]
+
+            def keys():
+                for p, sign in zip(presses, signs):
+                    if sign:
+                        _agent_screen_type(sign)
+                    key, ext, ctrl, shift, alt = (int(p["vk"]) & 0xFF, bool(p.get("ext")), bool(p.get("ctrl")),
+                                                  bool(p.get("shift")), bool(p.get("alt")))
+                    if p.get("text") and not ctrl and not alt:
+                        _agent_screen_type_key(key, str(p["text"]), ext, shift, bool(p.get("altgr")), bool(p.get("caps")))
+                    else:
+                        _press_on_agent_screen((ctrl, shift, alt, key, ext, str(p.get("name") or key)))
+                return f"{len(presses)} pressed"
+            return _on_second_desktop(keys)
+        place = screen.screen
+
+        def spot(x, y):
+            return (place["x0"] + round(min(max(float(x), 0.0), 1.0) * (place["width"] - 1)),
+                    place["y0"] + round(min(max(float(y), 0.0), 1.0) * (place["height"] - 1)))
+        if "drag" in what:
+            step, points = str(what["drag"]), [spot(x, y) for x, y in what["path"]]
+            return _on_second_desktop(lambda: _agent_screen_drag(step, points))
+        x, y = spot(what["x"], what["y"])
+        if "wheel" in what:
+            turn, across = int(what["wheel"]), bool(what.get("across"))
+            return _on_second_desktop(lambda: _agent_screen_wheel(x, y, turn, across))
+        clicks, right = (2 if what.get("clicks") == 2 else 1), bool(what.get("right"))
+        return _on_second_desktop(lambda: _agent_screen_click(x, y, clicks, right))
 
     def _web_loading_animation(self):
         """Display animated loading indicator for web search.
@@ -739,6 +838,15 @@ class ControllerView:
                     if result.get("status") == "error":
                         return result
                 
+                elif action_type == "take_screen":
+                    # The Agent screen only: the user does one thing there themselves (the method take_screen).
+                    result = self.take_screen(action_item.get("value"))
+                    results.append(result)
+                    if result.get("status") in ("error", "stopped"):
+                        return result
+                    # The user changed the screen meanwhile: the rest of the turn is not run on the old look.
+                    skip_reason = "Not run: the user had the Agent screen meanwhile. Look at it again first."
+
                 elif action_type == "wait":
                     wait_time = float(action_item.get("value", "1"))
                     logger.info(f"Waiting for {wait_time} seconds...")

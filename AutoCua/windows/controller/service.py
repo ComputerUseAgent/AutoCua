@@ -214,7 +214,10 @@ _WM_CANCELMODE, _WM_MOUSEACTIVATE, _WM_NCHITTEST, _WM_NCLBUTTONDBLCLK = 0x001F, 
 _WM_KEYDOWN, _WM_KEYUP, _WM_SYSCOMMAND, _MN_GETHMENU, _WM_GETTITLEBARINFOEX = 0x0100, 0x0101, 0x0112, 0x01E1, 0x033F
 _WM_MOUSEMOVE, _WM_LBUTTONDOWN, _WM_LBUTTONUP, _WM_LBUTTONDBLCLK = 0x0200, 0x0201, 0x0202, 0x0203
 _WM_RBUTTONDOWN, _WM_RBUTTONUP, _WM_CONTEXTMENU = 0x0204, 0x0205, 0x007B
+_WM_MOUSEWHEEL, _WM_MOUSEHWHEEL = 0x020A, 0x020E
 _WM_CLOSE, _WM_CHAR, _WM_SYSKEYDOWN, _WM_SYSKEYUP = 0x0010, 0x0102, 0x0104, 0x0105
+_WM_GETDLGCODE, _DLGC_WANTCHARS = 0x0087, 0x0080     # a dialog's control, asked whether it takes characters
+_EM_GETSEL, _EM_SETSEL = 0x00B0, 0x00B1               # a text box's cursor read, and its selection set (a rich text drag)
 _SC_MINIMIZE, _SC_MAXIMIZE, _SC_CLOSE, _SC_KEYMENU, _SC_RESTORE = 0xF020, 0xF030, 0xF060, 0xF100, 0xF120
 # The parts of a window, as its own answer to "what of you is at this point?" (WM_NCHITTEST) names them.
 _SEE_THROUGH, _CLIENT, _CAPTION, _SYSTEM_MENU, _MENU_BAR, _H_SCROLL, _V_SCROLL = -1, 1, 2, 3, 5, 6, 7
@@ -287,6 +290,9 @@ for _name, _gives, _takes in (
         ("VkKeyScanW", ctypes.c_short, (wintypes.WCHAR,)),
         ("GetKeyboardState", _BOOL, (ctypes.c_void_p,)),
         ("SetKeyboardState", _BOOL, (ctypes.c_void_p,)),
+        ("GetForegroundWindow", _HWND, ()),
+        ("GetKeyboardLayout", _HANDLE, (wintypes.DWORD,)),
+        ("ToUnicodeEx", _INT, (_UINT, _UINT, ctypes.c_void_p, wintypes.LPWSTR, _INT, _UINT, _HANDLE)),
 ):
     _function = getattr(_user32, _name)
     _function.restype, _function.argtypes = _gives, list(_takes)
@@ -546,6 +552,76 @@ def _agent_screen_type(text):
     return _agent_screen_title(top)
 
 
+def _agent_screen_type_key(key, text, extended=False, shift=False, alt_gr=False, caps=False):
+    """take_screen: one key of the user's that types `text` (a letter, a digit, a sign, Space), given to the
+    app in front on the second desktop as a real keyboard gives it: the key goes down, its character comes,
+    the key comes up, each SENT (the app has it before the next), with Shift, AltGr and Caps Lock read
+    there as the user had them, for that time. A canvas that ignores typewrite types by the key going down:
+    a web page's canvas typed "Hi" so, Shift on the H (measured). The character is the one the user's own
+    keyboard made: Windows does not make one from a sent key, and making it there would use the dead-key
+    state the user's keyboard and the apps share. Gives the app's title.
+
+    A classic menu open in the app, or a dialog's control that takes no characters (a button, a check box),
+    reads a letter in the app's own loop (the menu's, or the dialog's for its letter keys), which only a
+    POSTED key reaches: there the key is posted, as a real one comes, with the same Shift, AltGr and Caps
+    Lock. Sent, Character Map's window menu took N as an "n" typed into the box behind it, an Edit box's
+    menu took A so, and V on its focused Select button did nothing; posted, they minimized it, selected
+    all, and switched Advanced view (measured). A menu open while the focus is a window of another thread
+    (a WebView2 page in an app, a remote screen) is read in the app window's thread: the key goes to the
+    menu's owner there. Given to the focus, an "n" went into a box of a second thread, and the menu stayed
+    open (measured)."""
+    top, focus = _agent_screen_key_target()
+    menu = _agent_screen_gui(_agent_screen_thread(top))
+    if menu is not None and menu.flags & _IN_MENU and _agent_screen_thread(focus) != _agent_screen_thread(top):
+        focus = menu.hwndMenuOwner or top
+    me, theirs = _kernel32.GetCurrentThreadId(), _agent_screen_thread(focus)
+    dialog = _agent_screen_class(_user32.GetAncestor(focus, 1)) == "#32770"
+    wants = _agent_screen_ask(focus, _WM_GETDLGCODE, key) if dialog else None
+    posted = _agent_screen_in_menu(theirs) or (wants is not None and not wants & _DLGC_WANTCHARS)
+    if not theirs or not _user32.AttachThreadInput(me, theirs, True):
+        raise _NotDone(f"'{text}' could not be typed in {_agent_screen_title(top)}")
+    before = (ctypes.c_ubyte * 256)()
+    _user32.GetKeyboardState(before)
+    now = (ctypes.c_ubyte * 256)(*before)
+    # Shift, Ctrl and Alt, and their left and right keys: AltGr is the left Ctrl with the right Alt.
+    for code, down in ((0x10, shift), (0xA0, shift), (0xA1, False), (0x11, alt_gr), (0xA2, alt_gr), (0xA3, False),
+                       (0x12, alt_gr), (0xA4, False), (0xA5, alt_gr)):
+        now[code] = now[code] | 0x80 if down else now[code] & 0x7F
+    now[0x14] = now[0x14] | 0x01 if caps else now[0x14] & 0xFE
+    _user32.SetKeyboardState(now)
+    try:
+        if posted:
+            _agent_screen_post_key(focus, key, extended)
+            taken = _agent_screen_read_out(focus, 0.01, 3)        # read while Shift and the rest read as set
+        else:
+            taken = _agent_screen_ask(focus, _WM_KEYDOWN, key, _agent_screen_key_word(key, extended),
+                                      wait=3000) is not None
+            for unit in memoryview(text.encode("utf-16-le")).cast("H"):
+                taken = taken and _agent_screen_ask(focus, _WM_CHAR, unit, 1, wait=3000) is not None
+            _agent_screen_ask(focus, _WM_KEYUP, key, _agent_screen_key_word(key, extended, up=True), wait=3000)
+    finally:
+        _user32.SetKeyboardState(before)
+        _user32.AttachThreadInput(me, theirs, False)
+    if not taken:
+        raise _NotDone(f"{_agent_screen_title(top)} did not take '{text}'")
+    return _agent_screen_title(top)
+
+
+def _agent_screen_dead_sign(key, shift=False, alt_gr=False, caps=False):
+    """take_screen: the sign a dead key of the user's types by itself (` or ´), as Windows types it before a
+    key it does not go with (Enter, Tab, Backspace, Escape). Read from the user's keyboard layout, the one
+    of the window in front on their desktop (run it there), with flag 4: that leaves what the layout holds
+    as it is, so a dead key they pressed meanwhile stays theirs. "" when it is no dead key there."""
+    state = (ctypes.c_ubyte * 256)()
+    for code, down in ((0x10, shift), (0xA0, shift), (0x11, alt_gr), (0xA2, alt_gr), (0x12, alt_gr), (0xA5, alt_gr)):
+        state[code] = 0x80 if down else 0
+    state[0x14] = 1 if caps else 0
+    layout = _user32.GetKeyboardLayout(_user32.GetWindowThreadProcessId(_user32.GetForegroundWindow(), None))
+    sign = ctypes.create_unicode_buffer(8)
+    made = _user32.ToUnicodeEx(key, _user32.MapVirtualKeyW(key, 0), state, sign, 8, 4, layout)
+    return sign.value[:1] if made == -1 else ""
+
+
 def _agent_screen_is_winui(hwnd):
     """A window of WinUI content: what is drawn in it takes no mouse messages, and it is drawn over the plain
     windows beside it."""
@@ -688,19 +764,38 @@ def _agent_screen_bring_forward(top):
             _user32.SetWindowPos(hwnd, ctypes.c_void_p(-2), 0, 0, 0, 0, keep)       # plain again
 
 
-def _agent_screen_post_click(target, x, y, clicks, right=False):
+# take_screen: the user's drag while its left button is held down there (_agent_screen_drag): the window it
+# was pressed in, the last place in it, counted as a mouse message carries it, whether it is a rich text box,
+# whose text the drag selects otherwise (_agent_screen_post_click), and there where its cursor was put by the
+# press (None when the box does not say).
+_agent_screen_held = None
+
+
+def _agent_screen_post_click(target, x, y, clicks, right=False, hold=False):
     """The mouse messages of one, two or three left clicks at a point, POSTED to the window that takes
     them, all at once: the pointer comes there, and for each click the button goes down and up. The second
     press of a double click is the "double click" message for a window that asks for those, as Windows
     makes it from a real one: two plain clicks never became a double click on a classic control, and a
     "double click" alone is a single click to Chromium (both measured).
     A right click is the right button down and up. On its "up" the app (or Windows for it) asks the window
-    for its menu, as after a real one."""
+    for its menu, as after a real one. With `hold` (the user's drag begins), the left button goes down and
+    stays down. In a rich text box (a RichEdit class, also under a WinForms or Delphi name) it is a click
+    there instead, and where it put the cursor is read: such a box selects nothing by moves with the button
+    held, posted or sent, and the drag selects from there (_agent_screen_drag); Character Map's selected 13
+    characters so, and none by the moves (measured)."""
+    global _agent_screen_held
     at = wintypes.POINT(x, y)
     _user32.ScreenToClient(target, ctypes.byref(at))            # counted from the corner of the window's inside
     word = _agent_screen_word(at.x, at.y)
     doubles = _user32.GetClassLongPtrW(target, -26) & 0x0008    # its class asks for "double click" messages
     _agent_screen_post(target, _WM_MOUSEMOVE, 0, word)
+    if hold:
+        rich = "RICHEDIT" in _agent_screen_class(target).upper()
+        _agent_screen_post(target, _WM_LBUTTONDOWN, 1, word)
+        if rich:
+            _agent_screen_post(target, _WM_LBUTTONUP, 0, word)
+        _agent_screen_held = (target, word, rich, _agent_screen_caret(target) if rich else None)
+        return
     if right:
         _agent_screen_post(target, _WM_RBUTTONDOWN, 2, word)  # 2: the right button is down
         _agent_screen_post(target, _WM_RBUTTONUP, 0, word)
@@ -708,6 +803,17 @@ def _agent_screen_post_click(target, x, y, clicks, right=False):
     for click in range(1, clicks + 1):
         _agent_screen_post(target, _WM_LBUTTONDBLCLK if click == 2 and doubles else _WM_LBUTTONDOWN, 1, word)
         _agent_screen_post(target, _WM_LBUTTONUP, 0, word)    # always with its "up": a press alone leaves the button held down
+
+
+def _agent_screen_caret(hwnd):
+    """Where a text box's cursor is, once it has read the click POSTED to it. None when it does not say: it
+    did not answer, or its text is past 65535 characters, which this answer cannot count; and when the click
+    selected text instead: left of a rich box's text it selects the line (measured)."""
+    _agent_screen_read_out(hwnd, 0.02, 3)
+    word = _agent_screen_ask(hwnd, _EM_GETSEL)
+    if word is None or word == -1 or word & 0xFFFF != (word >> 16) & 0xFFFF:
+        return None
+    return (word >> 16) & 0xFFFF
 
 
 def _agent_screen_title_bar(hwnd):
@@ -911,10 +1017,17 @@ def _agent_screen_press_at(top, x, y, right=False, within=None, twice=False):
         comtypes.CoUninitialize()
 
 
-def _agent_screen_click_part(top, target, part, x, y, clicks, takes, right=False):
+def _agent_screen_click_part(top, target, part, x, y, clicks, takes, right=False, hold=False):
     """The click, once the window that takes it and its part there are known. `takes` is the window its
-    mouse messages go to (_agent_screen_close_pop_ups). Gives what was done."""
+    mouse messages go to (_agent_screen_close_pop_ups). Gives what was done. With `hold`, the user's drag
+    begins there: only in the inside of a window that takes mouse messages."""
     title, on_screen = _agent_screen_title(top), _agent_screen_word(x, y)
+    # Explorer's navigation pane (the same in the Open and Save dialogs): see below.
+    pane = (_agent_screen_class(target) == "SysTreeView32"
+            and _agent_screen_class(_user32.GetAncestor(target, 1)) == "NamespaceTreeControl")
+    if hold and (part != _CLIENT or pane or _agent_screen_is_winui(target)):
+        raise _NotDone(f"a drag at that place of {title} cannot be made on the Agent screen: only in a window's own "
+                       "inside, and not in a WinUI app or Explorer's folder pane")
     if (part in (_CLOSE, _MINIMIZE, _MAXIMIZE) and target != top
             and (_user32.GetWindowLongPtrW(target, -16) & 0x00C00000) != 0x00C00000):
         # A window with no title bar of its own lies over the buttons the app draws, and answers for them
@@ -972,7 +1085,7 @@ def _agent_screen_click_part(top, target, part, x, y, clicks, takes, right=False
                        "pressed on the Agent screen")
     if part != _CLIENT:
         raise _NotDone(f"there is nothing to click at that place: it is the edge of {title}")
-    if _agent_screen_class(target) == "SysTreeView32" and _agent_screen_class(_user32.GetAncestor(target, 1)) == "NamespaceTreeControl":
+    if pane:
         # Explorer's navigation pane (the same in the Open and Save dialogs): Explorer picks the folder to open
         # by the click's point read as a place on the SCREEN, and a posted click carries the point inside the
         # window, so a folder 193 px higher opened (Downloads opened Gallery, measured); a right click's menu
@@ -1000,22 +1113,28 @@ def _agent_screen_click_part(top, target, part, x, y, clicks, takes, right=False
         raise _NotDone(f"{title} takes no click at that place")
     if answer != 3:                                 # 3: "do not make me active"
         _agent_screen_bring_forward(top)
-    _agent_screen_post_click(takes, x, y, clicks, right)
+    _agent_screen_post_click(takes, x, y, clicks, right, hold)
+    if hold:
+        return "pressed"
     return "right click" if right else ("clicked", "double click", "triple click")[clicks - 1]
 
 
-def _agent_screen_click(x, y, clicks=1, right=False):
+def _agent_screen_click(x, y, clicks=1, right=False, hold=False):
     """One, two or three left clicks at a point of the second desktop, on what is there now. It runs on a
-    thread that has joined that desktop (_on_second_desktop). Gives what was done, in a few words.
+    thread that has joined that desktop (_on_second_desktop). Gives what was done, in a few words. With
+    `hold`, the left button is pressed there and held: the user's drag begins (_agent_screen_drag).
 
     The window is found as for a real click: the top one at the point, and inside it the window that takes
     it (_agent_screen_window_at). Told in words (_NotDone), with nothing clicked: a window that waits for its dialog
     (a posted click DOES press a control of such a window, and a greyed-out control too, where a real click
     cannot: measured), an app that does not answer, and a greyed-out control."""
+    _agent_screen_let_go()
     for top in _agent_screen_windows():
         if not _agent_screen_holds(top, x, y) or _agent_screen_click_through(top):
             continue
         if _agent_screen_class(top) == _MENU_CLASS:
+            if hold:
+                raise _NotDone("that is an open menu: it takes a click on its item, not a drag")
             if right:
                 raise _NotDone("that is an open menu: a right click on it does nothing. Use left_click on its item")
             return _agent_screen_click_menu_item(top, x, y)
@@ -1036,7 +1155,90 @@ def _agent_screen_click(x, y, clicks=1, right=False):
         if target == top:
             part = _agent_screen_title_bar_part(top, x, y, part)
         takes = _agent_screen_close_pop_ups(target)
-        return _agent_screen_click_part(top, target, part, x, y, clicks, takes, right)
+        return _agent_screen_click_part(top, target, part, x, y, clicks, takes, right, hold)
+    raise _NotDone("there is no window at that place")
+
+
+def _agent_screen_let_go():
+    """A drag of the user's still held (take_screen: its "up" never came, the take ended first) is let go
+    where it last was. Before any click there, the agent's too."""
+    global _agent_screen_held
+    held, _agent_screen_held = _agent_screen_held, None
+    if held and not held[2] and _user32.IsWindow(held[0]):     # a rich text box's button is up already
+        _user32.PostMessageW(held[0], _WM_LBUTTONUP, 0, held[1])
+
+
+def _agent_screen_drag(step, points):
+    """take_screen: the user's drag on the second desktop, by the mouse messages a real one ends up as,
+    POSTED. "down": the left button is pressed at the first point and held, in the window found as for a
+    click (_agent_screen_click). "move": it goes through the points; "up": it is let go at the last. Those go
+    to the window it was pressed in, wherever they are, as Windows sends a held mouse's to the window that
+    took the press. Measured on a web page's canvas on the Agent screen: a stroke drawn, a pointer event for
+    each point. In a rich text box each move selects from where the drag began to its last point instead
+    (_agent_screen_post_click): a plain click there puts the cursor at that place, and the text from the
+    press's cursor to it is selected. A Shift+click right of a line's text selected nothing, and a drag past
+    the end of "hello world" stopped at (0,8); so it selects (0,11) (measured). A box that does not say where
+    its cursor is (past 65535 characters) still gets the Shift+click, and so does a point past the box's
+    side: a click held to its edge there selected the wrong side of the line, or lost the selection above
+    the box, and the Shift+click selects to it and scrolls the box on (measured). Gives what was done."""
+    global _agent_screen_held
+    if step == "down":
+        return _agent_screen_click(*points[0], hold=True)
+    if _agent_screen_held is None:
+        return "nothing is held"                    # its press was not made (refused, and told so)
+    target, rich, anchor = _agent_screen_held[0], _agent_screen_held[2], _agent_screen_held[3]
+    if not _user32.IsWindow(target):
+        _agent_screen_held = None
+        raise _NotDone("the window the drag was in has closed")
+    for x, y in points[-1:] if rich else points:
+        at = wintypes.POINT(x, y)
+        _user32.ScreenToClient(target, ctypes.byref(at))
+        click = False
+        if rich and anchor is not None:
+            inside = wintypes.RECT()
+            _user32.GetClientRect(target, ctypes.byref(inside))
+            click = 0 <= at.x < inside.right and 0 <= at.y < inside.bottom
+        word = _agent_screen_word(at.x, at.y)
+        caret = None
+        if click:
+            _agent_screen_post(target, _WM_MOUSEMOVE, 0, word)
+            _agent_screen_post(target, _WM_LBUTTONDOWN, 1, word)
+            _agent_screen_post(target, _WM_LBUTTONUP, 0, word)
+            caret = _agent_screen_caret(target)
+            # Not told: back to the press, and the Shift+click below selects from there.
+            _agent_screen_ask(target, _EM_SETSEL, anchor, anchor if caret is None else caret)
+        if rich and caret is None:
+            _agent_screen_post(target, _WM_MOUSEMOVE, 4, word)      # 4: Shift is held
+            _agent_screen_post(target, _WM_LBUTTONDOWN, 5, word)    # 5: the left button, with Shift
+            _agent_screen_post(target, _WM_LBUTTONUP, 4, word)
+        elif not rich:
+            _agent_screen_post(target, _WM_MOUSEMOVE, 1, word)    # 1: the left button is down
+        _agent_screen_held = (target, word, rich, anchor)
+    if step == "up":
+        _agent_screen_let_go()
+        return "let go"
+    return "moved"
+
+
+def _agent_screen_wheel(x, y, turn, across=False):
+    """take_screen: the user's mouse wheel at a point of the second desktop, POSTED to the window there, as
+    Windows sends a real one to the window under the mouse. `turn` is in Windows' wheel steps (120 a notch),
+    up (or right, `across`) more. Measured on a web page's list on the Agent screen: two notches down
+    scrolled it 200 px. WinUI content takes no mouse messages. Gives what was done."""
+    for top in _agent_screen_windows():
+        if not _agent_screen_holds(top, x, y) or _agent_screen_click_through(top):
+            continue
+        if not _user32.IsWindowEnabled(top) or not _agent_screen_answers(top):
+            raise _NotDone(f"{_agent_screen_title(top)} takes nothing now")
+        found = _agent_screen_window_at(top, x, y, [])
+        if found is None:
+            continue                                # it lets the mouse through to what is under it
+        if _agent_screen_is_winui(found[0]):
+            raise _NotDone(f"{_agent_screen_title(top)} is a WinUI app: the wheel does not reach it on the Agent screen")
+        turn = max(-32768, min(32767, int(turn)))
+        _agent_screen_post(found[0], _WM_MOUSEHWHEEL if across else _WM_MOUSEWHEEL, (turn & 0xFFFF) << 16,
+                           _agent_screen_word(x, y))    # a wheel message carries the point on the screen
+        return "scrolled"
     raise _NotDone("there is no window at that place")
 
 
