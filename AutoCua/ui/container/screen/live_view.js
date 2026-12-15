@@ -15,6 +15,9 @@
 // ride on the scripts that drive the page. Where there is none, or it breaks,
 // the big box shows the screen box's own pictures, as they come. The list is
 // asked from /api/agent_screen/opened while the box is open (a Mac or Windows gives one).
+//   window.exchangeDone(on) app_exchange on the Mac's Agent screen (ui/service.py
+//                           ask_in_page): an app is on the user's own screen;
+//                           Done shows above the chat box, and is the answer.
 //   window.screenTake(on, ms) take_screen on Windows' Agent screen (ui/service.py
 //                           ask_in_page): the user said Yes (ms: Windows'
 //                           double-click time). The screen box
@@ -645,10 +648,53 @@
         stageScreen.focus({ preventScroll: true });
     };
 
-    // A take holds the run on its question till Done: another chat leaves
-    // it waiting, as it does a question still in the box (chat.js).
+    // app_exchange on the Mac's Agent screen (ui/service.py ask_in_page): an
+    // app of the Agent screen is on the user's own screen, for something they
+    // do in it themselves. Done, in the middle of "Agent running…" above the
+    // chat box as a take's, is the answer to the waiting run, and the app
+    // then goes back by itself. Not sent, Done can be pressed again.
+    var exchangeBtn = null, exchanging = false;
+    window.exchangeDone = function (on) {
+        if (!on) {
+            exchanging = false;
+            if (exchangeBtn) exchangeBtn.remove();
+            return;
+        }
+        if (exchanging) return;
+        if (!exchangeBtn) {
+            exchangeBtn = document.createElement('button');
+            exchangeBtn.type = 'button';
+            exchangeBtn.className = 'popup-button live-done';     // Yes's look (chat_input/popup/popup.css)
+            exchangeBtn.textContent = 'Done';
+            exchangeBtn.addEventListener('click', function (e) {
+                // Not a double click's second press: Done stands where Yes was.
+                if (!exchanging || exchangeBtn.disabled || (e && e.detail > 1)) return;
+                exchangeBtn.disabled = true;
+                fetch(ANSWER, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ pick: 1, text: 'Done' })
+                }).then(function () { window.exchangeDone(false); })
+                    .catch(function (err) {
+                        console.error('Error sending Done:', err);
+                        exchangeBtn.disabled = false;
+                    });
+            });
+        }
+        exchanging = true;
+        exchangeBtn.disabled = false;
+        // The run's row shown, as for a take: a question still up in the strip slides away.
+        var strip = byId('agentResponseStrip');
+        if (strip && strip.classList.contains('asking') && window.hideUserChoice) window.hideUserChoice();
+        if (strip) strip.classList.add('active');
+        ((strip && strip.querySelector('.strip-run')) || strip || document.body).appendChild(exchangeBtn);
+    };
+
+    // A take holds the run on its question till Done, and so does an app that
+    // is with the user: another chat leaves it waiting, as it does a question
+    // still in the box (chat.js).
     var questionWaiting = window.questionWaiting;
-    window.questionWaiting = function () { return taking || !!(questionWaiting && questionWaiting()); };
+    window.questionWaiting = function () { return taking || exchanging || !!(questionWaiting && questionWaiting()); };
 
     window.screenLive = function (on) {
         turn.classList.remove('agent-screen-shot');

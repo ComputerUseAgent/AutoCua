@@ -2763,8 +2763,9 @@ def _start_agent_run(data, via=None, hooks=None):
                     ask_user), Computer use's request_access on the Mac's Agent
                     screen (mac/controller/view.py), which asks Yes or No about
                     `command`, or with no command (and no options) asks as ask_user
-                    does, and take_screen on Windows' Agent screen
-                    (windows/controller/view.py): the question in the pop-up in
+                    does, take_screen on Windows' Agent screen
+                    (windows/controller/view.py), and app_exchange on the Mac's
+                    (its Yes or No, then its Done): the question in the pop-up in
                     the strip above the chat box (chat_input/popup), and the run
                     held, with no time
                     limit, until the user answers there (/api/user-answer). Returns
@@ -2786,6 +2787,41 @@ def _start_agent_run(data, via=None, hooks=None):
                     # already, in this chat's saved question (`take_yes`), and this run's first take asks
                     # just that: no pop-up, it opens at once, and nothing is kept, as the page shows none,
                     # unless it is left waiting again. A first take that asks something else is asked.
+                    # app_exchange (the Mac's Agent screen, mac/controller/view.py). Its first question is an
+                    # approval with no command, as take_screen's: its reason with Yes and No, and a Yes said
+                    # already in this chat's saved question answers it at once (`take_yes`). Its second has
+                    # the one option Done and shows no pop-up: the app is on the user's own screen by then,
+                    # and Done, in the strip above the chat box (live_view.js exchangeDone), is the answer.
+                    exchange = tool == "app_exchange"
+                    if exchange and list(options) == ["Done"]:
+                        waiting = {"event": threading.Event(), "answer": None, "paused": False, "stop": stop_event,
+                                   "taking": False}
+                        with _question_lock:
+                            _question = waiting
+                        if webview_window and run_is_current():
+                            webview_window.evaluate_js("window.exchangeDone && window.exchangeDone(true)")
+                        try:
+                            while not stop_event.is_set():
+                                if waiting["event"].wait(0.25):
+                                    return waiting["answer"]
+                            if waiting["paused"]:
+                                # Left while the app was with them: the chat, opened, asks its Yes or No again.
+                                run_asks.append({"question": question, "options": ["Yes", "No"], "answer": None,
+                                                 "approve": True, "reason": question, "command": ""})
+                                left_question.append(question + "\n\n1. Yes\n2. No")
+                                return "paused"
+                            return None
+                        finally:
+                            with _question_lock:
+                                if _question is waiting:
+                                    _question = None
+                            if webview_window:
+                                webview_window.evaluate_js("window.exchangeDone && window.exchangeDone(false)")
+                    if exchange:
+                        said = bool(take_yes) and question.strip() == take_yes[0]
+                        take_yes.clear()
+                        if said:
+                            return (1, "Yes")
                     take = tool == "take_screen"
                     said_yes = take and bool(take_yes) and question.strip() == take_yes[0]
                     if take:
@@ -2802,7 +2838,7 @@ def _start_agent_run(data, via=None, hooks=None):
                     # An approval keeps its parts apart too, so a chat reopened on
                     # it asks it again in the same pop-up (chat.js -> chatAskSaved):
                     # its reason, its command, Yes and No.
-                    if (tool == "request_access" and command) or take:
+                    if (tool == "request_access" and command) or take or exchange:
                         asked.update({"approve": True, "reason": question, "command": command})
                     if not said_yes:
                         run_asks.append(asked)
@@ -2810,7 +2846,8 @@ def _start_agent_run(data, via=None, hooks=None):
                         _question = waiting
                     # request_access with a command: an approval, its command in a box of its own (popup.tsx)
                     box = {"question": md_render(question), "options": [md_render_inline(o) for o in options],
-                           "approve": (tool == "request_access" and bool(command)) or take, "command": command}
+                           "approve": (tool == "request_access" and bool(command)) or take or exchange,
+                           "command": command}
                     if webview_window and run_is_current():
                         webview_window.evaluate_js(open_take if said_yes else
                                                    f"window.showUserChoice && window.showUserChoice({json.dumps(box)})")
@@ -2879,7 +2916,8 @@ def _start_agent_run(data, via=None, hooks=None):
                 # the same box as the browser's questions, and a question with no
                 # command in the chat box, as ask_user (mac/controller/view.py).
                 # Windows' Agent screen: take_screen asks Yes or No there too
-                # (windows/controller/view.py).
+                # (windows/controller/view.py). The Mac's app_exchange asks Yes or
+                # No the same way, and then waits for Done.
                 if run_pkg in ('mac', 'windows') and agent_screen_run:
                     agent.controller.ask = ask_in_page
 
