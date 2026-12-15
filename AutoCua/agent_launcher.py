@@ -435,7 +435,8 @@ def run_agent(mode, provider, model, task=None, os=None,
               device=None, ios_version=None, sim_device=None, app_build=None,
               android_version=None,
               save_conversation=False, external_terminal=False,
-              extra_tasks=None, devices=None, ui=False, **agent_kwargs):
+              extra_tasks=None, devices=None, ui=False, thinking=None,
+              **agent_kwargs):
     """Create the AgentService for mode/os, run the task, return its response dict.
 
     ui: True opens the desktop app (AutoCua/ui) instead of running
@@ -487,6 +488,12 @@ def run_agent(mode, provider, model, task=None, os=None,
     For "mobile use, ios" and "mobile use, android" the device connection is
     opened first and always closed when the agent terminates (success, error,
     or Ctrl+C), and so are a simulator or an emulator the run started.
+
+    thinking: how hard the model thinks, one of its levels in
+    AutoCua/llm_provider/thinking.json (for example "low", "high", "max", or
+    "off" where it can stop thinking). Left out, every model runs on its
+    lowest level that thinks; the same goes for any other model the run uses.
+    A level the model does not list is a ValueError that names its levels.
     """
     if task is None and devices is None:
         # task has a default only so devices={...} can stand in for it.
@@ -495,6 +502,11 @@ def run_agent(mode, provider, model, task=None, os=None,
         from AutoCua.ui.service import main as launch_ui
         launch_ui()
         return {"status": "success", "message": "desktop app closed"}
+
+    # The run's thinking level, before any agent starts: the agents (and their
+    # own processes) read it when they first load their model.
+    from AutoCua.llm_provider.llm_manager import set_thinking
+    set_thinking(provider, model, thinking)
 
     kind, mobile_os = _parse_mode(mode, os)
 

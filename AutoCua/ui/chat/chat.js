@@ -161,6 +161,14 @@
                 var isCoder = (data.agent_mode === 'coder');   // single read point of the backend marker
                 if (isCoder) {
                     if (window.cliCoderHistory) window.cliCoderHistory(exchanges);
+                    // Its run was left on a question (New chat, another chat, the app
+                    // closed): it asks again (cli_stage.js), the answer goes on from there.
+                    var lastRun = exchanges.length ? exchanges[exchanges.length - 1] : null;
+                    var runAsks = (lastRun && lastRun.status === 'waiting' && Array.isArray(lastRun.asks)) ? lastRun.asks : [];
+                    var runLeft = runAsks[runAsks.length - 1];
+                    if (runLeft && runLeft.answer_html == null && runLeft.answer_text == null && window.cliCoderAsk) {
+                        window.cliCoderAsk({ question: runLeft.question_html || '', options: runLeft.options_html || [], saved: true });
+                    }
                 } else {
                     // Its last turn, like the live view after a run: the request
                     // top right, the reply in the bottom container. The reply is

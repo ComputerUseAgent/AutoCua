@@ -3,7 +3,8 @@
 //! The port of the coder's path through mac/controller/view.py (the
 //! ControllerView class): route_action's flat path for the coder's tools
 //! (shell, read, grep, glob, write, replace, web, plan, todo_list,
-//! update_todo, wait, scratchpad, subagent, exit), the subagent spawn (the
+//! update_todo, wait, scratchpad, subagent, exit; and the app's Coder mode's
+//! user_choice and ask_user, which the mac coder has not), the subagent spawn (the
 //! mac minion) and the end-of-batch wait that turns each subagent's report
 //! into its call's result. The result dicts, their key order and texts, the
 //! early returns and the whole-batch error are the mac ones. Left out: the
@@ -211,6 +212,10 @@ pub struct ControllerView {
     /// subagent's start, output lines and end go up the stdout marker pipe,
     /// for the coder card's subagent bots.
     pub(crate) ui_markers: bool,
+    /// The app's Coder mode (AgentService's user_tools): the pipe the user's
+    /// answers come down, for ask_user and user_choice (ask_user below).
+    /// None for everyone else, a subagent too.
+    pub(crate) answers: Option<Py<PyAny>>,
 }
 
 impl ControllerView {
@@ -251,6 +256,7 @@ impl ControllerView {
             delivered: Vec::new(),
             delivered_windows: Vec::new(),
             ui_markers: false,
+            answers: None,
         })
     }
 
@@ -566,6 +572,18 @@ impl ControllerView {
                     results.push(Slot::Done(py.detach(|| cli.replace(&path, line, &old_block, &new_block))));
                 }
 
+                // A question to the user: the run holds here, with no time
+                // limit, until the answer comes. With none (the user stopped
+                // the run or left the question waiting) the batch ends on it,
+                // and the run too (main/service.rs).
+                "user_choice" | "ask_user" => {
+                    let row = self.ask_user(py, &action_type, item);
+                    if row.get("status").and_then(Value::as_str) == Some("stopped") {
+                        return Ok(row);
+                    }
+                    results.push(Slot::Done(row));
+                }
+
                 "exit" => {
                     let summary = item.get("value").cloned().unwrap_or(Value::Null);
                     return Ok(json!({"status": "success", "action": "exit", "summary": summary}));
@@ -611,6 +629,68 @@ impl ControllerView {
             }
         }
         Ok(json!({"status": "success", "action": "multiple", "results": results}))
+    }
+
+    /// ask_user or user_choice (`kind`), the browser agent's two
+    /// (browser/controller/view.rs ask_user): the question in `value` and,
+    /// for user_choice, its options (option_1..option_3, the empty ones left
+    /// out) go up the stdout marker pipe as `ask` [kind, question, options].
+    /// The app asks the user (ui/service.py start_coder) and writes the
+    /// answer down `answers` (this process's stdin as it started, kept for
+    /// this alone: AutoCua/coder/__main__.py _answer_pipe) as one JSON line:
+    /// {"pick", "text"}, the row picked (an option, or the row after them
+    /// with the user's own words; ask_user's words are row 1), or {} when
+    /// none came. Waits for that line with no time limit, without the GIL
+    /// (Python's readline lets it go). The result is what the user chose or
+    /// wrote, or "stopped" when no answer came.
+    fn ask_user(&self, py: Python<'_>, kind: &str, item: &Value) -> Value {
+        let row = |status: &str, message: String| {
+            json!({"status": status, "action": "tool", "tool": kind, "message": message})
+        };
+        let Some(answers) = self.answers.as_ref() else {
+            return row("error", format!("`{kind}` is not available in this run: nobody is here to answer"));
+        };
+        let question = crate::coder::py_strip(&arg_str(item, "value", "")).to_string();
+        if question.is_empty() {
+            return row("error", "empty question: write it in `value`".to_string());
+        }
+        let options: Vec<String> = if kind == "user_choice" {
+            ["option_1", "option_2", "option_3"]
+                .iter()
+                .map(|key| crate::coder::py_strip(&arg_str(item, key, "")).to_string())
+                .filter(|option| !option.is_empty())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if kind == "user_choice" && options.is_empty() {
+            return row("error", "no option: `option_1` is the one you recommend most".to_string());
+        }
+        crate::coder::main::service::send_marker("ask", json!([kind, question, options]));
+        let line = answers
+            .bind(py)
+            .call_method0("readline")
+            .and_then(|line| line.call_method1("decode", ("utf-8", "replace")))
+            .and_then(|line| line.extract::<String>());
+        let answer = match line {
+            Ok(line) => serde_json::from_str::<Value>(line.trim()).ok(),
+            Err(_) => None,
+        };
+        let Some(pick) = answer.as_ref().and_then(|a| a.get("pick")).and_then(Value::as_i64) else {
+            return row(
+                "stopped",
+                "the user has not answered yet: the run ended here, and their answer comes as the next request"
+                    .to_string(),
+            );
+        };
+        let text = answer.as_ref().and_then(|a| a.get("text")).and_then(Value::as_str).unwrap_or("").trim();
+        let picked = usize::try_from(pick).ok().filter(|&n| n >= 1).and_then(|n| options.get(n - 1));
+        let message = match picked {
+            Some(option) => format!("User selected: \"{option}\". Keep this answer in mind."),
+            None if kind == "ask_user" => format!("User replied: \"{text}\". Keep this answer in mind."),
+            None => format!("User wrote their own answer: \"{text}\". Keep this answer in mind."),
+        };
+        row("success", message)
     }
 
     /// Start one subagent child for `query` in `mode` and register it (the

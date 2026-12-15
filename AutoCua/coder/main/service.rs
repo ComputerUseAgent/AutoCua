@@ -23,8 +23,11 @@
 //! of the chat this run answers, sent as <user_request=N>. report_usage:
 //! each call's token usage, sent up a stdout marker for the memory bar. A
 //! child run from AutoCua/coder/__main__.py (ui_markers) also sends its todo
-//! list that way, for the coder's card. The result file belongs to that
-//! entry; task and on_complete are taken and ignored.
+//! list that way, for the coder's card. The app's Coder mode also passes
+//! user_tools, the pipe the user's answers come down: the coder gets
+//! ask_user and user_choice and asks the user through the app
+//! (controller/service.rs ask_user). The result file belongs
+//! to that entry; task and on_complete are taken and ignored.
 
 use std::collections::HashSet;
 use std::io::IsTerminal;
@@ -165,6 +168,10 @@ pub struct AgentService {
     /// A child of the app (AutoCua/coder/__main__.py): the todo list goes up
     /// the stdout marker pipe too.
     ui_markers: bool,
+    /// The app's Coder mode: the coder may ask the user (the registry's
+    /// USER_TOOLS). Without it those tools leave the tool list: nobody could
+    /// answer.
+    user_tools: bool,
     llm: Py<LLMManager>,
     controller: Mutex<ControllerView>,
     compression: Py<PyAny>,
@@ -586,8 +593,11 @@ impl AgentService {
         let llm = self.llm.get();
         // The model can only call the tools this request gives it, so the
         // modes work on the request alone: the provider reads its tool list
-        // every request.
-        let hidden = hidden_tools(&lp.modes_on);
+        // every request. The user's tools go too when nobody can answer.
+        let mut hidden = hidden_tools(&lp.modes_on);
+        if !self.user_tools {
+            hidden.extend(registry::USER_TOOLS);
+        }
         llm.hide_tools(py, &hidden)?;
 
         let outcome = if stdout_tty() {
@@ -899,6 +909,11 @@ impl AgentService {
         set_last(tr, view::encode_results(&all))?;
 
         lp.is_first = false;
+        // A question no answer came to (ask_user, user_choice): the run ends
+        // here, and the answer comes as the next request.
+        if action_result.get("status").and_then(Value::as_str) == Some("stopped") {
+            return Ok(Flow::Break);
+        }
         Ok(Flow::Continue)
     }
 }
@@ -908,7 +923,7 @@ impl AgentService {
     /// The mac signature. task and on_complete are taken and ignored;
     /// **_extra takes what agent_launcher forwards for other agents (its
     /// signature filter cannot read an extension type's arguments), and
-    /// ui_markers from AutoCua/coder/__main__.py.
+    /// ui_markers and user_tools from AutoCua/coder/__main__.py.
     #[new]
     #[pyo3(signature = (provider, model, save_conversation=None, api_key=None, stop_event=None,
         task=None, on_complete=None, external_terminal=None, report_usage=None, request_no=None,
@@ -951,13 +966,26 @@ impl AgentService {
             }
             _ => None,
         };
-        let ui_markers = match &_extra {
-            Some(extra) => match extra.get_item("ui_markers")? {
-                Some(v) => v.is_truthy()?,
-                None => false,
-            },
-            None => false,
+        let extra_flag = |key: &str| -> PyResult<bool> {
+            match &_extra {
+                Some(extra) => match extra.get_item(key)? {
+                    Some(v) => v.is_truthy(),
+                    None => Ok(false),
+                },
+                None => Ok(false),
+            }
         };
+        let ui_markers = extra_flag("ui_markers")?;
+        // Coder mode's: the pipe the user's answers come down
+        // (AutoCua/coder/__main__.py _answer_pipe), or None.
+        let answers: Option<Py<PyAny>> = match &_extra {
+            Some(extra) => extra
+                .get_item("user_tools")?
+                .filter(|v| v.is_truthy().unwrap_or(false))
+                .map(Bound::unbind),
+            None => None,
+        };
+        let user_tools = answers.is_some();
         let save_conversation = match &save_conversation {
             Some(v) => v.is_truthy()?,
             None => false,
@@ -987,6 +1015,7 @@ impl AgentService {
         let mut controller =
             ControllerView::new(py, &provider, &model, &session_id, api_key.as_deref(), false, external_terminal, save_conversation)?;
         controller.ui_markers = ui_markers;
+        controller.answers = answers;
 
         // Rolling handoff compression: the shared controller with this
         // crate's two transcript callables. It reads the instance and
@@ -1040,6 +1069,7 @@ impl AgentService {
             request_no,
             report_usage,
             ui_markers,
+            user_tools,
             llm,
             controller: Mutex::new(controller),
             compression,

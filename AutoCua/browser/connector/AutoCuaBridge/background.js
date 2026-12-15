@@ -13,7 +13,7 @@
 // opens or closes, {type: "reopened", from, to} when a frozen or crashed tab was opened
 // again, {type: "keepalive"}, {id: "x<n>", type: "save", ...} from the panel's Scan,
 // and from the side panel (below) {id: "x<n>", type: "chat", text, provider, model, speed,
-// session_id}, {id: "x<n>", type: "models"}, {id: "x<n>", type: "key", provider,
+// thinking, session_id}, {id: "x<n>", type: "models"}, {id: "x<n>", type: "key", provider,
 // key | delete}, {id: "x<n>", type: "status", session_id, history, open, download} and
 // {id: "x<n>", type: "stop", session_id}, answered the same way.
 importScripts("element.js", "tools.js");
@@ -318,7 +318,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     : msg.type === "status" ? { type: "status", session_id, history: msg.history === true, open: msg.open === true, download: msg.download === true }
     : msg.type === "stop" ? { type: "stop", session_id }
     : { type: "chat", text: String(msg.text || ""), provider: msg.provider || null, model: msg.model || null,
-        speed: msg.speed === "fast" ? "fast" : "quality", session_id };
+        speed: msg.speed === "fast" ? "fast" : "quality",
+        thinking: typeof msg.thinking === "string" ? msg.thinking : null, session_id };
   bridgeRequest(payload, 10000, 2000, true).then(
     (result) => sendResponse({ ok: true, result }),
     (e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));

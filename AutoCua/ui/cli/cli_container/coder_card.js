@@ -1156,6 +1156,10 @@
         }
         function hasExit(obj) { return actionList(obj).some(function (a) { return a && a.type === 'exit'; }); }
         function hasMinion(obj) { return actionList(obj).some(function (a) { return a && (a.type === 'minion' || a.type === 'subagent'); }); }
+        // Coder mode's question to you (ask_user, user_choice): the coder waits for your
+        // answer, not for its model (askWait).
+        function hasAsk(obj) { return actionList(obj).some(function (a) { return a && (a.type === 'ask_user' || a.type === 'user_choice'); }); }
+        var asking = false;
 
         // ---- hand-typed terminal (Coder) ----------------------------------------
         // The `>` prompt is a real input: Enter runs the command through /api/shell-exec
@@ -1375,8 +1379,9 @@
             // Anticipate the next step once this packet's tools finish playing — but NOT after
             // a dispatched minion: the coder is blocked until that minion returns, so the chain
             // would sit on the opening beats while nothing is being asked. It stops at
-            // "dispatched subagent" and endSubagent() restarts the opening phase.
-            anticipateNext = !hasExit(obj) && !hasMinion(obj);
+            // "dispatched subagent" and endSubagent() restarts the opening phase. Nor after a
+            // question to you: your answer restarts it (askWait).
+            anticipateNext = !hasExit(obj) && !hasMinion(obj) && !hasAsk(obj);
             playTools();   // covers a packet with no chain tools — hand straight to the next opening
         }
         // made again for each run (begin): a run stopped mid-packet must not leave half
@@ -1711,7 +1716,7 @@
                 clearTimeout(openTimer); openTimer = null;
                 clearTimeout(toolTimer); toolTimer = null;
                 toolQ.length = 0; openNext = null; thinkingStep = null;
-                anticipateNext = receivedEarly = fastOpening = openingDone = false;
+                anticipateNext = receivedEarly = fastOpening = openingDone = asking = false;
                 if (box) return;           // the coder box keeps what it shows while it closes
                 if (actionChain) actionChain.dispose();
                 if (tracker) tracker.dispose();
@@ -1746,6 +1751,23 @@
             print: function (text, cls, mode) { outStream.push(text, cls, mode, (mode === 'html' || mode === 'typehtml') ? text : null); outStream.settle(); markOut(); },
             // the chat glides to its end (your message just went in)
             toEnd: function () { outStream.toEnd(); },
+            // Coder: the run waits for your answer to its question (cli_stage.js cliCoderAsk),
+            // with no time limit: its live line says so, typed in and shimmering, as the
+            // browser agent's bubble does, and no opening phase plays meanwhile (the coder asks
+            // its model nothing till the answer is in). Off, answered: the next step's opening.
+            askWait: function (on) {
+                stopFunLines();
+                if (on) {
+                    asking = true;
+                    anticipateNext = false;
+                    if (thinkStream) { thinkStream.reset(); thinkStream.push('Waiting for reply'); }
+                    return;
+                }
+                if (!asking) return;
+                asking = false;
+                if (thinkStream) thinkStream.reset();
+                startOpening();
+            },
             // Coder: a new chat's hello, written whole on the live line at once (it shows
             // there until the chat has a line of its own; coder_card.css).
             hello: function (t) {

@@ -163,6 +163,8 @@
             askGlowStop(true);
             askWait(false);
             window.sendUserAnswer(text);
+            // Coder: the answer under its question in the terminal's chat (cli_stage.js)
+            if (window.cliCoderAnswer) window.cliCoderAnswer(text);
             chatInput.value = '';
             chatInput.disabled = true;
             chatInput.classList.add('agent-active');
@@ -262,6 +264,9 @@
                     os: (agentMode === 'mobile' || agentMode === 'computer') ? agentSub : null,
                     // ⚡/✨ toggle state lives only in the .quality class (read live at send)
                     speed: (flipToggle && !flipToggle.classList.contains('quality')) ? 'fast' : 'quality',
+                    // The Thinking drop-up's level for this model (script.js); the
+                    // backend runs every other model on its lowest.
+                    thinking: window.getThinkingPick ? window.getThinkingPick() : null,
                     // The strip's picker (strip_picker.js), each in the mode it shows in.
                     // Computer use: Agent screen runs on a desktop of its own, Full
                     // control on the user's screen.

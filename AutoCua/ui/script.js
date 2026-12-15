@@ -101,6 +101,30 @@ document.addEventListener('DOMContentLoaded', () => {
         return (p && p.models) || [];
     };
 
+    // THINKING, the drop-up right after the model picker: the picked model's
+    // levels from llm_provider/thinking.json, lowest first (providersData's
+    // models carry them). It starts on the lowest level that thinks and goes back
+    // there when the model changes; chat_input.js sends it with the task
+    // (window.getThinkingPick). Hidden for a model with no levels.
+    const THINKING_LABELS = { off: 'Off', on: 'On', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
+    let thinkingDropdown = null;
+    let thinkingLevel = null;
+    const modelLevels = () => {
+        const m = activeProviderModels().find(x => x.id === selectedModel);
+        return (m && Array.isArray(m.thinking)) ? m.thinking : [];
+    };
+    // fresh: a model was just picked, so it starts on its lowest again.
+    const refreshThinking = (fresh) => {
+        if (!thinkingDropdown) return;
+        const levels = modelLevels();
+        const root = document.getElementById('chatThinkingDropdown');
+        if (root) root.hidden = !levels.length;
+        thinkingDropdown.setItems(levels.map(l => ({ value: l, label: THINKING_LABELS[l] || l })));
+        if (fresh || !levels.includes(thinkingLevel)) thinkingLevel = levels.find(l => l !== 'off') || levels[0] || null;
+        if (thinkingLevel) thinkingDropdown.select(thinkingLevel);
+    };
+    window.getThinkingPick = () => (modelLevels().includes(thinkingLevel) ? thinkingLevel : null);
+
     // Sync the chat drop-up: fill it with the active provider's models, and set its
     // label — the chosen model's name, else the provider name, else "select model".
     const refreshChatDropdown = () => {
@@ -117,6 +141,7 @@ document.addEventListener('DOMContentLoaded', () => {
         } else {
             chatDropdown.setPlaceholder('select model');
         }
+        refreshThinking(false);
     };
 
     // Gate the chat input on whether the provider's key (or Vertex config, for
@@ -156,6 +181,7 @@ document.addEventListener('DOMContentLoaded', () => {
         selectedModel = modelId || null;
         persistSelection({ model: selectedModel });
         if (chatDropdown && selectedModel) chatDropdown.select(selectedModel);
+        refreshThinking(true);
         gateOnConfig(selectedProvider, selectedModel);
     };
 
@@ -407,6 +433,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (chatDropdown) return;
         chatDropdown = makeDropdown('chatModelDropdown', (modelId) => { if (modelId) setModel(modelId); });
         if (!chatDropdown) return;
+        thinkingDropdown = makeDropdown('chatThinkingDropdown', (level) => { if (level) thinkingLevel = level; });
         const trig = document.querySelector('#chatModelDropdown .model-dropdown-trigger');
         if (trig) trig.addEventListener('click', () => {
             if (!selectedProvider && window.showToast) window.showToast('Please set the provider in Settings');
