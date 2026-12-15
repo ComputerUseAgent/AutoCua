@@ -225,6 +225,11 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
+/* An approval with no command (take_screen on Windows' Agent screen,
+   ui/service.py ask_in_page): its reason, then Yes and No, no box. */
+.popup-command:has(> .popup-command-text > code:empty) {
+    display: none;
+}
 
 /* Yes on the left, No on the right, side by side in the middle, as Submit. */
 .popup-answers {
