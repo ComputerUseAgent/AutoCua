@@ -952,6 +952,17 @@ def get_llm_providers():
             providers.append({'id': 'hcompany', 'name': 'hcompany', 'models': format_models(hcompany_models)})
         if ollama_models:
             providers.append({'id': 'ollama', 'name': 'ollama', 'models': format_models(ollama_models)})
+        # The Thinking button's levels for each model, lowest first
+        # (llm_provider/thinking.json); none = no button for that model.
+        try:
+            thinking = importlib.import_module(f"{base}.llm_manager").thinking_levels()
+        except Exception:
+            debug_exception("get_llm_providers: thinking.json")
+            thinking = {}
+        for p in providers:
+            levels = thinking.get(p['id']) or {}
+            for m in p['models']:
+                m['thinking'] = levels.get(m['id']) or []
         return providers
     except Exception:
         debug_exception("get_llm_providers")
@@ -2420,6 +2431,18 @@ def start_agent():
     return _start_agent_run(request.get_json() or {})
 
 
+def _set_thinking(provider, model, level):
+    """The run's thinking level (llm_manager.set_thinking): the chat box's
+    Thinking pick for its model, the lowest level that thinks for every other
+    model, and for all of them when nothing was picked. A level the model does
+    not list (a page from before a model change) falls back to the lowest."""
+    from AutoCua.llm_provider.llm_manager import set_thinking
+    try:
+        set_thinking(provider, model, level or None)
+    except ValueError:
+        set_thinking(provider, model, None)
+
+
 def _start_agent_run(data, via=None, hooks=None):
     """The run behind /api/start-agent, so a task from elsewhere (the Telegram
     bot) starts the same way and the page shows it as a sent message. data:
@@ -2457,6 +2480,7 @@ def _start_agent_run(data, via=None, hooks=None):
 
         if not all([provider, model, task]):
             return jsonify({'error': 'Missing provider, model, or task'}), 400
+        _set_thinking(provider, model, data.get('thinking'))
 
         # ── Agent mode: mobile+ios runs the iOS agent, mobile+android the Android
         # agent; anything else = host desktop ──
@@ -3310,6 +3334,7 @@ def _run_extension_chat(req, answer) -> None:
                "turn": len((saved or {}).get("exchanges") or [])}
         _ext_sessions[sid]["run"] = run
         _ext_current = sid
+        _set_thinking(pick['provider'], pick['model'], req.get('thinking'))
         _ext_thread = threading.Thread(
             target=_ext_session_run, daemon=True,
             args=(sid, pick['provider'], pick['model'], task,
@@ -3868,6 +3893,7 @@ def start_coder():
 
         if not all([provider, model, task]):
             return jsonify({'error': 'Missing provider, model, or task'}), 400
+        _set_thinking(provider, model, data.get('thinking'))
 
         api_key = get_provider_api_key(provider)
 

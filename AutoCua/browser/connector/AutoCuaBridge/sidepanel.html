@@ -186,6 +186,18 @@
      keeps its size and is only locked: the text read-only (sidepanel.js lockBox), the
      Model button dimmed and still. */
   form.agent-active .model { opacity: 0.45; pointer-events: none; }
+  /* Thinking (sidepanel.js), right after the Model button, in its look: a brain mark and
+     the level the next task thinks at, its list of the model's levels opening above it.
+     Gone for a model with no levels. */
+  .think .think-mark { color: rgba(90, 90, 90, 0.75); }
+  #think-menu { min-width: 130px; }
+  /* A short row (a narrow panel, a long model name): both keep one line, the level whole
+     and the model's name cut with "…", as the app's chat box cuts it. */
+  #think-pick, .model svg { flex-shrink: 0; }
+  #think-name { white-space: nowrap; }
+  .pick:has(> #model) { min-width: 0; }
+  #model { max-width: 100%; }
+  #model-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* Include tab (sidepanel.js), right of the Model button: the tab on show goes into the
      AutoCua group for the agent. Off, as the Model button; on (the tab on show is in the
      group) it is green, Tab included with a tick, and takes no clicks. Dimmed and still
@@ -383,6 +395,10 @@
     <div class="pick">
       <button class="model" id="model" type="button" aria-haspopup="listbox" aria-label="Model"><span id="model-name">Model</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg></button>
       <div class="menu up" id="model-menu" role="listbox" hidden></div>
+    </div>
+    <div class="pick" id="think-pick" hidden>
+      <button class="model think" id="think" type="button" aria-haspopup="listbox" aria-label="Thinking level"><svg class="think-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg><span id="think-name">Thinking</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg></button>
+      <div class="menu up" id="think-menu" role="listbox" hidden></div>
     </div>
     <button class="include" id="include" type="button" title="Put this tab in the AutoCua group: the agent works in it from your next task"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path class="include-plus" d="M12 12v5M9.5 14.5h5"/><path class="include-tick" d="M9 14.5l2 2 4-4"/></svg><span>Include tab</span></button>
     <div class="orb">
