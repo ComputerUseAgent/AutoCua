@@ -26,12 +26,18 @@
 
     var control = 'full', browser = 'headful', phone = 'hardware';
 
+    // Linux has no Agent screen yet (the app refuses one there, ui/service.py):
+    // its row is grey, says (Coming soon) in place of (Beta), and is never picked.
+    function soon(value) {
+        return value === 'agent_screen' && document.documentElement.dataset.host === 'linux';
+    }
+
     window.agentControl = function () { return control; };
     // A reopened chat asking again an approval of the Agent screen
     // (chat_input.js chatAskSaved): its answer goes on there.
     window.agentControlSet = function (value) {
         var next = value === 'agent_screen' ? 'agent_screen' : 'full';
-        if (next === control) return;
+        if (next === control || soon(next)) return;
         control = next;
         document.dispatchEvent(new CustomEvent('agentcontrol:changed', { detail: { control: control } }));
         paint();
@@ -79,6 +85,12 @@
             var on = row.dataset.value === side(row.dataset.group);
             row.classList.toggle('selected', on);
             row.setAttribute('aria-checked', on ? 'true' : 'false');
+            if (soon(row.dataset.value)) {
+                row.classList.add('pick-soon');
+                row.setAttribute('aria-disabled', 'true');
+                var tag = row.querySelector('.pick-beta');
+                if (tag) tag.textContent = '(Coming soon)';
+            }
         });
     }
 
@@ -126,6 +138,7 @@
             row.addEventListener('click', function () {
                 if (running()) return;
                 if (!bar.classList.contains('open')) { open(true); return; }   // the one row on show: up it comes
+                if (soon(row.dataset.value)) return;                             // grey: nothing to pick yet
                 pick(row);
                 open(false);
             });
