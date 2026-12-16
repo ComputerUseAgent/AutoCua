@@ -65,11 +65,22 @@ body.cli-coder #cliContainer {
     min-width: 0;
     min-height: 0;
 }
-/* a size container: the terminal box opens to a share of it (coder_card.css) */
-body.cli-stage.cli-coder #cliContainer { padding: 0; position: relative; container-type: size; }
+/* a size container: the terminal box opens to a share of it (coder_card.css).
+   It reaches half a bot out on its left, as the chat does (#chatScroll), and
+   so do the boxes in it that cut what is outside them (this one's .cc-agent;
+   .cc-body and the chat's view, coder_card.css): the run's bot comes in from
+   there (coder_card.js botIn), and is not cut on the way. Their content
+   stays where it was. */
+body.cli-stage.cli-coder #cliContainer {
+    padding: 0 0 0 calc(var(--reply-bot-w) / 2);
+    margin-left: calc(var(--reply-bot-w) / -2);
+    position: relative;
+    container-type: size;
+}
 body.cli-coder #cliContainer .cc-agent {
     position: absolute;
     inset: 0;
+    padding-left: calc(var(--reply-bot-w) / 2);
 }
 /* Coder picked: its terminal is there at once and the chat is gone at once
    (owner, 2026-12-14: "instant on code, just the bot lands"). Left, they still

@@ -35,11 +35,7 @@
             if (window.screenStageOff) window.screenStageOff();
             if (window.chatScroll) window.chatScroll.setLiveScreen(false);
         }
-        // The chat glides down to its last line (toEnd): by this much. A run's
-        // bot still flying over to its place aims where that place will be.
-        var sc = document.getElementById('chatScroll');
-        var by = (!still && sc) ? Math.max(0, sc.scrollHeight - sc.clientHeight - sc.scrollTop) : 0;
-        if (bot) bot(by);
+        if (bot) bot();                                    // to its place beside the reply, if that moved
         if (!still && window.chatScroll) window.chatScroll.toEnd();   // its last line in view
     };
 

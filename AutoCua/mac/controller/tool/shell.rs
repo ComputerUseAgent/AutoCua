@@ -347,8 +347,8 @@ const NO_INTERACTIVE: &str = "Not run: on the Agent screen osascript does not ta
 /// The program that runs a script, once it was read: the real one.
 const OSASCRIPT: &str = "/usr/bin/osascript";
 const OSASCRIPT_USAGE: &str = "usage: osascript [-l language] [-e script] [-i] [-s {ehso}] [programfile] [argument ...]";
-const NO_FOLDER: &str = "Not run: a folder opens in Finder, and Finder has one copy on a Mac, the person's own: the shell does not show it on the Agent screen. List the folder with ls, or open a file of it: open \"<file>\". To have a Finder window of it here, ask the user with request_access.";
-const NO_FINDER: &str = "Not run: Finder has one copy on a Mac, the person's own: the shell does not show it on the Agent screen. Work on files and folders with the shell (ls, mv, cp, mkdir), or open a file: open \"<file>\". To use Finder itself, ask the user with request_access.";
+const NO_FOLDER: &str = "Not run: a folder opens in Finder, and Finder has one copy on a Mac, the person's own: the shell does not show it on the Agent screen. List the folder with ls, or open a file of it: open \"<file>\". To have a Finder window of it here, take it with app_exchange (action take, app Finder, open: the folder).";
+const NO_FINDER: &str = "Not run: Finder has one copy on a Mac, the person's own: the shell does not show it on the Agent screen. Work on files and folders with the shell (ls, mv, cp, mkdir), or open a file: open \"<file>\". To use Finder itself, take it with app_exchange (action take, app Finder).";
 /// The words `open` takes on the Agent screen (`open` with no word prints all it knows).
 const OPEN_USAGE: &str = "Usage: open [-e] [-t] [-W] [-n] [-g] [-j] [-F] [-b <bundle identifier>] [-a <application>] [-u URL] [filenames] [--args arguments]";
 /// TextEdit, the app of `open -e`.

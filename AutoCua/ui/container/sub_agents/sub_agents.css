@@ -8,7 +8,8 @@
    phone's screen, then the tool chain (its logos only) and the tracking
    progress (tracking_progress.css); a coder's box is its box card
    (cli/cli_container/coder_card.js). A box opens and closes by its slot's
-   height and opacity.
+   height and opacity; its bot comes in from its left, as the run's bot does
+   (chat_input/mode_bot.js comeIn).
    ===================================================================== */
 .chat-turn.live > .sub-stack {
     grid-row: 6;             /* without it the stack lands in the empty row 2 */
@@ -17,9 +18,12 @@
 }
 /* What opens and closes: sub_agents.js sets its height and opacity while it
    moves. The gap above its box is inside it, so the gap goes with it, and
-   an empty stack has none. */
+   an empty stack has none. It reaches half a bot out on its left: its bot
+   comes in from there, and is not cut on the way. */
 .sub-slot {
     overflow: hidden;
+    margin-left: calc(var(--reply-bot-w) / -2);
+    padding-left: calc(var(--reply-bot-w) / 2);
     transition: height 0.35s cubic-bezier(0.25, 0.8, 0.25, 1), opacity 0.35s ease;
 }
 /* A gap under the box above it; room on its left for its bot, a bot and a

@@ -4,7 +4,8 @@
 // and the whole strip comes up a little: the other row stands with it, one
 // under the other, the tick on the one that is on. Picking one brings the
 // strip back down. So does a click elsewhere, or Esc. It holds still while a
-// run goes.
+// run goes. Up and down take the strip's one speed (chat_input.css
+// --strip-speed), as all of the strip does.
 //
 // Which two rows, by the mode (the strip's data-group):
 //   - Coder: Auto / Manual, who types in the terminal. agent_mode.js keeps
@@ -25,12 +26,18 @@
 
     var control = 'full', browser = 'headful', phone = 'hardware';
 
+    // Linux has no Agent screen yet (the app refuses one there, ui/service.py):
+    // its row is grey, says (Coming soon) in place of (Beta), and is never picked.
+    function soon(value) {
+        return value === 'agent_screen' && document.documentElement.dataset.host === 'linux';
+    }
+
     window.agentControl = function () { return control; };
     // A reopened chat asking again an approval of the Agent screen
     // (chat_input.js chatAskSaved): its answer goes on there.
     window.agentControlSet = function (value) {
         var next = value === 'agent_screen' ? 'agent_screen' : 'full';
-        if (next === control) return;
+        if (next === control || soon(next)) return;
         control = next;
         document.dispatchEvent(new CustomEvent('agentcontrol:changed', { detail: { control: control } }));
         paint();
@@ -78,6 +85,12 @@
             var on = row.dataset.value === side(row.dataset.group);
             row.classList.toggle('selected', on);
             row.setAttribute('aria-checked', on ? 'true' : 'false');
+            if (soon(row.dataset.value)) {
+                row.classList.add('pick-soon');
+                row.setAttribute('aria-disabled', 'true');
+                var tag = row.querySelector('.pick-beta');
+                if (tag) tag.textContent = '(Coming soon)';
+            }
         });
     }
 
@@ -109,11 +122,13 @@
             document.dispatchEvent(new CustomEvent('agentcontrol:changed', { detail: { control: control } }));
         }
         paint();
-        // its mark springs once (chat_input.css)
+        // its mark springs once (chat_input.css), at the strip's one speed
+        // (--strip-speed there; popup.tsx reads it: stripSpeed), and a moment
+        // after that the mark is as it was
         row.classList.remove('picked');
         void row.offsetWidth;
         row.classList.add('picked');
-        setTimeout(function () { row.classList.remove('picked'); }, 450);
+        setTimeout(function () { row.classList.remove('picked'); }, (window.stripSpeed ? window.stripSpeed() : 0) + 50);
     }
 
     function wire() {
@@ -123,6 +138,7 @@
             row.addEventListener('click', function () {
                 if (running()) return;
                 if (!bar.classList.contains('open')) { open(true); return; }   // the one row on show: up it comes
+                if (soon(row.dataset.value)) return;                             // grey: nothing to pick yet
                 pick(row);
                 open(false);
             });

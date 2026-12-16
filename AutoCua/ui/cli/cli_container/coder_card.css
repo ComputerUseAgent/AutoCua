@@ -274,7 +274,16 @@ body.cli-coder.cli-typing #cliContainer .coder-card.has-head:not(.cc-running) .c
     pointer-events: none;
 }
 .coder-card.has-head .cc-rbot.on { display: block; }
-/* unseen in its place while the chat box's bot flies up onto it (mode_bot.js) */
+/* The chat reaches half a bot out on its left (cli_stage.css #cliContainer): the
+   bot comes in from there, from its left (mode_bot.js comeIn), and is not cut on
+   the way. Its own place and the chat's stay where they were. */
+body.cli-coder .coder-card.has-head .cc-body,
+body.cli-coder .coder-card.has-head .cc-out-view {
+    margin-left: calc(var(--reply-bot-w) / -2);
+    padding-left: calc(var(--reply-bot-w) / 2);
+}
+body.cli-coder .coder-card.has-head .cc-rbot { left: calc(var(--reply-bot-w) / 2); }
+/* unseen in its place till the mode's bot hands over to it (mode_bot.js handOver) */
 .coder-card.has-head .cc-rbot.wait { visibility: hidden; }
 .coder-card.has-head .cc-rbot img {
     position: absolute;
