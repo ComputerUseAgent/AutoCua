@@ -1,7 +1,7 @@
 /* The pop-up of the agent's questions (popup.tsx), inside the strip above the
    chat box (chat_input.css, .agent-response-strip): a choice (the browser
-   agent's user_choice) or an approval (request_access on the Mac's Agent
-   screen), one frame and one look. The question shows on top of it until it
+   agent's user_choice) or an approval (app_exchange on the Mac's Agent
+   screen, push_screen on Windows'), one frame and one look. The question shows on top of it until it
    is answered, then in the ask container (container/ask/ask.css) with the
    answer under it. While a question is on, the strip is .asking: its row
    (Headful / Headless and the run's words) is folded away and the strip holds

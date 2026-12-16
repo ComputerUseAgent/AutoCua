@@ -1440,7 +1440,7 @@ fn process_request<'py>(me: &Obj<'py>, task: &Obj<'py>) -> PyResult<Obj<'py>> {
     }
     me.getattr("controller")?.call_method0("release_android")?;
     // The person's apps lent to the agent on the Agent screen (the Mac's
-    // request_access) go back to their screen, where they were.
+    // app_exchange take) go back to their screen, where they were.
     let controller = me.getattr("controller")?;
     if controller.hasattr("give_back_lent")? {
         controller.call_method0("give_back_lent")?;
@@ -2414,7 +2414,8 @@ fn ask<'py>(me: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>) -> PyResult<Flo
 
     // Get raw response from LLM, with the annotated image. The screen tools
     // ride only while the scan is on, and the Agent screen's own tools
-    // (AGENT_SCREEN_TOOLS: request_access) only in an Agent screen run.
+    // (AGENT_SCREEN_TOOLS: ask_user, app_exchange; Windows' ask_user, push_screen)
+    // only in an Agent screen run.
     let hidden = PySet::empty(py)?;
     if !step.scan_on.is_truthy()? {
         hidden.call_method1("update", (g(py, "SCREEN_TOOLS")?,))?;

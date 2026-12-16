@@ -48,7 +48,7 @@
         window.addEventListener('resize', adjustHeight);
         adjustHeight();
 
-        // ask_user's question, or request_access's with no command (popup.tsx
+        // ask_user's question (popup.tsx
         // showUserChoice): the box opens as
         // when the run is done, and what is sent is the answer to the waiting
         // run (window.sendUserAnswer), then the box locks again: 'live'. A
@@ -105,7 +105,7 @@
         window.chatAnswerOpen = (saved) => {
             answering = saved ? 'saved' : 'live';
             // The breath's frames are Browser's glow: in Computer use (a question
-            // of request_access on the Agent screen) the box keeps its own glow.
+            // of ask_user on the Agent screen) the box keeps its own glow.
             const answerMode = document.getElementById('agentModeWrap');
             if (!answerMode || answerMode.dataset.mode === 'browser') askGlowStart();
             askWait(true);
@@ -152,10 +152,9 @@
         };
         // A saved question's answer picked in the pop-up (popup.tsx): the chat's
         // next request, sent as if typed here, the box's own words left as they
-        // are. `approved`: the command a saved approval said Yes to, which that
-        // run then does not ask about again (service.py ask_in_page). False when
-        // it cannot be sent now (no model picked yet...): the pop-up stays.
-        window.chatSendSaved = (text, approved) => startAgent({ text: text, approved: approved || '' });
+        // are. False when it cannot be sent now (no model picked yet...): the
+        // pop-up stays.
+        window.chatSendSaved = (text) => startAgent({ text: text });
         function sendAnswer() {
             const text = chatInput.value.trim();
             if (!text || !window.sendUserAnswer) return;
@@ -199,7 +198,7 @@
         // Start the agent. Shared by Enter and the send orb's 'sendbtn:clicked' message.
         // Guard mirrors the old Enter behaviour: needs a message + a live provider/model.
         // `saved`: a saved question's answer from the pop-up (chatSendSaved),
-        // {text, approved}, sent in place of the box's words. Returns whether
+        // {text}, sent in place of the box's words. Returns whether
         // it was sent.
         function startAgent(saved) {
             // The run is waiting on ask_user: this message is its answer.
@@ -274,9 +273,7 @@
                     // Browser: Headless runs Chrome with no window.
                     headless: !!(agentMode === 'browser' && window.agentHeadless && window.agentHeadless()),
                     // Mobile use: 'hardware' (the paired phone) or 'simulation'.
-                    device: (agentMode === 'mobile' && window.agentDevice) ? window.agentDevice() : 'hardware',
-                    // A saved approval's Yes: its command (service.py ask_in_page).
-                    approved_command: (saved && saved.approved) || ''
+                    device: (agentMode === 'mobile' && window.agentDevice) ? window.agentDevice() : 'hardware'
                 })
             })
             .then(response => response.json())

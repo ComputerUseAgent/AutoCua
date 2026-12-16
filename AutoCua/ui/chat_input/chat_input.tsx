@@ -389,7 +389,7 @@ export function ChatInput() {
                 Computer use, Headful / Headless in Browser, Real device / Simulation
                 in Mobile use, Auto / Manual in Coder.
 
-                While the agent asks the user (its user_choice tool, or request_access
+                While the agent asks the user (its user_choice tool, or app_exchange
                 on the Agent screen), the strip slides up and holds the pop-up in place
                 of its row, then slides back down once it is answered (popup/popup.tsx). */}
             <div className="agent-response-strip" id="agentResponseStrip" data-group="control" data-control="full">

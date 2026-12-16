@@ -2156,9 +2156,9 @@ const HOME_TRIES: u32 = 5;
 /// Windows of yours that were found on the Agent screen and would not move: window id, rounds tried.
 static STRAYS: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
 
-/// Apps of yours lent to the agent: a command you allowed (the agent's
-/// request_access, AutoCua/mac/controller/view.py) put a window of theirs on
-/// the Agent screen. Their windows there stay there (`send_home` leaves them)
+/// Apps of yours lent to the agent: the agent's app_exchange take
+/// (AutoCua/mac/controller/view.py) put a window of theirs on the Agent
+/// screen. Their windows there stay there (`send_home` leaves them)
 /// until a later `lend` finds none of theirs there or `give_back` ends the
 /// loan. Never in APPS: an app in APPS is hidden when it comes in front of
 /// your apps and ended with the Agent screen.
@@ -4317,11 +4317,11 @@ fn send(kind: &str, data: &[u8]) -> bool {
 ///                        each of its commands to, its path in hex. What such
 ///                        a command starts by itself is taken on as an app of
 ///                        the agent, see `adopt`. Answer: "ok groups".
-///   hold                 a command you allowed starts (the agent's
-///                        request_access): your windows on the Agent screen
+///   hold                 an app of yours opens a file or a folder for the
+///                        agent (its app_exchange take): your windows on the Agent screen
 ///                        are left there until `lend`, at most HOLD_LIMIT.
 ///                        Answer: "ok hold".
-///   lend                 it has ended: the apps of yours with a window on the
+///   lend                 it has opened: the apps of yours with a window on the
 ///                        Agent screen now are lent to the agent, in place of
 ///                        those before (LENT). Answer: "ok lent" and their ids.
 ///   give_back            every loan ends: the lent windows go back to your

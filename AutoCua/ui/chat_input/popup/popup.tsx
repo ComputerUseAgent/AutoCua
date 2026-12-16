@@ -9,9 +9,10 @@
 //     Recommended on the first, the one the agent recommends), one more box
 //     where the user writes their own answer ("Your opinion", up to three
 //     lines), and Submit in the middle under them.
-//   - An approval, Computer use's request_access on the Mac's Agent screen
-//     (mac/controller/view.py): the agent's reason on top as the heading, the
-//     command in a very light grey box in the middle (no shimmer), with
+//   - An approval, Computer use's app_exchange on the Mac's Agent screen
+//     (mac/controller/view.py) and push_screen on Windows': the agent's reason
+//     on top as the heading, a command, when one is given (a chat saved with
+//     one), in a very light grey box in the middle (no shimmer), with
 //     border-beam's pulse-inner glow, sunset, inside it under the text (owner,
 //     2026-12-14), and under it Yes on the left and No on the right. A click
 //     is the answer: there is no Submit. The glow keeps sunset's own colours
@@ -27,8 +28,8 @@
 //     option), escaped there, so they go in as they are and the shared .md
 //     styles draw them. An empty option is left out, and at most three are
 //     shown. `approve` makes it an approval, with `command` as plain text.
-//     ask_user sends no options, and so does request_access with no command
-//     (a question): this box does not show, the question goes in
+//     ask_user sends no options (a question): this box does not show, the
+//     question goes in
 //     the ask container at once, the chat box opens as when the run is done
 //     (chat_input.js chatAnswerOpen), and what the user sends there is the
 //     answer (window.sendUserAnswer).
@@ -67,7 +68,7 @@ declare global {
         showUserChoice: (choice: Choice) => void;
         hideUserChoice: () => void;
         chatAnswerOpen?: (saved?: boolean) => void;
-        chatSendSaved?: (text: string, approved?: string) => boolean;
+        chatSendSaved?: (text: string) => boolean;
         sendUserAnswer: (text: string) => void;
         questionWaiting: () => boolean;
         stripSpeed: () => number;
@@ -231,12 +232,12 @@ function PopupBox({ choice, closing }: { choice: Shown; closing: boolean }) {
 
     // An answer, of either kind: to the waiting run, up to the ask container
     // under its question, and the box slides away. A saved question's: the
-    // chat's next request, an approval's Yes with its command; chat_input.js
+    // chat's next request; chat_input.js
     // then slides the box away (beginRun), or leaves it when it cannot send.
     const send = (n: number, text: string, shown: { html?: string; text?: string }) => {
         if (closing) return;
         if (choice.saved) {
-            if (window.chatSendSaved) window.chatSendSaved(text, choice.approve && n === 1 ? choice.command : '');
+            if (window.chatSendSaved) window.chatSendSaved(text);
             return;
         }
         post(n, text);

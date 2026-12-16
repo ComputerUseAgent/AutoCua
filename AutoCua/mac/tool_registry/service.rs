@@ -440,15 +440,15 @@ fn main_tools<'py>(
                 "Bring an app from <switch_app> on top, by its id there ([2], [3] and on). That is all it does: it opens and closes nothing. To open an app, use `shell`.\n",
                 "    1. Example: switch_app {\"id\": 2}",
             ))))?,
-        tool("request_access", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
+        tool("ask_user", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "Agent screen only. A question the user answers in their own words. The run holds here, with no time limit, until they answer.\n",
                 "    1. The user sees `value` above the chat box and writes the answer there. Nothing runs. (To have an app of the user's on the Agent screen, or to hand them one of yours, use app_exchange.)\n",
                 "    2. You are not a chat bot: ask only for what blocks <user_request> and only the user can settle. Something missing that only they know (which of several files, a name, a code). A request that can be read more than one way, when the screen cannot settle it. Their yes to a step that cannot be undone (delete for good, send, pay) that <user_request> does not ask for: what it asks for, you do without asking. Everything else you settle yourself, from the request and the screen.\n",
                 "    3. Be specific: one question per call, with everything they need to answer it in one message, in the screen's own names and numbers. When you can see the likely answers, name them in the question.\n",
                 "    4. The reply is ground truth: \"User replied: ...\". It fills the gap and nothing more: go on with the same <user_request> from where you stopped. When it says to stop or not to do it, do not: end with `done`. Never ask again about what is answered, nor the same thing in other words, and never a chain of guesses: when something is still open after the reply, settle it yourself or end with `done` saying what is missing.\n",
-                "    5. A step of its own: no other action with it.\n",
+                "    5. A step of its own: no other action with it. Whatever else is in the same step is not run: decide it again with the answer.\n",
                 "    6. `value`: Markdown (the chat renders it), one short line: the question.\n",
-                "    7. Example: request_access {\"value\": \"You asked me to delete **the first file**. Do you mean **report.pdf**, first in the Trash, or **notes.txt**, first on the Desktop?\"}",
+                "    7. Example: ask_user {\"value\": \"You asked me to delete **the first file**. Do you mean **report.pdf**, first in the Trash, or **notes.txt**, first on the Desktop?\"}",
             ))))?,
         tool("app_exchange", &|| Ok(display(py, &[("action", display(py, &[("type", intern!(py, "string").as_any())])?.as_any()), ("app", display(py, &[("type", intern!(py, "string").as_any())])?.as_any()), ("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any()), ("open", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "Agent screen only. An app changes screens. You move one by `action`: \"send\" or \"take\". The user can move one too: Take back. Every move is checked, and one that fails is undone and told in the reply.\n",
@@ -792,7 +792,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     // The tools of an Agent screen run alone: in a run on your own screen the
     // main driver takes them out of the tool list sent to the model and out of
     // the names it may call (computer/service.rs).
-    store(m, "AGENT_SCREEN_TOOLS", PyTuple::new(py, [intern!(py, "request_access"), intern!(py, "app_exchange")])?.as_any())?;
+    store(m, "AGENT_SCREEN_TOOLS", PyTuple::new(py, [intern!(py, "ask_user"), intern!(py, "app_exchange")])?.as_any())?;
 
     // def _main_tools(track: dict, notes: dict = None) -> list:
     define(m, "_main_tools", wrap_pyfunction!(main_tools, m)?)?;
@@ -823,7 +823,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
         ("drag_drop", display(py, &[("value", &empty)])?.as_any()),
         ("hotkey", display(py, &[("value", &empty)])?.as_any()),
         ("switch_app", display(py, &[("id", &zero)])?.as_any()),
-        ("request_access", display(py, &[("value", &empty), ("command", &empty)])?.as_any()),
+        ("ask_user", display(py, &[("value", &empty)])?.as_any()),
         ("app_exchange", display(py, &[("action", &empty), ("app", &empty), ("value", &empty), ("open", &empty)])?.as_any()),
         ("wait", display(py, &[("value", &empty)])?.as_any()),
         ("scan", display(py, &[("value", &empty)])?.as_any()),
