@@ -263,7 +263,7 @@
     margin: auto;
     width: fit-content;
     height: calc(var(--row) - 6px);
-    animation: live-done-in 0.3s ease 0.25s both;
+    animation: live-done-in 0.12s ease both;
 }
 /* Hidden till it fades in, so it takes no press before it shows (Yes was
    where it stands). */

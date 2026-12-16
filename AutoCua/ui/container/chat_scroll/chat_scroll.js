@@ -21,6 +21,9 @@
 //   • The agent asks (container/ask): the chat goes down with the question,
 //     so the live turn's tools and bot stay in view above the box the user
 //     answers in (keepAsk).
+//   • The Agent screen open big (live_view.js): all of it stays in view, its
+//     box's end on the frame's bottom, whatever is written above it (toLive,
+//     keepAsk).
 //   window.chatScroll = { archiveLive, addPast, clear, toLive, toEnd, follow, keepEnd,
 //                         setLive, setLiveScreen, setLiveShape, setLiveBot, videoTurn, showVideo }
 // =====================================================================
@@ -451,10 +454,33 @@
         return live;
     }
 
+    // The line the chat ends on: the frame's bottom, or the top of the box the
+    // user answers in while that is up over the chat's bottom (keepAsk).
+    function endLine(sc) {
+        var strip = byId('agentResponseStrip'), bottom = sc.getBoundingClientRect().bottom;
+        return (strip && strip.querySelector('.popup')) ? Math.min(bottom, strip.getBoundingClientRect().top) : bottom;
+    }
+    // The Agent screen open big (live_view.js): the live turn's bottom
+    // container, which then holds that screen alone. null while it is not.
+    function bigBox(live) {
+        return live.classList.contains('agent-screen-open') ? byId('agentContainer') : null;
+    }
+    // How far the chat has to go down for `box` to end one gap inside `line`.
+    function toBoxEnd(sc, box, line) {
+        return box.getBoundingClientRect().bottom - (line - (parseFloat(getComputedStyle(sc).paddingTop) || 0));
+    }
+
     // Bring the live turn into view: toward its top one gap inside the
     // frame's top line, as far as the chat goes (the live turn is only as
     // tall as it is, so with room below it nothing moves). After archiveLive,
     // the new earlier turn first takes the old live turn's place on screen.
+    // With the Agent screen open big, all of that screen: its box is as tall
+    // as the frame leaves under the message, so with the agent's questions
+    // written above it (container/ask) the turn is taller than the frame, and
+    // the chat stands on the box's end, not on the turn's top (owner,
+    // 2026-12-16: the screen went down out of the frame with each question).
+    var GLIDE_MS = 1000;        // a glide is over by then
+    var glideTo = -1, glideUntil = 0;
     function toLive(prev, instant) {
         var sc = byId('chatScroll'), live = byId('liveTurn');
         if (!sc || !live) return;
@@ -462,9 +488,14 @@
         if (prev && prev.turn && prev.turn.isConnected) {
             sc.scrollTop += prev.turn.getBoundingClientRect().top - prev.top;
         }
-        var target = liveTop(sc, live);
+        var target = liveTop(sc, live), big = bigBox(live);
+        if (big) target = Math.max(target, sc.scrollTop + toBoxEnd(sc, big, endLine(sc)));
         if (instant || reduced()) sc.scrollTop = target;
-        else sc.scrollTo({ top: target, behavior: 'smooth' });
+        else {
+            sc.scrollTo({ top: target, behavior: 'smooth' });
+            glideTo = target;                   // keepAsk leaves the chat to this glide
+            glideUntil = performance.now() + GLIDE_MS;
+        }
         atLive = true;
         queueFades();
     }
@@ -531,6 +562,11 @@
     // answer is sent (keepEnd), the screen and the chain come back and the
     // answer slides in under the question: for that long the chat keeps going
     // down with them, so they stay in view too.
+    // With the Agent screen open big (live_view.js) that screen stays in view,
+    // all of it, whatever is written above it: a question and its answer
+    // coming in above it push it down, and the chat goes down as far, so its
+    // box ends on the frame's bottom (above the box the user answers in while
+    // that is up), also when the questions' top goes out at the top for it.
     var askRoom = 0, askEndUntil = 0;
     function keepAsk() {
         var sc = byId('chatScroll'), live = byId('liveTurn'), ask = byId('askContainer');
@@ -538,6 +574,7 @@
         if (!sc || !live || !ask || !strip) return;
         var asking = !!strip.querySelector('.popup');
         var waiting = live.classList.contains('ask-wait') || performance.now() < askEndUntil;
+        var big = bigBox(live);
         var frame = sc.getBoundingClientRect();
         var line = asking ? Math.min(frame.bottom, strip.getBoundingClientRect().top) : frame.bottom;
         var room = Math.max(0, Math.round(frame.bottom - line));
@@ -545,12 +582,20 @@
             askRoom = room;
             sc.style.paddingBottom = room ? 'calc(var(--main-pad) + ' + room + 'px)' : '';
         }
-        if (!(asking || waiting)) return;
+        if (!(asking || waiting || big)) return;
+        var by = 0;
         var top = ask.classList.contains('is-empty') ? byId('agentContainer') : ask;
-        if (!top) return;
-        var pad = parseFloat(getComputedStyle(sc).paddingTop) || 0;
-        var down = live.getBoundingClientRect().bottom - (line - pad);
-        var by = waiting ? down : Math.min(down, top.getBoundingClientRect().top - (frame.top + pad));
+        if (top && (asking || waiting)) {
+            var pad = parseFloat(getComputedStyle(sc).paddingTop) || 0;
+            var down = live.getBoundingClientRect().bottom - (line - pad);
+            by = waiting ? down : Math.min(down, top.getBoundingClientRect().top - (frame.top + pad));
+        }
+        if (big) {
+            var end = toBoxEnd(sc, big, line);
+            // Opened big just now: toLive's glide is on its way to that very place.
+            var gliding = performance.now() < glideUntil && Math.abs(sc.scrollTop + end - glideTo) <= 2;
+            if (!gliding) by = Math.max(by, end);
+        }
         if (by > 0.5) sc.scrollTop += by;
     }
 
