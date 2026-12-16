@@ -73,9 +73,12 @@ declare global {
     }
 }
 
-// The slide: the composer's own curve and time (chat_input.css, 0.34s).
+// The slide: the composer's own curve (chat_input.css). The way up is quick
+// too, 0.12 s where it took the composer's 0.34 s: the box coming up moves
+// the chat and the big Agent screen with it, as the close does (below), and
+// over the longer slide that showed jittery.
 const EASE = 'cubic-bezier(0.25, 0.8, 0.25, 1)';
-const TIME = 340;
+const TIME = 120;
 // The close is quick (owner, 2026-12-14): with the Agent screen open big
 // (live_view.js) the box going, the question coming into the chat and the
 // chat going down all move the big screen at once, and over a long slide
