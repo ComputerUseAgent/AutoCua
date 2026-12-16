@@ -225,8 +225,9 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
-/* An approval with no command (take_screen on Windows' Agent screen,
-   ui/service.py ask_in_page): its reason, then Yes and No, no box. */
+/* An approval with no command (push_screen on Windows' Agent screen and
+   app_exchange on the Mac's, ui/service.py ask_in_page): its reason, then
+   Yes and No, no box. */
 .popup-command:has(> .popup-command-text > code:empty) {
     display: none;
 }
