@@ -713,9 +713,9 @@ def run_agent(mode, provider, model, task=None, os=None,
         if agent_glow is not None:
             agent_glow.start()
         agent = AgentService(**_supported_kwargs(AgentService, kwargs))
-        # The Mac's Agent screen: request_access asks Yes or No on this terminal
+        # The Mac's Agent screen: app_exchange asks Yes or No on this terminal
         # (mac/controller/view.py). With no terminal to ask on, nobody can
-        # answer, and the tool says so to the agent. A question (no command) is
+        # answer, and the tool says so to the agent. ask_user's question is
         # asked in the app only, as the browser agent's ask_user: not here.
         if kind == "computer" and on_agent_screen and sys.platform == "darwin":
             from AutoCua.utils import consent
@@ -749,14 +749,7 @@ def run_agent(mode, provider, model, task=None, os=None,
                         print(f"    {question}")
                         yes = consent.ask("    Allow it? [y/N] ") in ("y", "yes")
                         return (1, "Yes") if yes else (2, "No")
-                    if not command:      # a question: the app's chat box only
-                        return "nobody"
-                    print("\n🔑 The agent asks to run a command on your Mac, outside the Agent screen:")
-                    if question:
-                        print(question)
-                    print(f"    {command}")
-                    yes = consent.ask("    Run it? [y/N] ") in ("y", "yes")
-                    return (1, "Yes") if yes else (2, "No")
+                    return "nobody"      # ask_user's question: the app's chat box only
                 agent.controller.ask = ask_here
         if sim_window is not None and emulator is not None:
             # The agent's scanner is up, and with it the preview stream.

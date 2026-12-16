@@ -309,7 +309,7 @@ strip.querySelectorAll(".pick-option").forEach((row) => row.addEventListener("cl
 }));
 paintSpeed();
 
-// Include tab, right of the Model button (owner, 2026-12-14): the tab beside the panel,
+// Include tab, on the right of the strip above the chat box (owner, 2026-12-14, 2026-12-16): the tab beside the panel,
 // the one on show in its window, goes into the AutoCua group for the agent, and the next
 // task starts in it (background.js include_tab, tools.js toolsInclude); its page waves
 // as it goes in. On (green, Tab included, with a tick) while the tab on show is one of
@@ -331,16 +331,14 @@ const paintInclude = async () => {
   includeBtn.lastElementChild.textContent = done ? "Tab included" : "Include tab";
   fitInclude();
 };
-// Its icon alone (.tight) where its words do not fit or would cut the model's name: a
-// narrow panel, a long model name. Looked at again when either changes.
+// Its icon alone (.tight) where its words do not fit: a narrow panel. Looked at again
+// when the strip's row changes.
 const fitInclude = () => {
   includeBtn.classList.remove("tight");
   const words = includeBtn.lastElementChild;
-  const name = $("model-name");
-  if (words.scrollWidth > words.clientWidth + 0.5 || name.scrollWidth > name.clientWidth + 0.5) includeBtn.classList.add("tight");
+  if (words.scrollWidth > words.clientWidth + 0.5) includeBtn.classList.add("tight");
 };
 new ResizeObserver(fitInclude).observe(includeBtn.parentElement);
-new ResizeObserver(fitInclude).observe($("model-name"));
 chrome.windows.getCurrent().then((w) => {
   panelWindow = w.id;
   paintInclude();

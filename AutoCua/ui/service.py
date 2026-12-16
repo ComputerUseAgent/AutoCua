@@ -2532,11 +2532,6 @@ def _start_agent_run(data, via=None, hooks=None):
         # there the run is refused, never run on the screen.
         agent_screen_asked = (data.get('control') or '').strip().lower() == 'agent_screen'
         agent_screen_run = agent_mode == 'computer' and agent_screen_asked
-        # A saved approval's Yes (popup.tsx, a reopened chat): the command it
-        # said Yes to. This run's request_access asking that same command is
-        # answered Yes at once, once (ask_in_page), so it is not asked twice.
-        approved = [str(data.get('approved_command') or '').strip()] if agent_screen_run else []
-        approved = [c for c in approved if c]
         # A saved push_screen or app_exchange question's Yes (an approval with no
         # command, so popup.tsx sends its Yes as the task alone): set below, from
         # the chat.
@@ -2800,11 +2795,10 @@ def _start_agent_run(data, via=None, hooks=None):
 
                 def ask_in_page(tool, question, options, command="", done=None):
                     """The browser agent's user_choice / ask_user (controller/view.rs
-                    ask_user), Computer use's request_access on the Mac's Agent
-                    screen (mac/controller/view.py), which asks Yes or No about
-                    `command`, or with no command (and no options) asks as ask_user
-                    does, push_screen on Windows' Agent screen
-                    (windows/controller/view.py), and app_exchange on the Mac's
+                    ask_user), Computer use's ask_user on the Agent screen of the
+                    Mac and of Windows (mac/ and windows/controller/view.py), asked
+                    as the browser agent's ask_user, push_screen on Windows' Agent
+                    screen, and app_exchange on the Mac's
                     (its Yes or No, then its Done): the question in the pop-up in
                     the strip above the chat box (chat_input/popup), and the run
                     held, with no time
@@ -2814,12 +2808,6 @@ def _start_agent_run(data, via=None, hooks=None):
                     the app closing): the chat then asks it again when opened
                     (chat.js), and the answer is its next request."""
                     global _question
-                    # Its command was said Yes to already, in this chat's saved
-                    # question (`approved`): no pop-up, and nothing kept, as the
-                    # page shows none.
-                    if tool == "request_access" and command and approved and command.strip() == approved[0]:
-                        approved.clear()
-                        return (1, "Yes")
                     # app_exchange (the Mac's Agent screen, mac/controller/view.py). Its first question is an
                     # approval with no command, as push_screen's: its reason with Yes and No, and a Yes said
                     # already in this chat's saved question answers it at once (`take_yes`). Its second has
@@ -2869,20 +2857,20 @@ def _start_agent_run(data, via=None, hooks=None):
                         if said_yes:
                             return (1, "Yes")
                     waiting = {"event": threading.Event(), "answer": None, "paused": False, "stop": stop_event}
-                    # As the chat keeps it: request_access's command under its reason.
+                    # As the chat keeps it: a command, when one is asked about, under its reason.
                     kept = question + (f"\n\n```\n{command}\n```" if command else "")
                     asked = {"question": kept, "options": list(options), "answer": None}
                     # An approval keeps its parts apart too, so a chat reopened on
                     # it asks it again in the same pop-up (chat.js -> chatAskSaved):
                     # its reason, its command, Yes and No.
-                    if (tool == "request_access" and command) or push or exchange:
+                    if push or exchange:
                         asked.update({"approve": True, "reason": question, "command": command})
                     run_asks.append(asked)
                     with _question_lock:
                         _question = waiting
-                    # request_access with a command: an approval, its command in a box of its own (popup.tsx)
+                    # An approval: its reason, with Yes and No (popup.tsx)
                     box = {"question": md_render(question), "options": [md_render_inline(o) for o in options],
-                           "approve": (tool == "request_access" and bool(command)) or push or exchange,
+                           "approve": push or exchange,
                            "command": command}
                     if webview_window and run_is_current():
                         webview_window.evaluate_js(f"window.showUserChoice && window.showUserChoice({json.dumps(box)})")
@@ -2935,12 +2923,11 @@ def _start_agent_run(data, via=None, hooks=None):
                 # The page shows the phone in the iOS agent's box: no phone window
                 if run_pkg == 'mac':
                     agent.phone_window = False
-                # The Mac's Agent screen: request_access asks the user Yes or No in
-                # the same box as the browser's questions, and a question with no
-                # command in the chat box, as ask_user (mac/controller/view.py).
-                # Windows' Agent screen: push_screen asks Yes or No there too
-                # (windows/controller/view.py). The Mac's app_exchange asks Yes or
-                # No the same way, and then waits for Done.
+                # The Agent screen, the Mac's and Windows': ask_user asks the user
+                # in the chat box, as the browser agent's ask_user (mac/ and
+                # windows/controller/view.py). Windows' push_screen asks Yes or No
+                # in the same box as the browser's questions, and the Mac's
+                # app_exchange asks Yes or No the same way, and then waits for Done.
                 if run_pkg in ('mac', 'windows') and agent_screen_run:
                     agent.controller.ask = ask_in_page
                 # The Mac's Agent screen: an app of the user's that is lent to the agent

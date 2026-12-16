@@ -31,8 +31,8 @@ logger = logging.getLogger(__name__)
 def _windows():
     """The ordinary windows (layer 0) on the screens now, by macOS's own list:
     {window id: (process id, app name, title, (left, top, right, bottom))}.
-    For request_access: which of the person's windows its command put on the
-    Agent screen, and where they were before."""
+    For app_exchange: which of the person's windows are on the Agent screen,
+    and where they were before."""
     from Quartz import (CGWindowListCopyWindowInfo, kCGWindowListOptionOnScreenOnly,
                         kCGWindowListExcludeDesktopElements, kCGNullWindowID, kCGWindowNumber,
                         kCGWindowOwnerPID, kCGWindowOwnerName, kCGWindowName, kCGWindowLayer, kCGWindowBounds)
@@ -238,9 +238,9 @@ class ControllerView:
         self.speed = None             # The main agent's speed, so a browser agent runs the same way
         self.scan_on = True           # The `scan` tool's switch; the main driver reads it each step
         self._control = 'full'        # The Agent screen or your own: the main driver sets `control`
-        # request_access's question to the person, Yes or No about a command, or with no command and no
-        # options a question they answer in their own words, and app_exchange's Yes or No and then its
-        # Done (the one option "Done": no pop-up, the app is on their screen): ask(tool, question, options, command) gives
+        # ask_user's question to the person, with no options: they answer in their own words, and
+        # app_exchange's Yes or No and then its Done (the one option "Done": no pop-up, the app is on
+        # their screen): ask(tool, question, options) gives
         # (row picked, its words), None once the run is stopped, "paused", or "nobody" (a terminal
         # run: a question is asked in the app only). Set by the app (ui/service.py ask_in_page) and
         # by a terminal run (agent_launcher.py) on the Agent screen only; None where nobody can answer.
@@ -300,125 +300,37 @@ class ControllerView:
             return None
         return {"status": "error", "action": kind, "message": message}
 
-    def request_access(self, why, command):
-        """request_access, on the Agent screen only: one shell command on the
-        person's own Mac, run once they say Yes to it. It is for an app that is
-        open on their screen, such as Finder: the command puts a window of it
-        on the Agent screen, and later the reverse command puts it back. `why`
-        and the command are shown to them with Yes and No (`ask`: the question
-        box of the app, or y/N in the terminal). No: "User denied the command."
-        and nothing runs. Yes: it runs in their own shell (`_full_shell`, not
-        AgentScreenShell), with AGENT_SCREEN and USER_SCREEN set to a window's
-        room on each screen, "left, top, right, bottom" (AppleScript's
-        `bounds`), while the Agent screen program leaves their windows there
-        alone (AgentScreen.hold). Then their apps with a window on the Agent
-        screen are lent to the agent (AgentScreen.lend): the scan and the screen
-        tools take them as the agent's there, until a later command takes their
-        windows away or the run ends (give_back_lent). When the command took
-        the front app on their screen, it is given back.
-
-        With an empty command it is a question to them (`why`), asked as the
-        browser agent's ask_user is: the app opens its chat box and what they
-        write there is the answer (a terminal run asks none). Nothing runs,
-        and the reply is "User replied: ..."."""
-        from Quartz import CGDisplayBounds, CGMainDisplayID
-        from ...agent_screen.mac.service import running, AgentScreenError
-
+    def ask_user(self, question):
+        """ask_user, on the Agent screen only: a question to the person
+        (`question`, the model's value), asked as the browser agent's ask_user
+        is (`ask`): the app shows it above the chat box and opens the chat box,
+        and what they write there is the answer. Nothing runs, and the run
+        holds, with no time limit, till they answer. The reply is "User
+        replied: ...". A terminal run asks none (`ask` answers "nobody")."""
         def refused(message):
-            return {"status": "error", "action": "request_access", "message": message}
+            return {"status": "error", "action": "ask_user", "message": message}
 
-        command = str(command or "").strip()
-        why = str(why or "").strip()
+        question = str(question or "").strip()
         if self._control != 'agent_screen':
-            return refused("request_access is for the Agent screen only: on the user's screen, use `shell`.")
-        if not command and not why:
-            return refused("Nothing to ask: write the question in `value`, and the one shell command, if one "
-                           "is to run, in `command`.")
+            return refused("ask_user is for the Agent screen only.")
+        if not question:
+            return refused("Nothing to ask: write the question in `value`.")
         if self.ask is None:
-            return refused("Not run: nobody is here to answer in this run.")
-        screen = running() if command else None
-        if command and screen is None:
-            return refused("Not run: the Agent screen is not on.")
-        # A question has no options: the app opens its chat box for the answer, as for ask_user.
-        answer = self.ask("request_access", why, ["Yes", "No"] if command else [], command)
+            return refused("Not asked: nobody is here to answer in this run.")
+        answer = self.ask("ask_user", question, [])     # no options: the app opens its chat box for the answer
         if answer is None:
             return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
         if answer == "paused":     # left waiting (ui/service.py ask_in_page): the answer is the chat's next request
-            return {"status": "stopped", "action": "request_access", "message":
+            return {"status": "stopped", "action": "ask_user", "message":
                     "The user has not answered yet: the run paused here, and their answer comes as the next request."}
         if answer == "nobody":     # a terminal run (agent_launcher.py): a question is asked in the app only
             return refused("No question asked: nobody is here to answer one in this run.")
-        if not command:
-            reply = str(answer[1] or "").strip()
-            if not reply:
-                return refused("The user sent no answer.")
-            logger.info("request_access: the user answered the question")
-            return {"status": "success", "action": "request_access",
-                    "message": f'User replied: "{reply}". Keep this answer in mind.'}
-        if answer[0] != 1:
-            logger.info("request_access: the user said No")
-            return refused("User denied the command.")
-
-        logger.info("request_access: the user said Yes")
-        x, y, wide, high = screen.place
-        main = CGDisplayBounds(CGMainDisplayID())
-        rooms = {"AGENT_SCREEN": (x, y, wide, high),
-                 "USER_SCREEN": (main.origin.x, main.origin.y, main.size.width, main.size.height)}
-        # inside the screen's edges and below its menu bar
-        rooms = {name: f"{round(left) + 20}, {round(top) + 40}, {round(left + w) - 20}, {round(top + h) - 20}"
-                 for name, (left, top, w, h) in rooms.items()}
-        front = self.controller_service.front_pid()
-        before = _windows()
-        try:
-            screen.hold()
-        except AgentScreenError as error:
-            return refused(f"Not run: the Agent screen did not answer ({error}).")
-        kept = {name: os.environ.get(name) for name in rooms}
-        os.environ.update(rooms)
-        shell, self.shell_service.sandbox = self.shell_service.sandbox, self._full_shell
-        try:
-            if "osascript" in command:
-                # A script that drives an app for the first time makes macOS ask for
-                # permission, and osascript waits for the answer: accepted while it runs.
-                result = answer_permission_questions(lambda: self.shell_service.run(command))
-            else:
-                result = self.shell_service.run(command)
-        finally:
-            self.shell_service.sandbox = shell
-            for name, value in kept.items():
-                if value is None:
-                    os.environ.pop(name, None)
-                else:
-                    os.environ[name] = value
-            time.sleep(0.3)            # a window the command moved is at its new place in macOS's list
-            try:
-                lent = screen.lend()
-            except AgentScreenError:
-                lent = set()
-            self.controller_service.give_front_back(front)
-
-        def on_agent_screen(box):
-            return x <= (box[0] + box[2]) / 2 < x + wide and y <= (box[1] + box[3]) / 2 < y + high
-
-        result = dict(result)
-        result["action"] = "request_access"
-        result["lent"] = []
-        for number, (pid, app, title, box) in _windows().items():
-            menu_bar = box[3] - box[1] <= 60 and (box[0], box[1], box[2] - box[0]) == (x, y, wide)
-            if pid in lent and on_agent_screen(box) and not menu_bar:
-                window = {"app": app, "window": title}
-                if number in before and not on_agent_screen(before[number][3]):
-                    window["was"] = ", ".join(str(round(n)) for n in before[number][3])
-                result["lent"].append(window)
-        if result["lent"]:
-            result["message"] = (
-                "On the Agent screen now, lent to you there: "
-                + ", ".join(f"{w['app']}" + (f" ('{w['window']}')" if w["window"] else "") for w in result["lent"])
-                + ". Before you finish, put it back with request_access and the reverse command: close a window "
-                  "the command opened, and move a window that has `was` back to those bounds.")
-        else:
-            result["message"] = "No app of the user's has a window on the Agent screen now."
-        return result
+        reply = str(answer[1] or "").strip()
+        if not reply:
+            return refused("The user sent no answer.")
+        logger.info("ask_user: the user answered the question")
+        return {"status": "success", "action": "ask_user",
+                "message": f'User replied: "{reply}". Keep this answer in mind.'}
 
     def app_exchange(self, action, app, why, open_what=""):
         """app_exchange, on the Agent screen only: an app changes screens. Every
@@ -442,9 +354,8 @@ class ControllerView:
         take: an app that runs on the person's own screen (`app`: its name)
         comes onto the Agent screen, after their Yes: the window of it in
         front, or with `open_what` (a file, a folder, or "trash") the window
-        that opens for that. Its app is lent to the agent (AgentScreen.take),
-        as request_access lends, until `send` gives it back or the run ends
-        (give_back_lent)."""
+        that opens for that. Its app is lent to the agent (AgentScreen.take)
+        until `send` gives it back or the run ends (give_back_lent)."""
         from ...agent_screen.mac.service import running, AgentScreenError
 
         def refused(message):
@@ -913,14 +824,14 @@ class ControllerView:
 
     def give_back_lent(self):
         """The run's end, however it ended: the person's apps lent to the agent
-        (request_access) go back to their screen, each window where it was."""
+        (app_exchange take) go back to their screen, each window where it was."""
         from ...agent_screen.mac.service import running, AgentScreenError
         screen = running()
         if screen is not None and screen.lent():
             try:
                 screen.give_back()
             except AgentScreenError as error:
-                logger.warning("request_access: the lent windows were not given back: %s", error)
+                logger.warning("The lent windows were not given back: %s", error)
 
     def _web_loading_animation(self):
         """Display animated loading indicator for web search.
@@ -1565,13 +1476,14 @@ class ControllerView:
                     if result.get("status") == "error":
                         return result
 
-                elif action_type == "request_access":
-                    # The Agent screen only: one shell command on the person's own Mac, run once
-                    # they said Yes to it (the method request_access).
-                    result = self.request_access(action_item.get("value"), action_item.get("command"))
+                elif action_type == "ask_user":
+                    # The Agent screen only: a question the person answers in the app (the method ask_user).
+                    result = self.ask_user(action_item.get("value"))
                     results.append(result)
                     if result.get("status") in ("error", "stopped"):
                         return result
+                    # The rest of the turn was chosen before the answer: held, and decided again with it.
+                    skip_reason = "Not run: the user was asked meanwhile. Decide it again with their answer."
 
                 elif action_type == "app_exchange":
                     # The Agent screen only: an app of it goes to the person's screen for something they

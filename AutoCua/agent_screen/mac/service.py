@@ -717,14 +717,14 @@ class AgentScreen:
             return set()  # it has ended, its apps with it, or it does not answer: no app is read
 
     def hold(self):
-        """A command the person allowed starts (the agent's request_access,
-        mac/controller/view.py): the program leaves the windows of the
-        person's apps on the Agent screen alone until `lend`, so what the
-        command puts there is not sent back first (the order `hold`)."""
+        """An app of the person's opens a file or a folder for the agent (its
+        app_exchange take, mac/controller/view.py): the program leaves the
+        windows of the person's apps on the Agent screen alone until `lend`,
+        so what opens there is not sent back first (the order `hold`)."""
         self.ask("hold", _APPS_WAIT)
 
     def lend(self):
-        """That command has ended: the person's apps with a window on the
+        """That has opened: the person's apps with a window on the
         Agent screen now are lent to the agent, in place of those lent before
         (the order `lend`). Their windows there stay there, and `pids` gives
         them with the agent's own apps. Gives their process ids."""
