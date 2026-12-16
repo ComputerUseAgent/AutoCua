@@ -7,7 +7,7 @@
 // Who fills it: the pop-up in the strip above the chat box
 // (chat_input/popup/popup.tsx), for the browser agent's
 // user_choice and ask_user tools (a Browser run from the app) and Computer
-// use's request_access (the Mac's Agent screen). user_choice's
+// use's ask_user and app_exchange (the Agent screen). user_choice's
 // question shows in that box and comes here with its answer (or alone, when
 // the run stops first); ask_user's comes at once and its answer later:
 //   askAdd(question, time?): a new question, HTML that ui/markdown.py made
