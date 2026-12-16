@@ -236,7 +236,11 @@ class ControllerView:
         # (row picked, its words), None once the run is stopped, "paused", or "nobody" (a terminal
         # run: a question is asked in the app only). Set by the app (ui/service.py ask_in_page) and
         # by a terminal run (agent_launcher.py) on the Agent screen only; None where nobody can answer.
+        # The wait for Done is given `done=exchange_done` too: set, it is Done as well.
         self.ask = None
+        # app_exchange: set by a click on "Click when done", the button on the person's own screen
+        # while an app is with them (agent_screen/mac/done_bar.rs)
+        self.exchange_done = threading.Event()
 
     @property
     def control(self):
@@ -411,8 +415,9 @@ class ControllerView:
         <switch_app>, 1 for the selected one, or its name there) goes to the
         person's own screen, in front and on top, for something only they can
         do in it (`why`, the model's value). They are asked Yes or No first
-        (`ask`). After their Yes it is theirs until they press Done (the app's
-        strip, or Enter in a terminal run); then it comes back by itself,
+        (`ask`). After their Yes it is theirs until they press Done ("Click
+        when done", a button on their own screen, _exchange_cue_on; also the
+        app's strip, or Enter in a terminal run); then it comes back by itself,
         each window where it was, and so it does when the run is stopped or
         the chat is left meanwhile. An app of theirs that was lent (take) is
         not asked about: it goes back where it was on their screen and is
@@ -465,6 +470,10 @@ class ControllerView:
             else:
                 does = f"Yes: your '{name}' goes onto the Agent screen, for the agent to use until the run ends."
             question = f"{why}\n\n{does}"
+            if action == "send":
+                # The button they press when done: built now if it is not, while they read the question.
+                from ...agent_screen.mac.service import prepare_done_bar
+                threading.Thread(target=prepare_done_bar, name="done-bar-build", daemon=True).start()
             answer = self.ask("app_exchange", question, ["Yes", "No"])
             if answer is None:
                 return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
@@ -556,7 +565,7 @@ class ControllerView:
         from AppKit import NSRunningApplication
         from ...agent_screen.mac.service import AgentScreenError
         service = self.controller_service
-        x, y, wide, high = screen.place
+        x, y, wide, high = self._exchange_place = screen.place
 
         def refused(message):
             return {"status": "error", "action": "app_exchange", "message": message}
@@ -608,10 +617,12 @@ class ControllerView:
                            "Nothing was done by the user.")
         logger.info("app_exchange send: '%s' is on the user's screen, in front, until Done", name)
         answer, back, problem = None, 0, ""
+        cue = self._exchange_cue_on(pid)
         try:
-            answer = self.ask("app_exchange", question, ["Done"])
+            answer = self.ask("app_exchange", question, ["Done"], done=self.exchange_done)
         finally:
             # However the wait ended (Done, Stop, the chat left, an error): the app comes back by itself.
+            self._exchange_cue_off(cue)
             your_app_in_front(front)
             try:
                 back = screen.back(pid)
@@ -641,6 +652,52 @@ class ControllerView:
         return {"status": "success", "action": "app_exchange", "app": name, "message":
                 f"The user did it and pressed Done. '{name}' is back on the Agent screen, where it was. "
                 "Look at the screen again before going on."}
+
+    def _exchange_cue_on(self, pid):
+        """app_exchange send: what shows on the person's screen while the app is
+        with them. The edges glow, as in a run on their own screen
+        (utils/agent_glow.py), and a button, "Click when done", stands at the
+        bottom middle of the screen the app is on, above the Dock and every
+        window (agent_screen/mac/done_bar.rs, a program of its own, started by
+        that folder's DoneBar): a click on it sets exchange_done, which is Done
+        to the wait as much as Done in the app is. Both come at once, with no
+        movement. Gives what _exchange_cue_off takes down. A cue never fails
+        the tool: what cannot be shown is left out, and Done in the app (Enter
+        in a terminal run) is there either way."""
+        from Quartz import CGDisplayBounds, CGMainDisplayID
+        screen_x, screen_y, wide, high = self._exchange_place
+        self.exchange_done.clear()
+        bar = glow = None
+        try:
+            from ...agent_screen.mac.service import DoneBar
+            main = CGDisplayBounds(CGMainDisplayID())
+            point = (main.origin.x + main.size.width / 2, main.origin.y + main.size.height / 2)
+            for owner, _, _, box in _windows().values():
+                middle = ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+                on_agent_screen = screen_x <= middle[0] < screen_x + wide and screen_y <= middle[1] < screen_y + high
+                if owner == pid and box[3] - box[1] > 60 and not on_agent_screen:
+                    point = middle                  # the screen its window in front is on
+                    break
+            bar = DoneBar(point, self.exchange_done.set)
+        except Exception as error:
+            logger.warning("app_exchange: the Done button could not be shown: %s", error)
+        try:
+            from AutoCua.utils import agent_glow
+            glow = agent_glow if agent_glow.start(cursor=False) else None
+        except Exception as error:
+            logger.warning("app_exchange: the glow could not be shown: %s", error)
+        return bar, glow
+
+    @staticmethod
+    def _exchange_cue_off(cue):
+        """app_exchange send: the button and the glow are taken down, at once."""
+        bar, glow = cue
+        for thing, down in ((bar, "close"), (glow, "stop")):
+            if thing is not None:
+                try:
+                    getattr(thing, down)()
+                except Exception as error:
+                    logger.warning("app_exchange: a cue was not taken down: %s", error)
 
     def _exchange_take(self, screen, pid, name, open_what):
         """app_exchange take, after the Yes: see app_exchange."""

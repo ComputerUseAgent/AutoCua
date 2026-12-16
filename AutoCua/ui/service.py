@@ -2759,7 +2759,7 @@ def _start_agent_run(data, via=None, hooks=None):
                 # asks=) so a reopened chat shows them as they were (chat.js).
                 run_asks = []
 
-                def ask_in_page(tool, question, options, command=""):
+                def ask_in_page(tool, question, options, command="", done=None):
                     """The browser agent's user_choice / ask_user (controller/view.rs
                     ask_user), Computer use's request_access on the Mac's Agent
                     screen (mac/controller/view.py), which asks Yes or No about
@@ -2795,8 +2795,11 @@ def _start_agent_run(data, via=None, hooks=None):
                             webview_window.evaluate_js("window.exchangeDone && window.exchangeDone(true)")
                         try:
                             while not stop_event.is_set():
-                                if waiting["event"].wait(0.25):
+                                if waiting["event"].wait(0.05):
                                     return waiting["answer"]
+                                # "Click when done", the button on their own screen (agent_screen/mac/done_bar.rs)
+                                if done is not None and done.is_set():
+                                    return (1, "Done")
                             if waiting["paused"]:
                                 # Left while the app was with them: the chat, opened, asks its Yes or No again.
                                 run_asks.append({"question": question, "options": ["Yes", "No"], "answer": None,
