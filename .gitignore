@@ -89,9 +89,11 @@ coverage.xml
 # (replace_file_text), keys and all.
 .env.*.part
 # Local notes stay private, except note/fixes: write-ups of fixed and open issues,
-# and the test the bridge-scan write-up keeps beside it (its run output is not kept).
+# and the test the bridge-scan write-up keeps beside it (its run output is not kept),
+# and note/release.md, the PyPI release steps every machine follows.
 /note/*
 !/note/fixes/
+!/note/release.md
 /note/fixes/*/staged/
 /note/fixes/*/udd/
 /note/fixes/*/logs/
