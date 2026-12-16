@@ -914,6 +914,9 @@ class ControllerService:
         # the main screen. The controller view sets it from the run's `control`.
         self.agent_screen = False
         self._agent_screen_keys = {}   # per app there: the window made key in it (_click_on_agent_screen)
+        # Take back (ControllerView.take_back): the process ids of the person's apps they are taking
+        # back from the agent right now. No more keys of the agent's go to one of them.
+        self.leaving = set()
 
         trusted = AXIsProcessTrusted()
         if not trusted:
@@ -1482,7 +1485,9 @@ class ControllerService:
         character is dropped, as on Windows: a keyboard makes one only with
         Ctrl. A Return or Tab may open a window, so your keyboard is held for
         it until the app has read it, as for a click. Gives (characters done,
-        characters in all): fewer at a Stop."""
+        characters in all): fewer at a Stop. RuntimeError when the person takes
+        the app back meanwhile (ControllerView.take_back): no more keys go to
+        it."""
         from pyautogui._pyautogui_osx import keyboardMapping
         from ...agent_screen.mac.service import agent_screen
         pids = agent_screen().pids()
@@ -1491,6 +1496,9 @@ class ControllerService:
         for char in text:
             if self.stop_event and self.stop_event.is_set():
                 break
+            if pid in self.leaving:
+                # Not a Stop: the step ends as one that failed, and the run goes on.
+                raise RuntimeError("the user is taking this app back: the rest was not typed")
             if char in "\n\t":
                 held = _agent_screen_keyboard_hold(pids, pid)
                 try:

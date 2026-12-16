@@ -112,6 +112,14 @@ def _until(test, limit):
         time.sleep(0.05)
 
 
+# Take back (ControllerView.take_back): the steps of the agent that send input to the Agent screen. One
+# in flight ends before an app the person takes back leaves, and none starts while it leaves. The wait
+# for that, in seconds, is the longest such a step takes (a text typed and read by a busy app).
+_AGENT_SCREEN_INPUT = ("left_click", "right_click", "input", "typewrite", "hotkey", "scroll", "drag_drop",
+                       "switch_app")
+_TAKE_BACK_WAIT = 6.0
+
+
 # Agent types the `sub_agent` tool can start on this platform, each with its
 # number of slots, so at most that many of a type run at once. Every slot has
 # an id of its own, numbered on across the types (slot_ids): coder_agent 1-4,
@@ -241,6 +249,14 @@ class ControllerView:
         # app_exchange: set by a click on "Click when done", the button on the person's own screen
         # while an app is with them (agent_screen/mac/done_bar.rs)
         self.exchange_done = threading.Event()
+        # Take back (take_back): the person takes an app of theirs back from the agent in the middle
+        # of a run. `_acting` is held while a step that sends input to the Agent screen is in flight
+        # (route_action), so the app does not leave under it. `_taken_back` holds the names of the
+        # apps taken back that the agent has not been told of yet (_taken_back_note).
+        self._acting = threading.Lock()
+        self._back = threading.Lock()      # one take back at a time
+        self._told = threading.Lock()      # the list below
+        self._taken_back = []
 
     @property
     def control(self):
@@ -560,8 +576,10 @@ class ControllerView:
                           f"not open there, open on the Agent screen yourself: shell `open -a \"{word}\"`.")
         return found[0].processIdentifier(), str(found[0].localizedName() or word)
 
-    def _exchange_send(self, screen, pid, name, question):
-        """app_exchange send, after the Yes to `question`: see app_exchange."""
+    def _exchange_send(self, screen, pid, name, question, returning_only=False):
+        """app_exchange send, after the Yes to `question`: see app_exchange.
+        `returning_only`, for take_back: only an app of the person's that is
+        lent goes; one of the agent's is never left on their screen."""
         from AppKit import NSRunningApplication
         from ...agent_screen.mac.service import AgentScreenError
         service = self.controller_service
@@ -597,6 +615,14 @@ class ControllerView:
             kind = screen.send(pid)
         except AgentScreenError as error:
             return refused(f"'{name}' was not sent: {error}. Nothing changed.")
+        if returning_only and kind != "returned":
+            # The program did not have it as lent: it is the agent's own app, which goes to the
+            # person's screen only after their Yes. It goes straight back.
+            try:
+                screen.back(pid)
+            except AgentScreenError as error:
+                logger.warning("take back: '%s' did not go back onto the Agent screen: %s", name, error)
+            return refused(f"'{name}' is not an app of the user's that is lent to the agent.")
         shown = (_until(lambda: service.bring_in_front(pid) and on_top(), 3.0)
                  or _until(lambda: service.bring_in_front(pid, harder=True) and on_top(), 3.0))
         if kind == "returned":
@@ -795,10 +821,95 @@ class ControllerView:
         logger.info("app_exchange take: '%s' is on the Agent screen, lent to the agent", name)
         return {"status": "success", "action": "app_exchange", "app": name, "message":
                 f"'{name}'" + (f" ('{title}')" if title else "") + " is on the Agent screen now, lent to you: use it "
-                "there with the screen tools, as your own apps. It goes back to the user's screen by itself when "
-                "the run ends. To give it back earlier: app_exchange with action \"send\"."
+                "there with the screen tools, as your own apps. The loan ends when you give it back (app_exchange "
+                "with action \"send\"), when the user takes it back, or when the run ends: then it is on their "
+                "screen again."
                 + (" This window was opened for you: close it there when you are done with it, unless the user "
                    "is to see it." if opened_new else "")}
+
+    def lent_apps(self):
+        """Take back: the person's apps that are lent to the agent now
+        (app_exchange take), for the app's Take back buttons (ui/service.py):
+        [{"pid": its process id, "name": its name}]. Empty when none is, and
+        in a run that is not on the Agent screen."""
+        from AppKit import NSRunningApplication
+        from ...agent_screen.mac.service import running
+        screen = running() if self._control == 'agent_screen' else None
+        apps = []
+        for pid in sorted(screen.lent()) if screen is not None else ():
+            app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+            if app is not None and not app.isTerminated():
+                apps.append({"pid": pid, "name": str(app.localizedName() or "") or f"App {pid}"})
+        return apps
+
+    def take_back(self, pid):
+        """Take back: the person's own move in an Agent screen run, from the
+        app's Take back button (ui/service.py), on a thread of its own. An app
+        of theirs that is lent to the agent (app_exchange take) is theirs again
+        at once, with no question: it goes back where it was on their screen,
+        in front and on top, the way the agent's own send gives a lent app
+        back (_exchange_send), and it is lent no longer. Only a lent app: one
+        the agent started is not theirs to take.
+
+        Nothing of the agent's follows the app onto their screen. No more keys
+        go to it from this moment (ControllerService.leaving), the step in
+        flight ends before it moves (`_acting`), and no step that sends input
+        starts while it moves (route_action). The agent's next step and the
+        rest of that turn are not run: their reply says the user took the app
+        back (_taken_back_note), so the agent looks at the screen again and
+        goes on without it.
+
+        Gives {"ok": True, "app": its name}, or {"ok": False, "why": ...} with
+        nothing moved."""
+        from AppKit import NSRunningApplication
+        from ...agent_screen.mac.service import running
+        try:
+            pid = int(pid)
+        except (TypeError, ValueError):
+            return {"ok": False, "why": "No app was named."}
+        if self._control != 'agent_screen':
+            return {"ok": False, "why": "This run is not on the Agent screen."}
+        with self._back:
+            screen = running()
+            if screen is None or pid not in screen.lent():
+                return {"ok": False, "why": "That app is not with the agent any more."}
+            app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+            name = (str(app.localizedName() or "") if app is not None else "") or f"App {pid}"
+            service = self.controller_service
+            service.leaving.add(pid)
+            held = self._acting.acquire(timeout=_TAKE_BACK_WAIT)
+            try:
+                result = self._exchange_send(screen, pid, name, "", returning_only=True)
+                if result.get("status") != "success":
+                    logger.warning("take back: '%s' was not given back: %s", name, result.get("message"))
+                    return {"ok": False, "why": str(result.get("message") or "It could not be moved.")}
+                with self._told:
+                    self._taken_back.append(name)
+                logger.info("take back: the user took '%s' back; it is on their screen, in front", name)
+                return {"ok": True, "app": name}
+            except Exception as error:
+                logger.error("take back: '%s' was not given back: %s", name, error)
+                return {"ok": False, "why": str(error)}
+            finally:
+                service.leaving.discard(pid)
+                if held:
+                    self._acting.release()
+
+    def _taken_back_note(self):
+        """Take back: the words for the agent about the apps the person took
+        back since it was last told, or None. Told once (route_action)."""
+        with self._told:
+            names, self._taken_back = self._taken_back, []
+        if not names:
+            return None
+        quoted = [f"'{name}'" for name in names]
+        apps = quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " and " + quoted[-1]
+        it, is_, them = ("It", "is", "it") if len(names) == 1 else ("They", "are", "them")
+        return (f"Not run: the user took {apps} back with Take back. {it} {is_} on their own screen again and "
+                f"{it.lower()} {is_} theirs: {it.lower()} {is_} no longer on the Agent screen, and you must not "
+                f"use {them} in any way. Look at the Agent screen again, then go on with the task without "
+                f"{them}. If the task cannot go on without {them}, ask for {them} again with app_exchange "
+                "\"take\".")
 
     def give_back_lent(self):
         """The run's end, however it ended: the person's apps lent to the agent
@@ -1321,11 +1432,15 @@ class ControllerView:
         Returns:
             dict: Result of the action execution
         """
+        acting = False           # `_acting` is held: a step that sends input to the Agent screen is in flight
         try:
             results = []
             skip_reason = None   # set by agent_wait: the rest of the turn is not run
 
             for action_item in action_data:
+                if acting:       # the step before this one is over
+                    self._acting.release()
+                    acting = False
                 # Check stop before every action
                 if self.stop_event and self.stop_event.is_set():
                     self.controller_service.release_all_inputs()
@@ -1349,6 +1464,27 @@ class ControllerView:
                     refused = self._not_on_agent_screen(action_item)
                     if refused:
                         return refused
+                    # Take back (take_back): the person takes an app of theirs back from the agent.
+                    # A step that sends input waits while one leaves, and holds `_acting` so the next
+                    # one to leave waits for it. Once an app has left, this step and the rest of the
+                    # turn were planned on the old look: not run, and their reply says why.
+                    if action_type in _AGENT_SCREEN_INPUT:
+                        late = time.monotonic() + 2 * _TAKE_BACK_WAIT
+                        while not acting:
+                            if self.stop_event and self.stop_event.is_set():
+                                self.controller_service.release_all_inputs()
+                                return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
+                            if self.controller_service.leaving and time.monotonic() < late:
+                                time.sleep(0.01)       # an app is leaving: its move takes `_acting` first
+                            else:
+                                acting = self._acting.acquire(timeout=0.05)
+                    skip_reason = self._taken_back_note()
+                    if skip_reason:
+                        if acting:
+                            self._acting.release()
+                            acting = False
+                        results.append({"status": "skipped", "action": action_type, "message": skip_reason})
+                        continue
 
                 if action_type == "left_click":
                     element_id = action_item.get("id")
@@ -2099,7 +2235,10 @@ class ControllerView:
         except Exception as e:
             logger.error(f"Error routing action: {str(e)}")
             return {"status": "error", "message": str(e)}
-    
+        finally:
+            if acting:
+                self._acting.release()
+
     def set_elements(self, elements_mapping, application_name=""):
         """Set the elements mapping in controller service"""
         self.controller_service.set_elements(elements_mapping, application_name)

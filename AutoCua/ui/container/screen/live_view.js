@@ -18,6 +18,9 @@
 //   window.exchangeDone(on) app_exchange on the Mac's Agent screen (ui/service.py
 //                           ask_in_page): an app is on the user's own screen;
 //                           Done shows above the chat box, and is the answer.
+// Take back, on the Mac's Agent screen: while an app of the user's is lent to
+// the agent, "Take back <its name>" stands in the "Agent running…" row above
+// the chat box (showLent). One click and it is on their own screen again.
 // =====================================================================
 (function () {
     'use strict';
@@ -25,6 +28,9 @@
     var FILM = '/api/agent_screen/live';
     var OPENED = '/api/agent_screen/opened';
     var ANSWER = '/api/user-answer';              // where Done goes (exchangeDone)
+    var LENT = '/api/agent_screen/lent';          // the user's apps that are lent to the agent (showLent)
+    var TAKE_BACK = '/api/agent_screen/take_back';
+    var LENT_EVERY = 1000;                        // ms between two looks at what is lent
     var MOVE = 460;                               // ms: the box grows, and goes back
     var EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
     var LIST_EVERY = 1500;                        // ms between two looks at what is open
@@ -239,9 +245,84 @@
     var questionWaiting = window.questionWaiting;
     window.questionWaiting = function () { return exchanging || !!(questionWaiting && questionWaiting()); };
 
+    // Take back, on the Mac's Agent screen. An app of the user's that the agent
+    // took (app_exchange take) is lent to it until the agent gives it back,
+    // the user takes it back, or the run ends. While it is lent, "Take back
+    // <its name>" stands at the right end of the "Agent running…" row above
+    // the chat box, one button for each such app. One click, no question: the
+    // app is on the user's own screen again, in front, and theirs; the run
+    // goes on without it (ui/service.py /api/agent_screen/take_back). Which
+    // apps are lent is asked from /api/agent_screen/lent while the run goes,
+    // as the agent gives one back by itself too.
+    var backs = null, lentTimer = null, lentNow = '';
+    function showLent(apps) {
+        var lent = (Array.isArray(apps) ? apps : []).filter(function (app) { return app && app.pid; });
+        var now = lent.map(function (app) { return app.pid + ':' + app.name; }).join('\n');
+        if (now === lentNow) return;
+        lentNow = now;
+        if (!lent.length) {
+            if (backs) backs.remove();
+            return;
+        }
+        if (!backs) {
+            backs = document.createElement('span');
+            backs.className = 'live-backs';
+        }
+        backs.textContent = '';
+        lent.forEach(function (app) {
+            var name = String(app.name || 'app');
+            var one = document.createElement('button');
+            one.type = 'button';
+            one.className = 'popup-button popup-no live-back';      // No's look (chat_input/popup/popup.css)
+            one.textContent = 'Take back ' + name;
+            one.title = 'Bring ' + name + ' back to your screen. The agent goes on without it.';
+            one.addEventListener('click', function (e) {
+                // Not a double click's second press.
+                if (one.disabled || (e && e.detail > 1)) return;
+                one.disabled = true;
+                fetch(TAKE_BACK, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ pid: app.pid })
+                }).then(function (answer) { return answer.json(); })
+                    .then(function (said) {
+                        if (!said || !said.ok) {
+                            // Not moved: it can be pressed again.
+                            console.error('Take back:', said && said.why);
+                            one.disabled = false;
+                        }
+                        askLent();
+                    })
+                    .catch(function (err) {
+                        console.error('Error taking the app back:', err);
+                        one.disabled = false;
+                    });
+            });
+            backs.appendChild(one);
+        });
+        var strip = byId('agentResponseStrip'), row = strip && strip.querySelector('.strip-run');
+        if (row && backs.parentNode !== row) row.appendChild(backs);
+    }
+    function askLent() {
+        if (!window.fetch) return;
+        fetch(LENT)
+            .then(function (answer) { return answer.ok ? answer.json() : null; })
+            .then(function (said) { if (lentTimer && said) showLent(said.apps); })
+            .catch(function () { /* the buttons stay as they are */ });
+    }
+    function watchLent(on) {
+        clearInterval(lentTimer);
+        lentTimer = null;
+        if (on) {
+            lentTimer = setInterval(askLent, LENT_EVERY);
+            askLent();
+        } else showLent([]);
+    }
+
     window.screenLive = function (on) {
         turn.classList.remove('agent-screen-shot');
         turn.classList.toggle('agent-screen-live', !!on);
+        watchLent(!!on);
         if (on) onShot(); else hide('end');
     };
 

@@ -271,6 +271,25 @@
     from { opacity: 0; visibility: hidden; }
 }
 
+/* Take back on the Mac's Agent screen (live_view.js showLent): one small
+   button for each app of the user's that is lent to the agent, at the right
+   end of the "Agent running…" row, in No's look. The agent's live text gives
+   way to them. They come and go at once, with no movement. */
+.strip-run > .live-backs {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+    margin-left: auto;
+    padding-left: 8px;
+}
+.strip-run > .live-backs > .live-back {
+    height: calc(var(--row) - 6px);
+    max-width: 200px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
     .chat-turn.live.agent-screen-live.agent-screen-shot .live-dot { animation: none; }
     .chat-turn.live.agent-screen-open > .agent-container:not(.show-reply) > .live-opened { animation: none; }

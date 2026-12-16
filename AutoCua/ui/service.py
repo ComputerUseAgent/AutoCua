@@ -1064,6 +1064,9 @@ _run_thread = None
 # The newest run's id. Unlike active_agent_session_id, Stop and New chat leave
 # it alone: an older run's late video must never land on a newer run's turn.
 _latest_run_id = None
+# The controller of the run going on the Mac's Agent screen, None otherwise: the
+# page's Take back reaches it (/api/agent_screen/lent, /api/agent_screen/take_back).
+_agent_screen_controller = None
 # Live recordings by run id, so Stop and New chat can end the retired run's
 # video at the click instead of when its thread finally unwinds.
 _run_recorders = {}
@@ -2074,6 +2077,41 @@ def agent_screen_made():
     return jsonify({'made': one is not None})
 
 
+@app.route('/api/agent_screen/lent')
+def agent_screen_lent():
+    """The user's own apps that are lent to the agent now (the Mac's
+    app_exchange take), for the page's Take back buttons
+    (container/screen/live_view.js): {"apps": [{"pid", "name"}]}. Empty with
+    no run on the Mac's Agent screen, and when none is lent."""
+    apps = []
+    controller = _agent_screen_controller
+    if controller is not None:
+        try:
+            apps = controller.lent_apps()
+        except Exception:
+            debug_exception("agent screen lent")
+    return jsonify({'apps': apps})
+
+
+@app.route('/api/agent_screen/take_back', methods=['POST'])
+def agent_screen_take_back():
+    """Take back: the user takes an app of theirs back from the agent, {pid},
+    one of /api/agent_screen/lent. At once and with no question: it is on
+    their own screen again, in front and on top, and the run goes on without
+    it (mac/controller/view.py take_back). Answers {"ok": true, "app": its
+    name}, or {"ok": false, "why": ...} with nothing moved."""
+    from flask import request
+    controller = _agent_screen_controller
+    if controller is None:
+        return jsonify({'ok': False, 'why': 'No run is on the Agent screen.'})
+    try:
+        said = controller.take_back((request.get_json(silent=True) or {}).get('pid'))
+    except Exception as error:
+        debug_exception("agent screen take back")
+        said = {'ok': False, 'why': str(error)}
+    return jsonify(said)
+
+
 # =============================================================================
 # Frontend push callbacks (agent -> webview)
 # =============================================================================
@@ -2584,6 +2622,7 @@ def _start_agent_run(data, via=None, hooks=None):
         current_session_id = active_agent_session_id
 
         def run_agent():
+            global _agent_screen_controller
             stop_event = active_agent_stop_event
 
             # Clear stale todo/scratchpad and blank the top-right card immediately;
@@ -2904,6 +2943,10 @@ def _start_agent_run(data, via=None, hooks=None):
                 # No the same way, and then waits for Done.
                 if run_pkg in ('mac', 'windows') and agent_screen_run:
                     agent.controller.ask = ask_in_page
+                # The Mac's Agent screen: an app of the user's that is lent to the agent
+                # (app_exchange take) has a Take back button in the page while the run goes.
+                if run_pkg == 'mac' and agent_screen_run:
+                    _agent_screen_controller = agent.controller
 
                 # Browser: Chrome came up maximised during the construction
                 # above and took the screen with it. Hand the front back to the
@@ -2936,6 +2979,9 @@ def _start_agent_run(data, via=None, hooks=None):
                 data_extraction.chat_id = None
                 stop_event.set()
                 agent_glow.stop()   # desktop back to normal, whatever happened
+                # This run's Take back is over (a newer run's controller is left alone).
+                if _agent_screen_controller is not None and _agent_screen_controller is getattr(agent, "controller", None):
+                    _agent_screen_controller = None
 
                 # ── Persist this run via the conversation service ───────────
                 # Runs for BOTH completion and stop, and BEFORE the window guard,
