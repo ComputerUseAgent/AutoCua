@@ -6086,6 +6086,25 @@ def main():
         win.events.closing += _release_android
     except Exception:
         debug_exception("android_close_hook")
+    # Windows' Agent screen too. Its apps end with the app anyway (a job), but a
+    # folder window open there has to be closed, not ended: ended, its folder
+    # stays "opening" in Windows' own list of folder windows and no longer opens
+    # on the user's own desktop, until Explorer starts again (close_folders in
+    # agent_screen/windows/Win_CUA.rs). Looked up at closing time: nothing is
+    # loaded, and nothing done, when no Agent screen was started.
+    if IS_WINDOWS:
+        try:
+            def _stop_agent_screen():
+                screen = sys.modules.get("AutoCua.agent_screen.windows.service")
+                if screen is not None:
+                    try:
+                        screen.stop()
+                    except Exception:
+                        debug_exception("agent_screen_stop")
+
+            win.events.closing += _stop_agent_screen
+        except Exception:
+            debug_exception("agent_screen_close_hook")
 
     # Recolor the native titlebar once the native window/handle exists (`shown`).
     if IS_MAC:

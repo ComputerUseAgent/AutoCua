@@ -86,6 +86,7 @@ const STARTF_USESTDHANDLES: u32 = 0x0000_0100;
 const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
 const WAIT_OBJECT_0: u32 = 0;
 const SW_SHOWMAXIMIZED: u16 = 3;
+const SW_HIDE: i32 = 0;
 const WM_NULL: u32 = 0x0000;
 const SMTO_ABORTIFHUNG: u32 = 0x0002;
 const STILL_ACTIVE: u32 = 259;
@@ -300,6 +301,8 @@ extern "system" {
     fn GetMessageW(message: *mut Message, hwnd: Handle, first: u32, last: u32) -> i32;
     fn DispatchMessageW(message: *const Message) -> isize;
     fn PostThreadMessageW(thread: u32, message: u32, wparam: usize, lparam: isize) -> i32;
+    fn PostMessageW(hwnd: Handle, message: u32, wparam: usize, lparam: isize) -> i32;
+    fn ShowWindowAsync(hwnd: Handle, show: i32) -> i32;
     fn BeginPaint(hwnd: Handle, paint: *mut PaintStruct) -> Handle;
     fn EndPaint(hwnd: Handle, paint: *const PaintStruct) -> i32;
     fn SetWindowPos(hwnd: Handle, after: Handle, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
@@ -507,6 +510,15 @@ unsafe fn process_state(pid: u32) -> String {
 
 const TASKBARS: [&str; 2] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
 const TASKBAR_CONTENT: &str = "Windows.UI.Composition.DesktopWindowContentBridge";
+/// Windows' own language box ("ENG"). On a desktop that is not the user's,
+/// Explorer shows it as two small windows of its own at the bottom right, above
+/// every app; in the picture they are a black square.
+const LANGUAGE_BOX: [&str; 2] = ["UAC Input Indicator", "UAC_InputIndicatorOverlayWnd"];
+/// File Explorer's folder windows, whichever program holds them.
+const FOLDER_WINDOW: &str = "CabinetWClass";
+/// How long the folder windows are given to close, and their entries to go after them.
+const FOLDERS_CLOSE: Duration = Duration::from_secs(3);
+const FOLDERS_LEAVE: Duration = Duration::from_millis(300);
 
 unsafe fn class_of(hwnd: Handle) -> String {
     let mut text = [0u16; 256];
@@ -518,6 +530,69 @@ unsafe fn title_of(hwnd: Handle) -> String {
     let mut text = [0u16; 256];
     let len = GetWindowTextW(hwnd, text.as_mut_ptr(), 256);
     String::from_utf16_lossy(&text[..len.clamp(0, 256) as usize])
+}
+
+/// The top-level windows of one class on this thread's desktop.
+unsafe fn windows_of(class: &str) -> Vec<usize> {
+    let class = wide(class);
+    let mut found = Vec::new();
+    let mut hwnd = FindWindowExW(null_mut(), null_mut(), class.as_ptr(), null());
+    while !hwnd.is_null() && found.len() < 1000 {
+        found.push(hwnd as usize);
+        hwnd = FindWindowExW(null_mut(), hwnd, class.as_ptr(), null());
+    }
+    found
+}
+
+/// Take the language box off the second desktop. Hidden once it stays hidden,
+/// with apps and folders opened and closed after it (measured); it is looked
+/// at with the Store apps all the same, as a new Explorer makes it anew.
+unsafe fn hide_language_box() {
+    for class in LANGUAGE_BOX {
+        for hwnd in windows_of(class) {
+            if IsWindowVisible(hwnd as Handle) != 0 {
+                ShowWindowAsync(hwnd as Handle, SW_HIDE);
+            }
+        }
+    }
+}
+
+/// Close every folder window on a second desktop as its Close button does, and
+/// wait till they have gone. Windows keeps ONE list of the user's folder
+/// windows, for both desktops. A folder window open here is in it as "opening"
+/// for as long as it lives, and while it is, the same folder does not open on
+/// the user's own desktop: Explorer there waits for the window that is coming
+/// (measured: no window came for This PC, for hours). The entry goes when the
+/// window closes (0.1 s after, measured). It stays for good when the window's
+/// program is ended instead, till the user's Explorer starts again. So the
+/// folder windows are closed before anything here is ended. A folder opened by
+/// a program (explorer.exe with a folder, as the shell tool starts one) is held
+/// by a File Explorer that Windows starts itself, outside the Agent screen's
+/// job: that one leaves by itself once its window has closed. `left_over`: at
+/// a start, for what a run that was ended by force left here; nothing is
+/// closed then while Explorer's desktop is here, which is another program of
+/// the app with its Agent screen up.
+unsafe fn close_folders(desk: usize, left_over: bool) {
+    let closing = thread::spawn(move || unsafe {
+        if SetThreadDesktop(desk as Handle) == 0 || (left_over && !GetShellWindow().is_null()) {
+            return;
+        }
+        let open = windows_of(FOLDER_WINDOW);
+        for &hwnd in &open {
+            PostMessageW(hwnd as Handle, WM_CLOSE, 0, 0);
+        }
+        // Explorer keeps a hidden one ready for the next open, which may stay: only those on show are waited for.
+        let shown: Vec<usize> = open.into_iter().filter(|&hwnd| IsWindowVisible(hwnd as Handle) != 0).collect();
+        if shown.is_empty() {
+            return;
+        }
+        let deadline = Instant::now() + FOLDERS_CLOSE;
+        while Instant::now() < deadline && shown.iter().any(|&hwnd| IsWindowVisible(hwnd as Handle) != 0) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(FOLDERS_LEAVE);
+    });
+    let _ = closing.join();
 }
 
 /// On show: visible, not minimized, not hidden by DWM, not fully clear.
@@ -829,9 +904,10 @@ const STOPPED: &str = "the Agent screen has stopped";
 /// still on your desktop (the screen without the taskbar strip, in real
 /// pixels: the setting is this thread's alone, the app's other threads keep
 /// theirs), joins the second desktop before it owns any window, and then
-/// answers one request at a time until the line to it closes, and keeps the
-/// Store apps here in a job of the Agent screen (keep_in_jobs). `ready` is told
-/// once, when it can answer, or why it cannot.
+/// answers one request at a time until the line to it closes, keeps the
+/// Store apps here in a job of the Agent screen (keep_in_jobs) and the language
+/// box off it (hide_language_box). `ready` is told once, when it can answer,
+/// or why it cannot.
 unsafe fn device_loop(desk: usize, job: usize, asked: Receiver<(Ask, Sender<Reply>)>, ready: Sender<Res<[i32; 4]>>,
                       stopping: Arc<AtomicBool>) {
     SetThreadDpiAwarenessContext(DPI_PER_MONITOR_AWARE_V2);
@@ -852,6 +928,7 @@ unsafe fn device_loop(desk: usize, job: usize, asked: Receiver<(Ask, Sender<Repl
     let mut looked = HashSet::new();
     loop {
         keep_in_jobs(job as Handle, &mut looked);
+        hide_language_box();
         let (ask, tell) = match asked.recv_timeout(Duration::from_secs(1)) {
             Ok(next) => next,
             Err(RecvTimeoutError::Timeout) => continue,
@@ -875,6 +952,7 @@ unsafe fn device_loop(desk: usize, job: usize, asked: Receiver<(Ask, Sender<Repl
 /// the apps are ended all the same and the two handles stay open for that
 /// thread: Windows closes them with the app. The wallpaper goes after the
 /// apps: its thread has to leave the desktop too before that can be closed.
+/// Before the apps are ended, the folder windows are closed (close_folders).
 unsafe fn close_device(device: Device) {
     device.stopping.store(true, Ordering::SeqCst);
     drop(device.asks);
@@ -882,6 +960,7 @@ unsafe fn close_device(device: Device) {
     while !device.worker.is_finished() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }
+    close_folders(device.desk, false);
     for extra in EXTRA_JOBS.lock().unwrap().drain(..) {
         TerminateJobObject(extra as Handle, 0);
         CloseHandle(extra as Handle);
@@ -902,7 +981,8 @@ unsafe fn close_device(device: Device) {
 
 /// The second desktop, made on first use: the desktop, the job that ends its
 /// apps, its thread, and Explorer on it (the wallpaper and the desktop's own
-/// windows). Gives back the picture's place on the screen.
+/// windows). Folder windows a run that was ended by force left on it are
+/// closed first (close_folders). Gives back the picture's place on the screen.
 unsafe fn start_device() -> Res<[i32; 4]> {
     let mut device = DEVICE.lock().map_err(|_| STOPPED.to_string())?;
     if let Some(up) = device.as_ref() {
@@ -940,6 +1020,7 @@ unsafe fn start_device() -> Res<[i32; 4]> {
             return Err(e);
         }
     };
+    close_folders(on_desk, true); // of a run that was ended by force: they block those folders on the user's desktop
     let windir = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
     if let Err(e) = start_on_desktop(&format!("{windir}\\explorer.exe"), DESKTOP, job, None) {
         eprintln!("Explorer did not start on the second desktop: {e}");

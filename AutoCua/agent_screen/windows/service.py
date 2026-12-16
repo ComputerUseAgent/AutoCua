@@ -19,6 +19,7 @@ service.py and hotkey/service.py), and the scan is the Windows
 scanner's (AgentScreenScanner in windows/tree/element.py). They work there from a
 thread of their own that joins the second desktop.
 """
+import atexit
 import ctypes
 import io
 import json
@@ -542,10 +543,16 @@ def running():
 
 
 def stop():
-    """End every app on the second desktop and let it go. The app never calls
-    this: its Agent screen lives until the app itself ends. test.py beside this
-    file does, when its window closes."""
+    """End every app on the second desktop and let it go. Folder windows there are
+    closed first, as their Close button does (close_folders in Win_CUA.rs): one
+    that is ended with the app instead stays in Windows' own list of folder
+    windows as "opening", and that folder then does not open on your own desktop
+    until Explorer starts again. So the app calls this as it closes
+    (ui/service.py), and Python does at its exit."""
     global _one
     with _one_lock:
         _one = None
         _desktop.stop()
+
+
+atexit.register(stop)
