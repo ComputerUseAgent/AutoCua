@@ -5,9 +5,10 @@
 //! (crate::universal_tool::web::service::WebService). It routes a query to
 //! the agent's own provider. The searches sit beside this file, one file
 //! each (anthropic.rs, chatgpt.rs, google_search.rs, groq_search.rs,
-//! openrouter.rs, perplexity_search.rs, specstream_search.rs), with web.md,
-//! their system prompt; the providers with no web-search API go to
-//! SpecStream when SPECSTREAM_API_KEY is set or to the headless browser agent
+//! openrouter.rs, perplexity_search.rs, sofya_search.rs,
+//! specstream_search.rs), with web.md, their system prompt; the providers
+//! with no web-search API go to SpecStream when SPECSTREAM_API_KEY is set,
+//! to Sofya when SOFYA_API_KEY is set, or to the headless browser agent
 //! instead (web_agent.rs). Either way the answer is the text
 //! `{\ntool: web,\nstatus: ...}`, which the controller reports as the tool's
 //! result.
@@ -41,12 +42,14 @@ use super::google_search::web_search as google_web_search;
 use super::groq_search::web_search as groq_web_search;
 use super::openrouter::web_search as openrouter_web_search;
 use super::perplexity_search::web_search as perplexity_web_search;
+use super::sofya_search::web_search as sofya_web_search;
 use super::specstream_search::web_search as specstream_web_search;
 use super::web_agent::{web_search as web_agent_web_search, Failure};
 
 /// Providers with no native web-search API: the query goes to SpecStream
-/// when SPECSTREAM_API_KEY is set, or to the browser agent on the same
-/// provider+model otherwise (see web_agent.rs). Explicit membership, not a
+/// when SPECSTREAM_API_KEY is set, to Sofya when only SOFYA_API_KEY is, or
+/// to the browser agent on the same provider+model otherwise (see
+/// web_agent.rs). Explicit membership, not a
 /// catch-all: a typo'd provider must still fail fast below.
 const BROWSER_FALLBACK_PROVIDERS: [&str; 6] = ["together", "cerebras", "requesty", "aws", "hcompany", "ollama"];
 
@@ -195,17 +198,17 @@ pub(super) fn key_or_env<'py>(py: Python<'py>, api_key: &Bound<'py, PyAny>, var:
     }
 }
 
-/// The SpecStream key, trimmed, or None. Read in the order the LLM manager's
+/// The search key in `var`, trimmed, or None. Read in the order the LLM manager's
 /// _key reads a provider key: the environment, then the .env the app's
 /// Settings writes (AutoCua.read_env), read again now, so a key saved in
 /// Settings still counts after a restart. A .env that cannot be read counts
 /// as no key.
-fn find_specstream_key(py: Python<'_>) -> PyResult<Option<String>> {
-    let mut value = py.import("os")?.call_method1("getenv", ("SPECSTREAM_API_KEY",))?;
+fn find_search_key(py: Python<'_>, var: &str) -> PyResult<Option<String>> {
+    let mut value = py.import("os")?.call_method1("getenv", (var,))?;
     if !value.is_truthy()? {
         let saved = import_from(py, "AutoCua", "read_env")
             .and_then(|read_env| read_env.call0())
-            .and_then(|keys| keys.call_method1("get", ("SPECSTREAM_API_KEY",)));
+            .and_then(|keys| keys.call_method1("get", (var,)));
         value = match saved {
             Ok(saved) => saved,
             Err(e) if e.is_instance_of::<PyException>(py) => return Ok(None),
@@ -366,10 +369,12 @@ impl WebService {
     fn answer<'py>(&self, py: Python<'py>, query: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let name = self.name.as_deref();
         let is_fallback_provider = name.is_some_and(|n| BROWSER_FALLBACK_PROVIDERS.contains(&n));
-        let specstream_key = if is_fallback_provider { find_specstream_key(py)? } else { None };
+        let specstream_key = if is_fallback_provider { find_search_key(py, "SPECSTREAM_API_KEY")? } else { None };
+        // SpecStream's key comes first, so a setup that has it searches as before.
+        let sofya_key = if is_fallback_provider && specstream_key.is_none() { find_search_key(py, "SOFYA_API_KEY")? } else { None };
         // Single attempt: a browse run is minutes long, and the browser
         // agent's own LLM manager already retries each call.
-        if is_fallback_provider && specstream_key.is_none() {
+        if is_fallback_provider && specstream_key.is_none() && sofya_key.is_none() {
             return self.search_via_web_agent(py, query);
         }
 
@@ -380,6 +385,8 @@ impl WebService {
             let tried = (|| {
                 let result = if let Some(specstream_key) = specstream_key.as_deref() {
                     specstream_web_search(py, query, PyString::new(py, specstream_key).as_any())?
+                } else if let Some(sofya_key) = sofya_key.as_deref() {
+                    sofya_web_search(py, query, PyString::new(py, sofya_key).as_any())?
                 } else {
                     match name {
                         Some("openrouter") => openrouter_web_search(py, query, self.model.bind(py), key)?,
@@ -397,6 +404,7 @@ impl WebService {
                         )?,
                         Some("perplexity") => perplexity_web_search(py, query, key)?, // Perplexity uses Sonar with native web search
                         Some("specstream") => specstream_web_search(py, query, key)?,
+                        Some("sofya") => sofya_web_search(py, query, key)?,
                         _ => fill(py, "Unsupported provider: {}", (self.provider.bind(py),))?,
                     }
                 };

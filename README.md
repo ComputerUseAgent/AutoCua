@@ -1168,6 +1168,7 @@ agent: computer use on macOS, Windows and Linux, the iPhone and Android agents, 
 > browser agent running headless on its own dedicated port and profile, capped at 15 minutes,
 > and returns its report. Expect that step to take minutes rather than seconds.
 > Set `SPECSTREAM_API_KEY` in `.env` or Settings to route those `web` calls through [SpecStream](https://specstream.ai) (`GET https://api.specstream.ai/v1/web-search`) instead.
+> Or set `SOFYA_API_KEY` to route them through [Sofya](https://sofya.co) (`POST https://sofya.co/v1/search`). With both keys set, SpecStream is used.
 
 ---
 
