@@ -19,9 +19,11 @@ service.py and hotkey/service.py), and the scan is the Windows
 scanner's (AgentScreenScanner in windows/tree/element.py). They work there from a
 thread of their own that joins the second desktop.
 """
+import atexit
 import ctypes
 import io
 import json
+import logging
 import math
 import os
 import threading
@@ -92,6 +94,13 @@ _GLOW_STEPS = 24         # pictures of one pulse
 _INSIDE_RGBA = (14, 11, 26, 165)   # the arrow's inside: dark, a little see-through
 
 
+logger = logging.getLogger(__name__)
+
+# The second desktop's own wallpaper, so that nobody takes it for their own desktop (wallpaper in Win_CUA.rs).
+_WALLPAPER = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir,
+                                           "logo", "agent_screen_wallpaper.jpg"))
+
+
 class AgentScreenError(RuntimeError):
     """Agent screen could not do what was asked; the words say why."""
 
@@ -123,7 +132,8 @@ _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 
 def _window_owners():
     """The process ids of the windows on show on the second desktop, minimized ones too. Asked by the
-    desktop's handle, so from any thread: none has to join it."""
+    desktop's handle, so from any thread: none has to join it. The app's own windows there are not an app
+    that is open: the wallpaper, and push_screen's button."""
     desk = _user32.OpenDesktopW(_DESKTOP, 0, False, 0x0041)    # DESKTOP_READOBJECTS | DESKTOP_ENUMERATE
     if not desk:
         return set()
@@ -133,7 +143,8 @@ def _window_owners():
         if _user32.IsWindowVisible(hwnd):
             pid = wintypes.DWORD()
             _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            owners.add(pid.value)
+            if pid.value != os.getpid():
+                owners.add(pid.value)
         return True
 
     try:
@@ -280,6 +291,10 @@ class AgentScreen:
 
     def __init__(self):
         self.screen = _ask(_desktop.start)   # where its picture sits on the screen: x0, y0, width, height
+        try:
+            _desktop.wallpaper(_WALLPAPER)
+        except Exception as e:               # the Agent screen works the same with your own wallpaper
+            logger.warning("Agent screen: its own wallpaper is not shown: %s", e)
         self._apps = []                      # (name, program file) of every app started here, in the order they came
         self._frame = None                   # the film: the newest picture taken for it
         self._came = threading.Condition()   # a picture came, or the mouse was sent somewhere: told to all who watch
@@ -528,10 +543,16 @@ def running():
 
 
 def stop():
-    """End every app on the second desktop and let it go. The app never calls
-    this: its Agent screen lives until the app itself ends. test.py beside this
-    file does, when its window closes."""
+    """End every app on the second desktop and let it go. Folder windows there are
+    closed first, as their Close button does (close_folders in Win_CUA.rs): one
+    that is ended with the app instead stays in Windows' own list of folder
+    windows as "opening", and that folder then does not open on your own desktop
+    until Explorer starts again. So the app calls this as it closes
+    (ui/service.py), and Python does at its exit."""
     global _one
     with _one_lock:
         _one = None
         _desktop.stop()
+
+
+atexit.register(stop)

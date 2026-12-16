@@ -4,7 +4,8 @@
    the container on its left, its top on the container's top, the place and
    size of the reply's bot (run_reply.css), so after the run it stays there:
    beside the reply, or beside a Computer use run's video with the reply
-   under it. Only transform animates (its move over from the chat box).
+   under it. Only transform and opacity animate (its way in from its left,
+   its move to the reply's side).
    ===================================================================== */
 .chat-turn.live > .chain-bot {
     grid-row: 5;
@@ -20,7 +21,7 @@
     pointer-events: none;
 }
 .chat-turn.live.cb-on > .chain-bot { display: block; }
-/* Unseen in its place while the chat box's bot comes over onto it (mode_bot.js). */
+/* Unseen in its place till the mode's bot hands over to it (mode_bot.js handOver). */
 .chat-turn.live > .chain-bot.cb-wait { visibility: hidden; }
 /* Its room: from the moment the task is sent, the container starts a bot and
    a gap in, like the reply's box. */

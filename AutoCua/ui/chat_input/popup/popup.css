@@ -8,7 +8,9 @@
    the pop-up in its place, one white surface with the strip's own line and
    round top, no line inside.
    The slide up and down is popup.tsx's: the box and the row change height
-   together, so the strip grows and shrinks in one move. */
+   together, so the strip grows and shrinks in one move. Its time, and the
+   time of every change in here, is the strip's one speed (--strip-speed,
+   chat_input.css). */
 .agent-response-strip.asking .pick-row {
     height: 0;
     opacity: 0;
@@ -102,7 +104,7 @@
     cursor: pointer;
     user-select: none;
     -webkit-user-select: none;
-    transition: background-color 0.15s ease, border-color 0.15s ease;
+    transition: background-color var(--strip-speed) ease, border-color var(--strip-speed) ease;
 }
 .popup-option:hover { background-color: rgba(0, 0, 0, 0.03); }
 .popup-option.selected {
@@ -123,7 +125,7 @@
     color: rgba(0, 0, 0, 0.5);
     /* the thin line, drawn inside so the circle keeps its size */
     box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
-    transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+    transition: background-color var(--strip-speed) ease, color var(--strip-speed) ease, box-shadow var(--strip-speed) ease;
 }
 .popup-option.selected .popup-num {
     background-color: #1d9e75;
@@ -212,6 +214,14 @@
 .popup .popup-command > .popup-command-beam [data-beam-bloom] {
     display: none;
 }
+/* The glow comes, and would go, at the strip's one speed as the rest does:
+   the library's own times for that are 0.6 s and 0.5 s. Only its coming and
+   going: the glow's own pulse is no opening, and keeps its beat. More
+   specific than the library's rules, which come later. */
+.popup .popup-command > .popup-command-beam[data-active],
+.popup .popup-command > .popup-command-beam[data-fading] {
+    animation-duration: var(--strip-speed);
+}
 .popup-command-text {
     max-height: calc(6 * 1.5em + 18px);
     overflow-y: auto;
@@ -225,8 +235,9 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
-/* An approval with no command (take_screen on Windows' Agent screen,
-   ui/service.py ask_in_page): its reason, then Yes and No, no box. */
+/* An approval with no command (push_screen on Windows' Agent screen and
+   app_exchange on the Mac's, ui/service.py ask_in_page): its reason, then
+   Yes and No, no box. */
 .popup-command:has(> .popup-command-text > code:empty) {
     display: none;
 }
@@ -254,7 +265,7 @@
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
-    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    transition: background-color var(--strip-speed) ease, border-color var(--strip-speed) ease, color var(--strip-speed) ease;
 }
 .popup-button:hover:not(:disabled) { background-color: #333; }
 .popup-button:disabled {

@@ -720,7 +720,35 @@ def run_agent(mode, provider, model, task=None, os=None,
         if kind == "computer" and on_agent_screen and sys.platform == "darwin":
             from AutoCua.utils import consent
             if consent.can_ask():
-                def ask_here(tool, question, options, command=""):
+                def ask_here(tool, question, options, command="", done=None):
+                    if tool == "app_exchange":     # an app changes screens: Yes or No, then Done
+                        if list(options) == ["Done"]:
+                            # Done is Enter here, or a click on "Click when done", the button on their
+                            # screen (`done`, agent_screen/mac/done_bar.rs). No time limit. The terminal is
+                            # only looked at, never read ahead, so no key is taken from a later question.
+                            import select
+                            import termios
+                            from os import read     # `os` in here is run_agent's own argument
+                            keys = sys.stdin.fileno()
+                            try:
+                                termios.tcflush(keys, termios.TCIFLUSH)     # keys pressed before it was asked
+                            except Exception:
+                                pass
+                            sys.stdout.write("    It is on your screen now. Click \"Click when done\" there, or "
+                                             "press Enter here, when you are done with it: ")
+                            sys.stdout.flush()
+                            while True:
+                                if done is not None and done.is_set():
+                                    sys.stdout.write("\n")
+                                    break
+                                if select.select([keys], [], [], 0.05)[0]:
+                                    read(keys, 1024)
+                                    break
+                            return (1, "Done")
+                        print("\n🔁 The agent asks to exchange an app with your screen:")
+                        print(f"    {question}")
+                        yes = consent.ask("    Allow it? [y/N] ") in ("y", "yes")
+                        return (1, "Yes") if yes else (2, "No")
                     if not command:      # a question: the app's chat box only
                         return "nobody"
                     print("\n🔑 The agent asks to run a command on your Mac, outside the Agent screen:")

@@ -4,7 +4,8 @@
 // box, one under the other in the order they start: the browser agent's and
 // the iOS agent's (their screen, tool chain and tracking progress, fed by the
 // backend's sub_* events, ui/service.py) and a coder's (its box card, made by
-// cli/cli_stage.js). Each has its agent's bot outside its left at its top. A
+// cli/cli_stage.js). Each has its agent's bot outside its left at its top,
+// and that comes in from its left as the run's bot does (mode_bot.js comeIn). A
 // box opens by growing from nothing as it fades in; when its agent is done
 // (or stopped) it closes the same way and the boxes under it slide up. A
 // box opening or closing at the chat's end takes the chat along
@@ -74,7 +75,7 @@
         });
         el.appendChild(bot);
         slot.appendChild(el);
-        var b = { key: key, kind: kind, slot: slot, el: el, timers: [], gone: false };
+        var b = { key: key, kind: kind, slot: slot, el: el, bot: bot, timers: [], gone: false };
         boxes.set(key, b);
         return b;
     }
@@ -116,6 +117,8 @@
             b.slot.style.height = '';
             b.slot.style.opacity = '';
         });
+        // Its bot comes in from its left meanwhile, the run's bot's way in.
+        if (window.modeBot) window.modeBot.comeIn(b.bot);
         follow();
     }
 

@@ -70,12 +70,176 @@ def _read_new_lines(path: Path, live: dict, key: str) -> list:
 CODER_UI_MARKER = "__CODER_UI_EVENT__:"
 
 
+class _StartedPrograms:
+    """The programs a shell command starts on the Agent screen, watched while it runs
+    (_SecondDesktopShell.run). An app that allows one copy of itself, started there
+    while it is open on the user's own screen, hands its start to that copy and
+    ends: nothing opens on the Agent screen, and the command still says it worked
+    (measured with NVIDIA App). `left` names such an app, so the shell's reply can
+    say it. Only what comes from the command's own PowerShell counts: nothing else
+    this program starts meanwhile, such as the app's own terminal."""
+
+    EVERY = 0.03        # seconds between two looks at the list of processes, while the command runs
+    SETTLE = 3.0        # a program the command started is given this long to show a window there
+    AFTER_END = 2.0     # once all of them have ended with none, another program of the app may still show one
+    # Never judged: the console's host comes and goes with every command, and File Explorer always hands
+    # its start to another Explorer and ends.
+    NOT_JUDGED = ("conhost.exe", "explorer.exe")
+    HERE, USERS = "AutoCuaAgent", "Default"                       # the two desktops, by name
+    NOT_APPS = ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd")
+
+    def __init__(self):
+        import psutil
+        self._psutil = psutil
+        self._seen = set(psutil.pids())
+        self._new = {}              # process id: (its parent's id, its program file, the process), as they come
+        self._windows = set(self._app_windows(self.HERE))         # what is open there before the command
+        self._with_windows = {}     # program file: whether it is a program with windows (_has_windows)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._watch, daemon=True)
+        self._thread.start()
+
+    def _watch(self):
+        while not self._stop.is_set():
+            self._look()
+            self._stop.wait(self.EVERY)
+
+    def _look(self):
+        """Note the processes that are new since the last look, each with its parent and its program file."""
+        now = set(self._psutil.pids())
+        for pid in now - self._seen:
+            try:
+                process = self._psutil.Process(pid)
+                self._new[pid] = (process.ppid(), process.exe(), process)
+            except (self._psutil.Error, OSError):
+                pass                # gone already, or one that may not be read
+        self._seen |= now
+
+    def stop(self):
+        self._stop.set()
+        self._thread.join()
+
+    def _started(self, shell):
+        """What the command started: {process id: (program file, process)}, all that came from its shell, the
+        shell not. `shell`: the PowerShell run_on_desktop (Win_CUA.rs) started for it, by its process id."""
+        ours, grew = {shell}, True
+        while grew:
+            grew = False
+            for pid, (parent, _, _) in self._new.items():
+                if parent in ours and pid not in ours:
+                    ours.add(pid)
+                    grew = True
+        return {pid: self._new[pid][1:] for pid in self._new if pid in ours and pid != shell}
+
+    def _has_windows(self, program):
+        """Whether a program file is a program with windows of its own, not a console program (git, python):
+        its file says which (the subsystem in its header). One that cannot be read is taken for none, and so
+        are the two of NOT_JUDGED."""
+        if program not in self._with_windows:
+            found = False
+            if os.path.basename(program).lower() in self.NOT_JUDGED:
+                self._with_windows[program] = False
+                return False
+            try:
+                with open(program, "rb") as file:
+                    start = file.read(0x40)
+                    if start[:2] == b"MZ":
+                        file.seek(int.from_bytes(start[0x3C:0x40], "little"))
+                        header = file.read(0x5E)
+                        found = header[:4] == b"PE\0\0" and int.from_bytes(header[0x5C:0x5E], "little") == 2
+            except OSError:
+                pass
+            self._with_windows[program] = found
+        return self._with_windows[program]
+
+    @classmethod
+    def _app_windows(cls, desktop):
+        """The app windows on show on a desktop, minimized ones too: {window: its process's id}. Asked by the
+        desktop's name, so from any thread. An app window has a title and is not small; the desktop, the
+        taskbars and this program's own windows are none."""
+        user32 = ctypes.WinDLL("user32")
+        handle, each_window = ctypes.c_void_p, ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+        user32.OpenDesktopW.restype = handle
+        user32.OpenDesktopW.argtypes = (ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+        user32.EnumDesktopWindows.argtypes = (handle, each_window, ctypes.c_void_p)
+        user32.CloseDesktop.argtypes = user32.IsWindowVisible.argtypes = user32.IsIconic.argtypes = (handle,)
+        user32.GetWindowTextLengthW.argtypes = (handle,)
+        user32.GetClassNameW.argtypes = (handle, ctypes.c_wchar_p, ctypes.c_int)
+        user32.GetWindowRect.argtypes = (handle, ctypes.POINTER(ctypes.c_long * 4))
+        user32.GetWindowThreadProcessId.argtypes = (handle, ctypes.POINTER(ctypes.c_uint32))
+        desk = user32.OpenDesktopW(desktop, 0, False, 0x0041)     # DESKTOP_READOBJECTS | DESKTOP_ENUMERATE
+        if not desk:
+            return {}
+        found = {}
+
+        def each(hwnd, _):
+            if user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd) > 0:
+                name, place, pid = ctypes.create_unicode_buffer(64), (ctypes.c_long * 4)(), ctypes.c_uint32()
+                user32.GetClassNameW(hwnd, name, 64)
+                user32.GetWindowRect(hwnd, ctypes.byref(place))
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                big = place[2] - place[0] >= 100 and place[3] - place[1] >= 100
+                if (big or user32.IsIconic(hwnd)) and name.value not in cls.NOT_APPS and pid.value != os.getpid():
+                    found[hwnd] = pid.value
+            return 1
+
+        try:
+            user32.EnumDesktopWindows(desk, each_window(each), None)
+        finally:
+            user32.CloseDesktop(desk)
+        return found
+
+    def left(self, shell, printed):
+        """After the command: the name of an app it started that did not open on the Agent screen because it
+        is open on the user's own screen, or None. `shell`: the command's PowerShell, by its process id (the
+        reply's pid). `printed`: whether the command printed anything. One that did used a program with
+        windows as a tool on the command line (code --version), and nothing is said. Else it is only when all
+        of this holds: the command started
+        a program with windows; no new app window came on the Agent screen; every such program has ended (one
+        still running is still loading, and nothing is said); and the same program, not started by this
+        command, has an app window on the user's own screen and none on the Agent screen. A command that
+        starts no program with windows is not held up."""
+        self.stop()
+        if not shell or printed:
+            return None
+        deadline, ended = time.monotonic() + self.SETTLE, None
+        while True:
+            self._look()
+            started = {pid: row for pid, row in self._started(shell).items() if self._has_windows(row[0])}
+            if not started or any(window not in self._windows for window in self._app_windows(self.HERE)):
+                return None
+            now = time.monotonic()
+            if any(process.is_running() for _, process in started.values()):
+                ended = None
+                if now >= deadline:
+                    return None
+            else:
+                ended = ended or now
+                if now - ended >= self.AFTER_END:
+                    break
+            time.sleep(0.1)
+        here, users = set(self._app_windows(self.HERE).values()), set(self._app_windows(self.USERS).values())
+        others = {}                 # program file: the processes of it that this command did not start
+        for process in self._psutil.process_iter(["exe"]):
+            if process.info["exe"] and process.pid not in self._new:
+                others.setdefault(os.path.normcase(process.info["exe"]), []).append(process.pid)
+        for program, _ in started.values():
+            same = others.get(os.path.normcase(program), [])
+            on_users_screen = [pid for pid in same if pid in users]
+            if on_users_screen and not any(pid in here for pid in same):
+                from ...agent_screen.windows.service import _described
+                return _described(on_users_screen[0], program)
+        return None
+
+
 class _SecondDesktopShell:
     """What the shell tool (ShellService) runs its commands through on the
     Agent screen, in place of its own sandbox: a PowerShell on the agent's own desktop
     (AgentScreen.run, agent_screen/windows/service.py), in the same folder. A
     program a command starts opens there, never on the user's screen. The
-    tool's reply reads as it does on the user's screen."""
+    tool's reply reads as it does on the user's screen. One thing more is said
+    there: an app the command started that did not open, because it is open on
+    the user's own screen (_StartedPrograms)."""
 
     # The shell's rule on the user's screen (is_command_safe in coder/sandbox/service.rs).
     BLOCKED = ("c:\\windows", "c:/windows")
@@ -98,11 +262,38 @@ class _SecondDesktopShell:
             instead = (f"Start its program file instead, which opens here: Start-Process '{program}' "
                        "-WindowStyle Maximized" if program else
                        "This one has no desktop program file to start here instead, so it cannot open on "
-                       "the Agent screen.")
+                       "the Agent screen. Ask the user with ask_user to do this step in it themselves, on "
+                       "their own screen.")
             return {"success": False, "error": "Not run: from the Agent screen, a Store app started by its AppID still opens "
                                                f"on the user's own screen. {instead}"}
         from ...agent_screen.windows.service import agent_screen
-        return agent_screen().run(command, self.folder)
+        screen = agent_screen()
+        try:
+            watch = _StartedPrograms()
+        except Exception as e:      # the command runs all the same, unwatched
+            logger.warning(f"shell on the Agent screen: the programs it starts are not watched: {e!r}")
+            watch = None
+        app = None
+        try:
+            result = screen.run(command, self.folder)
+            if watch is not None and isinstance(result, dict) and not result.get("timeout") and not result.get("error"):
+                printed = any(str(result.get(stream) or "").strip() for stream in ("stdout", "stderr"))
+                try:
+                    app = watch.left(result.get("pid"), printed)
+                except Exception as e:
+                    logger.warning(f"shell on the Agent screen: what it started could not be looked at: {e!r}")
+        finally:
+            if watch is not None:
+                watch.stop()
+        if app:
+            logger.info(f"shell on the Agent screen: {app} is open on the user's own screen and did not open there")
+            result["success"] = False
+            result["error"] = (f"{app} did not open on the Agent screen: it is open on the user's own screen, and "
+                               "an app that allows one copy of itself hands a new start to the copy that is open. "
+                               "Ask the user with ask_user: either they quit it there (from its icon by the clock "
+                               "too, when it stays there), so that you can start it here, or they do this step in "
+                               "it themselves, on their own screen.")
+        return result
 
     def get_cwd(self):
         return self.folder
@@ -217,9 +408,10 @@ class ControllerView:
         self.speed = None             # The main agent's speed, so a browser agent runs the same way
         self.scan_on = True           # The `scan` tool's switch; the main driver reads it each step
         self._control = 'full'        # Agent screen or your own screen: the main driver sets `control`
-        # take_screen's question to the user, Yes or No: ask(tool, question, options) gives (row picked, its
-        # words), None once the run is stopped, or "paused". Set by the app (ui/service.py ask_in_page) on
-        # the Agent screen only; None where nobody can answer (a terminal run).
+        # push_screen's question to the user, Yes or No, and ask_user's, which has no options (they write
+        # the answer): ask(tool, question, options) gives (row picked, its words), None once the run is
+        # stopped, or "paused". Set by the app (ui/service.py ask_in_page) on the Agent screen only; None
+        # where nobody can answer (a terminal run).
         self.ask = None
 
     @property
@@ -256,20 +448,21 @@ class ControllerView:
             return None
         return {"status": "error", "action": kind, "message": message}
 
-    def take_screen(self, what):
-        """take_screen, on the Agent screen only: the user does one thing there that the agent cannot (`what`,
-        the model's value), asked Yes or No in the question box of the app (`ask`). Yes: the Agent screen opens
-        big in the chat (ui/container/screen/live_view.js), where the user clicks and types
-        (user_on_agent_screen), and their Done, above the chat box, is the answer.
+    def push_screen(self, what):
+        """push_screen, on the Agent screen only: the user does one thing there that the agent cannot (`what`,
+        the model's value), asked Yes or No in the question box of the app (`ask`). Yes: the user's real screen
+        goes to the Agent screen (service.py _agent_screen_push), where they work with their own mouse and
+        keyboard till they press the button there, which brings their own screen back.
         No: nothing is done, and the agent is to recommend Full control."""
         from ...agent_screen.windows.service import running
+        from .service import _agent_screen_push, _NotDone
 
         def refused(message):
-            return {"status": "error", "action": "take_screen", "message": message}
+            return {"status": "error", "action": "push_screen", "message": message}
 
         what = str(what or "").strip()
         if self._control != 'agent_screen':
-            return refused("take_screen is for the Agent screen only.")
+            return refused("push_screen is for the Agent screen only.")
         if not what:
             return refused("Nothing to ask: write in `value` exactly what the user is to do on the Agent screen.")
         if self.ask is None:
@@ -277,79 +470,57 @@ class ControllerView:
                            "be done on the Agent screen, and Full control is recommended for it.")
         if running() is None:
             return refused("Not asked: the Agent screen is not on.")
-        answer = self.ask("take_screen", what, ["Yes", "No"])
+        answer = self.ask("push_screen", f"{what}\n\nTake the screen, and click the white button at the bottom there "
+                          "once you are done.", ["Yes", "No"])
         if answer is None:
             return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
         if answer == "paused":     # left waiting (ui/service.py ask_in_page): the answer is the chat's next request
-            return {"status": "stopped", "action": "take_screen", "message":
+            return {"status": "stopped", "action": "push_screen", "message":
                     "The user has not answered yet: the run paused here, and their answer comes as the next request. "
-                    "If it is Yes, call take_screen again with the same value: the Agent screen then opens for them at once."}
+                    "If it is Yes, call push_screen again with the same value: their screen then goes to the Agent screen at once."}
         if answer[0] != 1:
-            logger.info("take_screen: the user said No")
+            logger.info("push_screen: the user said No")
             return refused("The user said No. End with `done`: tell them this cannot be done on the Agent screen, "
                            "and recommend Full control (their own screen) for it, to avoid mistakes.")
-        logger.info("take_screen: the user is done")
-        return {"status": "success", "action": "take_screen",
-                "message": "The user did it on the Agent screen and pressed Done. Look at the screen again before going on."}
+        try:
+            _agent_screen_push()
+        except _NotDone as e:
+            logger.warning(f"push_screen: not switched: {e}")
+            return refused(f"The user said Yes, but their screen could not be put on the Agent screen: {e}. End with "
+                           "`done`: tell them this cannot be done on the Agent screen, and recommend Full control "
+                           "(their own screen) for it.")
+        logger.info("push_screen: the user handed the screen back")
+        return {"status": "success", "action": "push_screen",
+                "message": "The user had the Agent screen and handed it back. Look at the screen again and check that "
+                           "it was done before going on."}
 
-    @staticmethod
-    def user_on_agent_screen(what):
-        """take_screen, while the user has the Agent screen open big in the chat after their Yes: one thing of
-        theirs there, done on the second desktop as their own mouse and keyboard would, which do not reach it.
-        `what`, from the page (ui/service.py /api/agent_screen/take, ui/container/screen/live_view.js):
-          - {"press": [...]}: their keys in order, each {"vk" (its Windows code), "ext", "ctrl", "shift",
-            "alt", "altgr", "caps", "name", and "text" when it types}. One that types goes down, its character
-            comes, it comes up; any other is pressed as hotkey presses one, with what was held: their own
-            Ctrl+C, Ctrl+V and Ctrl+X too, as they are at the keys and the clipboard is theirs. "dead" (the
-            dead key pressed before it, as {"vk", "shift", "altgr", "caps"}): its sign is typed first, as
-            Windows types it before Enter, Tab, Backspace or Escape.
-          - {"text"}: what a dead key and the key after it made, typed as typewrite types.
-          - {"x", "y"}, shares of the picture (0 to 1), with "clicks" (1 or 2) and "right", or with "wheel"
-            (Windows' wheel steps) and "across"; or {"drag": "down", "move" or "up", "path": its points, shares too}.
-        Gives what was done; raises with the reason when it was not."""
-        from ...agent_screen.windows.service import running
-        from .service import (_on_second_desktop, _agent_screen_click, _agent_screen_dead_sign, _agent_screen_drag,
-                              _agent_screen_type, _agent_screen_type_key, _agent_screen_wheel, _NotDone)
-        from .hotkey.service import _press_on_agent_screen
-        screen = running()
-        if screen is None:
-            raise _NotDone("the Agent screen is not on")
-        if "text" in what:
-            text = str(what["text"])
-            return _on_second_desktop(lambda: _agent_screen_type(text))
-        if "press" in what:
-            presses = list(what["press"])
-            # A dead key's sign, read here, on the user's desktop: their keyboard layout is the one there.
-            signs = [_agent_screen_dead_sign(int(p["dead"]["vk"]) & 0xFF, bool(p["dead"].get("shift")),
-                                             bool(p["dead"].get("altgr")), bool(p["dead"].get("caps")))
-                     if p.get("dead") else "" for p in presses]
+    def ask_user(self, question):
+        """ask_user, on the Agent screen only: a question to the user (`question`, the model's value), asked
+        as the browser agent's ask_user is (`ask`): the app shows it above the chat box and opens the chat
+        box, and what they write there is the answer. Nothing runs, and the run holds, with no time limit,
+        till they answer. The reply is "User replied: ..."."""
+        def refused(message):
+            return {"status": "error", "action": "ask_user", "message": message}
 
-            def keys():
-                for p, sign in zip(presses, signs):
-                    if sign:
-                        _agent_screen_type(sign)
-                    key, ext, ctrl, shift, alt = (int(p["vk"]) & 0xFF, bool(p.get("ext")), bool(p.get("ctrl")),
-                                                  bool(p.get("shift")), bool(p.get("alt")))
-                    if p.get("text") and not ctrl and not alt:
-                        _agent_screen_type_key(key, str(p["text"]), ext, shift, bool(p.get("altgr")), bool(p.get("caps")))
-                    else:
-                        _press_on_agent_screen((ctrl, shift, alt, key, ext, str(p.get("name") or key)))
-                return f"{len(presses)} pressed"
-            return _on_second_desktop(keys)
-        place = screen.screen
-
-        def spot(x, y):
-            return (place["x0"] + round(min(max(float(x), 0.0), 1.0) * (place["width"] - 1)),
-                    place["y0"] + round(min(max(float(y), 0.0), 1.0) * (place["height"] - 1)))
-        if "drag" in what:
-            step, points = str(what["drag"]), [spot(x, y) for x, y in what["path"]]
-            return _on_second_desktop(lambda: _agent_screen_drag(step, points))
-        x, y = spot(what["x"], what["y"])
-        if "wheel" in what:
-            turn, across = int(what["wheel"]), bool(what.get("across"))
-            return _on_second_desktop(lambda: _agent_screen_wheel(x, y, turn, across))
-        clicks, right = (2 if what.get("clicks") == 2 else 1), bool(what.get("right"))
-        return _on_second_desktop(lambda: _agent_screen_click(x, y, clicks, right))
+        question = str(question or "").strip()
+        if self._control != 'agent_screen':
+            return refused("ask_user is for the Agent screen only.")
+        if not question:
+            return refused("Nothing to ask: write the question in `value`.")
+        if self.ask is None:
+            return refused("Not asked: nobody is here to answer in this run.")
+        answer = self.ask("ask_user", question, [])     # no options: the app opens its chat box for the answer
+        if answer is None:
+            return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
+        if answer == "paused":     # left waiting (ui/service.py ask_in_page): the answer is the chat's next request
+            return {"status": "stopped", "action": "ask_user", "message":
+                    "The user has not answered yet: the run paused here, and their answer comes as the next request."}
+        reply = str(answer[1] or "").strip()
+        if not reply:
+            return refused("The user sent no answer.")
+        logger.info("ask_user: the user answered the question")
+        return {"status": "success", "action": "ask_user",
+                "message": f'User replied: "{reply}". Keep this answer in mind.'}
 
     def _web_loading_animation(self):
         """Display animated loading indicator for web search.
@@ -871,14 +1042,23 @@ class ControllerView:
                     if result.get("status") == "error":
                         return result
                 
-                elif action_type == "take_screen":
-                    # The Agent screen only: the user does one thing there themselves (the method take_screen).
-                    result = self.take_screen(action_item.get("value"))
+                elif action_type == "push_screen":
+                    # The Agent screen only: the user does one thing there themselves (the method push_screen).
+                    result = self.push_screen(action_item.get("value"))
                     results.append(result)
                     if result.get("status") in ("error", "stopped"):
                         return result
                     # The user changed the screen meanwhile: the rest of the turn is not run on the old look.
                     skip_reason = "Not run: the user had the Agent screen meanwhile. Look at it again first."
+
+                elif action_type == "ask_user":
+                    # The Agent screen only: a question the user answers in the app (the method ask_user).
+                    result = self.ask_user(action_item.get("value"))
+                    results.append(result)
+                    if result.get("status") in ("error", "stopped"):
+                        return result
+                    # The rest of the turn was chosen before the answer: held, and decided again with it.
+                    skip_reason = "Not run: the user was asked meanwhile. Decide it again with their answer."
 
                 elif action_type == "wait":
                     wait_time = float(action_item.get("value", "1"))

@@ -11,14 +11,13 @@
 // a second blink 0.2 s after it. Each bot on its own time. A reply bot's eyes are a layer of its
 // box's ::before: their height goes on the box as --reply-eyes. The run's,
 // the mode's, Coder's run bot's, the minions' and the sub-agents' bots' eyes are an image: they squeeze by transform. Between blinks
-// nothing changes. The mode's bot starts none while it flies over to be the
-// run's bot (a blink on then ends before it lands; no second one).
+// nothing changes.
 // =====================================================================
 (function () {
     'use strict';
 
     var SEL = '.agent-container.show-reply, .coder-card.has-head .cc-out-text .cc-line.cc-answer, ' +
-              '.chat-turn.live.cb-on > .chain-bot.docked .eyes, #modeBot.on .mb-bot.home:not(.flying) .mb-eyes, ' +
+              '.chat-turn.live.cb-on > .chain-bot.docked .eyes, #modeBot.on .mb-bot.home .mb-eyes, ' +
               '.coder-card.has-head .cc-mbot:not(.working):not(.leaving) .cc-mbot-eyes, ' +
               '.coder-card.has-head .cc-rbot.on:not(.wait):not(.handing) .cc-rbot-eyes, ' +
               '.sub-box .sub-bot .eyes';

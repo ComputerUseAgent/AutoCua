@@ -6,10 +6,10 @@
    (12): it comes out from behind the bar when a mode is picked and goes back
    behind it when another is (then that one comes out) or the chat is left;
    it slides with the bar's edge when the bar collapses (--left-bar-w); and
-   when its chat's run starts it comes out and flies over to the run's bot's
-   place (container/agent/chain_bot.js; Coder: cli_container/coder_card.js).
-   Only transform / opacity animate; on the flight over, an SVG copy of it is
-   drawn each frame instead (.mb-copy).
+   when its chat's run starts it goes back behind the bar too, while the
+   run's bot comes in at its own place the way this one came out
+   (container/agent/chain_bot.js; Coder: cli_container/coder_card.js).
+   Only transform / opacity animate.
    ===================================================================== */
 #modeBot {
     --mb-h: clamp(180px, 40vh, 320px);
@@ -58,13 +58,3 @@ body.skills-open #modeBot { visibility: hidden; }
     transform-origin: 50% 24.7%;
 }
 .mb-bot.home .mb-eyes { opacity: 1; }
-
-/* On its flight over to the run's bot's place: its copy (mode_bot.js fly),
-   drawn each frame at its true size, flies; the bot waits unseen. */
-#modeBot .mb-copy {
-    position: absolute;
-    display: none;
-    pointer-events: none;
-}
-#modeBot.copy-on .mb-copy { display: block; }
-#modeBot.copy-on .mb-bot { visibility: hidden; }
