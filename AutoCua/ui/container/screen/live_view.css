@@ -250,7 +250,10 @@
 /* app_exchange on the Mac's Agent screen (live_view.js exchangeDone): Done, in
    the middle of the strip's "Agent running…" row (chat_input.css .strip-run),
    a little lower than the row, in Yes's look and the strip's type. The
-   agent's live text there rests meanwhile, so none of it runs under Done. */
+   agent's live text there rests meanwhile, so none of it runs under Done.
+   It comes and goes at the strip's one speed (--strip-speed, chat_input.css),
+   as all of the strip does: the way in here, the way out in live_view.js
+   (goAway). */
 .strip-run:has(> .live-done) {
     position: relative;
 }
@@ -263,7 +266,7 @@
     margin: auto;
     width: fit-content;
     height: calc(var(--row) - 6px);
-    animation: live-done-in 0.12s ease both;
+    animation: live-done-in var(--strip-speed) ease both;
 }
 /* Hidden till it fades in, so it takes no press before it shows (Yes was
    where it stands). */
@@ -274,13 +277,18 @@
 /* Take back on the Mac's Agent screen (live_view.js showLent): one small
    button for each app of the user's that is lent to the agent, at the right
    end of the "Agent running…" row, in No's look. The agent's live text gives
-   way to them. They come and go at once, with no movement. */
+   way to them. They come and go as Done does, at the strip's one speed. */
 .strip-run > .live-backs {
     display: flex;
     gap: 6px;
     flex-shrink: 0;
     margin-left: auto;
     padding-left: 8px;
+    animation: live-done-in var(--strip-speed) ease both;
+}
+/* Going (live_view.js goAway): nothing to press any more. */
+.strip-run > .going {
+    pointer-events: none;
 }
 .strip-run > .live-backs > .live-back {
     height: calc(var(--row) - 6px);
@@ -293,5 +301,5 @@
 @media (prefers-reduced-motion: reduce) {
     .chat-turn.live.agent-screen-live.agent-screen-shot .live-dot { animation: none; }
     .chat-turn.live.agent-screen-open > .agent-container:not(.show-reply) > .live-opened { animation: none; }
-    .strip-run > .live-done { animation: none; }
+    .strip-run > .live-done, .strip-run > .live-backs { animation: none; }
 }

@@ -4,7 +4,8 @@
 // and the whole strip comes up a little: the other row stands with it, one
 // under the other, the tick on the one that is on. Picking one brings the
 // strip back down. So does a click elsewhere, or Esc. It holds still while a
-// run goes.
+// run goes. Up and down take the strip's one speed (chat_input.css
+// --strip-speed), as all of the strip does.
 //
 // Which two rows, by the mode (the strip's data-group):
 //   - Coder: Auto / Manual, who types in the terminal. agent_mode.js keeps
@@ -109,11 +110,13 @@
             document.dispatchEvent(new CustomEvent('agentcontrol:changed', { detail: { control: control } }));
         }
         paint();
-        // its mark springs once (chat_input.css)
+        // its mark springs once (chat_input.css), at the strip's one speed
+        // (--strip-speed there; popup.tsx reads it: stripSpeed), and a moment
+        // after that the mark is as it was
         row.classList.remove('picked');
         void row.offsetWidth;
         row.classList.add('picked');
-        setTimeout(function () { row.classList.remove('picked'); }, 450);
+        setTimeout(function () { row.classList.remove('picked'); }, (window.stripSpeed ? window.stripSpeed() : 0) + 50);
     }
 
     function wire() {

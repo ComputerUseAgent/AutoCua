@@ -197,6 +197,33 @@
         else stopFilm();
     }
 
+    // The strip above the chat box is one panel with one speed
+    // (chat_input.css --strip-speed; popup.tsx reads it: stripSpeed). What
+    // stands in its "Agent running…" row, Done and Take back, comes in at that
+    // speed (live_view.css) and goes at it here: it fades as it came, then
+    // leaves the page. Shown again while it goes (stay), it stays.
+    function goAway(el) {
+        if (!el || !el.parentNode || el.leaving) return;
+        var time = window.stripSpeed ? window.stripSpeed() : 0;
+        if (!time || !el.animate) { el.remove(); return; }
+        el.classList.add('going');
+        var fade = el.leaving = el.animate([{ opacity: 1 }, { opacity: 0 }],
+            { duration: time, easing: 'ease', fill: 'forwards' });
+        var end = function () {
+            if (el.leaving !== fade) return;        // shown again meanwhile
+            stay(el);
+            el.remove();
+        };
+        fade.finished.then(end, end);
+    }
+    function stay(el) {
+        if (!el || !el.leaving) return;
+        var fade = el.leaving;
+        el.leaving = null;
+        el.classList.remove('going');
+        fade.cancel();
+    }
+
     // app_exchange on the Mac's Agent screen (ui/service.py ask_in_page): an
     // app of the Agent screen is on the user's own screen, for something they
     // do in it themselves. Done, in the middle of "Agent running…" above the
@@ -206,7 +233,7 @@
     window.exchangeDone = function (on) {
         if (!on) {
             exchanging = false;
-            if (exchangeBtn) exchangeBtn.remove();
+            goAway(exchangeBtn);
             return;
         }
         if (exchanging) return;
@@ -231,6 +258,7 @@
             });
         }
         exchanging = true;
+        stay(exchangeBtn);
         exchangeBtn.disabled = false;
         // The run's row shown: a question still up in the strip slides away.
         var strip = byId('agentResponseStrip');
@@ -249,7 +277,8 @@
     // took (app_exchange take) is lent to it until the agent gives it back,
     // the user takes it back, or the run ends. While it is lent, "Take back
     // <its name>" stands at the right end of the "Agent running…" row above
-    // the chat box, one button for each such app. One click, no question: the
+    // the chat box, one button for each such app, coming and going at the
+    // strip's one speed, as Done does (goAway). One click, no question: the
     // app is on the user's own screen again, in front, and theirs; the run
     // goes on without it (ui/service.py /api/agent_screen/take_back). Which
     // apps are lent is asked from /api/agent_screen/lent while the run goes,
@@ -261,13 +290,14 @@
         if (now === lentNow) return;
         lentNow = now;
         if (!lent.length) {
-            if (backs) backs.remove();
+            goAway(backs);
             return;
         }
         if (!backs) {
             backs = document.createElement('span');
             backs.className = 'live-backs';
         }
+        stay(backs);
         backs.textContent = '';
         lent.forEach(function (app) {
             var name = String(app.name || 'app');

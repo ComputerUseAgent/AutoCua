@@ -707,6 +707,22 @@ body.left-bar-animating .chat-container-wrapper {
     margin-right: 8px;
 }
 
+/* The strip's one speed. The strip above the chat box is one panel, so all of
+   it moves at one time, the way up and the way down: its picker opening and
+   closing, the change to "Agent running…" and back, the pop-up of the agent's
+   questions (popup/popup.css, and popup.tsx, which reads it: stripSpeed), and
+   Done and Take back (container/screen/live_view.css and live_view.js).
+   Almost at once (owner, 2026-12-16): the strip opening moves the chat with
+   it, and a longer move showed. No other time is written for the strip
+   anywhere: change this one number and all of it follows. With movement
+   turned off in the system it is nothing at all. */
+:root {
+    --strip-speed: 0.08s;
+}
+@media (prefers-reduced-motion: reduce) {
+    :root { --strip-speed: 0s; }
+}
+
 /* The strip above the chat box (#agentResponseStrip, chat_input.tsx): always
    there, in every mode, as wide as the chat box. Round on top only, with the
    chat box's own radius; its sides run straight down in line with the chat
@@ -801,8 +817,8 @@ body.left-bar-animating .chat-container-wrapper {
     user-select: none;
     -webkit-user-select: none;
     overflow: hidden;
-    transition: height 0.25s cubic-bezier(0.25, 0.8, 0.25, 1), margin 0.25s cubic-bezier(0.25, 0.8, 0.25, 1),
-                opacity 0.2s ease, background-color 0.2s ease;
+    transition: height var(--strip-speed) cubic-bezier(0.25, 0.8, 0.25, 1), margin var(--strip-speed) cubic-bezier(0.25, 0.8, 0.25, 1),
+                opacity var(--strip-speed) ease, background-color var(--strip-speed) ease;
 }
 .agent-response-strip[data-group="control"] .pick-option[data-group="control"],
 .agent-response-strip[data-group="browser"] .pick-option[data-group="browser"],
@@ -860,17 +876,17 @@ body.left-bar-animating .chat-container-wrapper {
     width: 14px;
     height: 14px;
 }
-.pick-chev { transition: transform 0.25s ease, opacity 0.2s ease; }
+.pick-chev { transition: transform var(--strip-speed) ease, opacity var(--strip-speed) ease; }
 .pick-tick {
     color: #1d9e75;
     opacity: 0;
     transform: scale(0.3);
-    transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.15s ease;
+    transition: transform var(--strip-speed) cubic-bezier(0.34, 1.56, 0.64, 1), opacity var(--strip-speed) ease;
 }
 .agent-response-strip.open .pick-chev { transform: rotate(180deg); opacity: 0; }
 .agent-response-strip.open .pick-option.selected .pick-tick { opacity: 1; transform: scale(1); }
 /* The side just picked: its mark springs once (strip_picker.js sets .picked). */
-.pick-option.picked > svg { animation: pickPop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1); }
+.pick-option.picked > svg { animation: pickPop var(--strip-speed) cubic-bezier(0.34, 1.56, 0.64, 1); }
 @keyframes pickPop {
     0% { transform: scale(0.7); }
     100% { transform: scale(1); }
@@ -899,17 +915,17 @@ body.left-bar-animating .chat-container-wrapper {
 .pick-options,
 .strip-run {
     grid-area: 1 / 1;
-    transition: transform 0.4s cubic-bezier(0.25, 0.8, 0.25, 1),
-                opacity 0.3s ease,
+    transition: transform var(--strip-speed) cubic-bezier(0.25, 0.8, 0.25, 1),
+                opacity var(--strip-speed) ease,
                 visibility 0s linear 0s;
 }
 .strip-run,
 .agent-response-strip.active .pick-options {
     opacity: 0;
     visibility: hidden;
-    transition: transform 0.4s cubic-bezier(0.25, 0.8, 0.25, 1),
-                opacity 0.3s ease,
-                visibility 0s linear 0.4s;
+    transition: transform var(--strip-speed) cubic-bezier(0.25, 0.8, 0.25, 1),
+                opacity var(--strip-speed) ease,
+                visibility 0s linear var(--strip-speed);
 }
 .strip-run { transform: translateY(50%); }
 .agent-response-strip.active .pick-options { transform: translateY(-50%); }
@@ -917,8 +933,8 @@ body.left-bar-animating .chat-container-wrapper {
     transform: none;
     opacity: 1;
     visibility: visible;
-    transition: transform 0.4s cubic-bezier(0.25, 0.8, 0.25, 1),
-                opacity 0.3s ease,
+    transition: transform var(--strip-speed) cubic-bezier(0.25, 0.8, 0.25, 1),
+                opacity var(--strip-speed) ease,
                 visibility 0s linear 0s;
 }
 
