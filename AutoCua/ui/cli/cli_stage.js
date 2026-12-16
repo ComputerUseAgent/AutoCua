@@ -14,7 +14,7 @@
 // come in and stands on the chat box: chat_input/mode_bot.js), your messages show as the
 // normal chat's bubbles, the box carries the agent's words while a run goes (and the
 // run's tool chain, its tracking progress and its minions' bots: coder_card.js), the
-// run's CoderUse bot stands beside it (flown up from the chat box in a fresh chat), and
+// run's CoderUse bot stands beside it (in a fresh chat it comes in from its left), and
 // the answer lands in the chat's reply box, that bot beside it; it all stays: at a run's
 // end the card goes back to waiting instead of being replaced. A reopened coder chat
 // fills it with its messages and answers. The chat box's Auto / Manual pill
@@ -280,9 +280,9 @@
 
     // The run's answer (or why it ended): the run's bot beside the box hands over to it
     // (coder_card.js botToAnswer), the answer's own bot unseen until then. A run that
-    // never started (an error, Stop first) while the chat box's bot still waits for it:
-    // that bot flies up to the answer the same way. No bot at all: the room the box kept
-    // for one goes.
+    // never started (an error, Stop first) while the mode's bot by the left bar still
+    // waits for it: that one goes back behind the bar and the run's bot comes in beside the
+    // box the same way, then hands over. No bot at all: the room the box kept for one goes.
     function printRunAnswer(card, text, cls, mode) {
         if (card.botIn && !card.botOn() && window.modeBot && window.modeBot.ready('coder')) card.botIn();
         var bot = !!(card.botOn && card.botOn());
@@ -668,7 +668,7 @@
         // id now, from the backend: the run is that chat's.
         window.cliCoderStarted = function (id) {
             if (runChat == null && !runEnded && id) runChat = id;
-            // the run's bot beside the box now (from the chat box in a fresh chat), whichever
+            // the run's bot beside the box now (in a fresh chat it comes in from its left), whichever
             // comes first: this or the run's card (mountAgent)
             if (!coderPinned || runEnded) return;
             var card = liveCoderCard();

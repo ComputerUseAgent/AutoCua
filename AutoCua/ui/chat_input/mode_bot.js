@@ -10,18 +10,20 @@
 // blinking now and then (bot_blink.js), and slides with the bar's edge when
 // the bar collapses (mode_bot.css). In a chat with turns it goes back behind
 // the bar instead. Another mode picked: it goes back behind the bar and that
-// mode's bot comes out. When its chat's run starts it comes out and goes over
-// to the run's bot's place itself and is the run's bot there (chain_bot.js;
-// Coder: beside its terminal box, cli_container/coder_card.js). Any other
+// mode's bot comes out. When its chat's run starts it goes back behind the bar
+// too, and the run's bot comes in at its own place the way this one came out,
+// from its left, small (chain_bot.js; Coder: beside its terminal box,
+// cli_container/coder_card.js): no move from here over to there. Any other
 // task sent or opening a saved chat sends it back behind the bar.
 // It fires 'modebot:out' (detail {kind}) as a bot starts out from behind
 // the bar: a mode picked waves then (chat_input.tsx).
 //   window.modeBot.enter(kind)   a mode was picked: 'computer', 'browser', 'mobile', 'coder'
 //   window.modeBot.hide()        away (a task sent, a chat opened)
 //   window.modeBot.ready(kind)   a fresh chat's bot, as kind's?
-//   window.modeBot.flyTo(to, done)  then over to to's place (chain_bot.js)
-//   window.modeBot.retarget(rect, by)  the run ended on the way: on to its place's new spot
-//   window.modeBot.drop()        its run does not start: away (not mid-flight)
+//   window.modeBot.handOver(done, after)  its chat's run started: back behind the bar,
+//                                and done() brings the run's bot in (chain_bot.js)
+//   window.modeBot.comeIn(el)    a bot's way in, from its left: the run's bot's too
+//   window.modeBot.drop()        its run does not start: away
 // =====================================================================
 (function () {
     'use strict';
@@ -40,23 +42,16 @@
     var WAKE_AT = 320, WAKE = 600;             // the eyes open (the splash's hero's)
     var BLINK_AT = 1120, BLINK = 300;          // and blink
     var REST_AT = 1500;                        // then it stays (a fresh chat) or goes back
-    var FLY = 1100;                            // over to the run's bot's place (== chain_bot.js DOCK)
     var HIDDEN = 'translateX(-50%)';           // all of it behind the bar's edge
     var EASE_SETTLE = 'cubic-bezier(0.16, 1, 0.3, 1)';
     var EASE_IN = 'cubic-bezier(0.32, 0, 0.67, 0)';
-    var EASE_EXPO = 'cubic-bezier(0.87, 0, 0.13, 1)';
     var EASE_OUT = 'cubic-bezier(0.33, 1, 0.68, 1)';
-    var SHAPE = 884 / 1224;                    // the bot images' shape (mode_bot.css, chain_bot.css)
-    var EYE_LINE = 0.247;                      // the eyes' line, from the top (mode_bot.css)
-    var SVG = 'http://www.w3.org/2000/svg';
 
-    var anims = [], timer = null, leaving = false, glide = null, flight = null;
+    var anims = [], timer = null, leaving = false, glide = null;
     var lastMode = '';                         // the picker's mode (picked or set), to tell a re-pick
     var stay = false;                          // its chat is fresh: it stays out
-    var handing = null;                        // while it flies over: the run's bot's take-over
-    var aim = null, flew = 0;                  // where it flies to, and since when
+    var handing = null;                        // its run started: the run's bot's way in, not called yet
     var next = null;                           // a mode picked while a bot goes back: out next
-    var copy = null, drawn = null;             // its copy that flies (fly), and where it was drawn last
 
     function reduced() {
         return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -142,146 +137,48 @@
             && !leaving && !handing && p.host.dataset.kind === kind;
     }
 
-    // Then it goes over to the run's bot's place itself (to: that bot, laid
-    // out there unseen) with the move the run's bot makes to the container's
-    // left, from wherever it is, out from behind the bar on the way (its wake
-    // goes on meanwhile). There the run's bot takes over: done(where it is).
-    // Cut short (a mode picked, New chat, a chat opened), the run's bot takes
-    // over from wherever it is. With `after` (an Agent screen run) it is that
-    // run's bot from now on, but goes only once `after` is done (the screen
+    // Then the run's bot comes in at its own place, from its left (comeIn),
+    // and this one goes back behind the bar, as it does when another mode is
+    // picked: no move from here over to there (owner, 2026-12-16: the flight
+    // over showed a glitch on the way). done() brings the run's bot in. With
+    // `after` (an Agent screen run) both wait till that is done (the screen
     // is up): macOS adding the Agent screen's display stopped the whole
-    // screen for about 0.3 s (measured 2026-12-14), and the flight jumped in
-    // that stop. Till then it stays as it is, and goes on blinking.
-    function flyTo(to, done, after) {
+    // screen for about 0.3 s (measured 2026-12-14), and a move jumps in that
+    // stop. Till then it stays as it is, and goes on blinking. Cut short
+    // meanwhile (a mode picked, New chat, a chat opened), the run's bot
+    // comes in at once.
+    function handOver(done, after) {
         handing = done;
-        if (!after) return go(to);
-        flight = null;                       // nothing on its way yet, for retarget
-        function then() { if (handing === done) go(to); }
-        after.then(then, then);
-    }
-
-    function go(to) {
-        var p = find();
-        var from = p.bot.getBoundingClientRect();
-        clearTimeout(timer);
-        if (glide) glide.cancel();
-        flew = performance.now();
-        p.bot.style.transform = '';
-        // Its eyes stay open on the way, and no blink starts (bot_blink.js).
-        p.bot.classList.add('home', 'flying');
-        fly(p, from, to.getBoundingClientRect(), FLY, EASE_EXPO);
-    }
-
-    // The run ended on the way (chain_bot.js toReply): its place (rect) may
-    // have moved (a screen box gone), and the chat is about to glide up by
-    // `by` to the reply's end. It goes on from where it is to where its place
-    // will be, in the time left, no stop.
-    function retarget(rect, by) {
-        var p = find();
-        if (!handing || !p || !flight) return;
-        var at = { left: rect.left, bottom: rect.bottom - by, height: rect.height };
-        if (aim && Math.abs(at.left - aim.left) < 1 && Math.abs(at.bottom - aim.bottom) < 1
-            && Math.abs(at.height - aim.height) < 1) return;
-        var from = drawn || p.bot.getBoundingClientRect();
-        flight.onfinish = null;
-        flight.cancel();
-        fly(p, from, at, Math.max(400, FLY - (performance.now() - flew)), EASE_OUT);
-    }
-
-    // The move: from one rect to another, then the run's bot takes over
-    // (release). An SVG copy of it in its layer draws it each frame at its
-    // true size and place (mode_bot.css .mb-copy), the bot itself unseen
-    // meanwhile. (A transform shrank its big picture about 6 times on the
-    // GPU with no smoothing: it shimmered as it slowed down and changed look
-    // when the run's bot took over.) Both ends are on whole device pixels,
-    // where the page draws a bot, so its first and last frames are the bots
-    // themselves.
-    function fly(p, from, at, duration, easing) {
-        aim = at;
-        if (reduced() || !from.height || !at.height) return release();
-        var dpr = window.devicePixelRatio || 1;
-        function snap(v) { return Math.round(v * dpr) / dpr; }
-        function ends(r) {
-            return { l: snap(r.left), t: snap(r.bottom - r.height), r: snap(r.left + r.height * SHAPE), b: snap(r.bottom) };
-        }
-        var f = ends(from), e = ends(at);
-        var x0 = Math.floor(Math.min(f.l, e.l)) - 1, y0 = Math.floor(Math.min(f.t, e.t)) - 1;
-        var x1 = Math.ceil(Math.max(f.r, e.r)) + 1, y1 = Math.ceil(Math.max(f.b, e.b)) + 1;
-        var srcs = p.bot.querySelectorAll('img');
-        if (!copy) {
-            copy = document.createElementNS(SVG, 'svg');
-            copy.setAttribute('class', 'mb-copy');
-            for (var i = 0; i < srcs.length; i++) {
-                var im = document.createElementNS(SVG, 'image');
-                im.setAttribute('preserveAspectRatio', 'none');
-                copy.appendChild(im);
-            }
-        }
-        if (copy.parentNode !== p.host) p.host.appendChild(copy);
-        // Over the page's rect (x0, y0) to (x1, y1), placed in its layer, so it
-        // moves with it as the bot does (the bar collapsing meanwhile).
-        var host = p.host.getBoundingClientRect();
-        copy.style.left = (x0 - host.left) + 'px';
-        copy.style.top = (y0 - host.top) + 'px';
-        copy.setAttribute('width', x1 - x0);
-        copy.setAttribute('height', y1 - y0);
-        copy.setAttribute('viewBox', x0 + ' ' + y0 + ' ' + (x1 - x0) + ' ' + (y1 - y0));
-        var ims = copy.children, eyes = null;
-        for (var j = 0; j < ims.length; j++) {
-            ims[j].setAttribute('href', srcs[j].currentSrc || srcs[j].src);
-            if (srcs[j] === p.eyes) eyes = ims[j];
-        }
-        // Its clock: an animation with no effect, eased as the move.
-        var move = flight = new Animation(new KeyframeEffect(null, null,
-            { duration: duration, easing: easing, fill: 'forwards' }), document.timeline);
-        anims.push(move);
-        function draw() {
-            var k = move.effect.getComputedTiming().progress;
-            if (k == null) k = 1;
-            var l = f.l + (e.l - f.l) * k, t = f.t + (e.t - f.t) * k;
-            var w = f.r + (e.r - f.r) * k - l, h = f.b + (e.b - f.b) * k - t;
-            drawn = { left: l, top: t, right: l + w, bottom: t + h, width: w, height: h };
-            for (var i = 0; i < ims.length; i++) {
-                ims[i].setAttribute('x', l);
-                ims[i].setAttribute('y', t);
-                ims[i].setAttribute('width', w);
-                ims[i].setAttribute('height', h);
-            }
-            // The eyes as the bot's are now (waking, or a blink ending): their
-            // opacity, and squeezed about their line.
-            if (eyes) {
-                var cs = getComputedStyle(p.eyes), m = cs.transform, sy = 1;
-                if (m && m !== 'none') sy = parseFloat(m.slice(m.indexOf('(') + 1).split(',')[3]);
-                var cy = t + EYE_LINE * h;
-                eyes.setAttribute('opacity', cs.opacity);
-                if (sy === 1) eyes.removeAttribute('transform');
-                else eyes.setAttribute('transform', 'translate(0 ' + cy + ') scale(1 ' + sy + ') translate(0 ' + (-cy) + ')');
-            }
-        }
-        draw();
-        p.host.classList.add('copy-on');
-        (function frame() {
-            requestAnimationFrame(function () {
-                if (flight !== move || move.playState !== 'running') return;
-                draw();
-                frame();
-            });
-        })();
-        move.onfinish = function () { draw(); release(); };
-        move.play();
+        function then() { if (handing === done) release(); }
+        if (after) after.then(then, then);
+        else release();
     }
 
     function release() {
-        var p = find(), done = handing;
+        var done = handing;
         handing = null;
-        if (!p || !done) return;
-        var at = drawn || p.bot.getBoundingClientRect();
-        off(p);
-        done(at);
+        if (!done) return;
+        leave();
+        done();
+    }
+
+    // A bot's way in, from its left: the move and the fade this one comes
+    // out from behind the bar with (out), on `el`, a bot that stands in its
+    // place. The run's bot comes in with it too, small (chain_bot.js,
+    // coder_card.js). Gives its animations, the move first; none with
+    // movement turned off.
+    function comeIn(el) {
+        if (reduced()) return [];
+        return [
+            el.animate([{ transform: HIDDEN }, { transform: 'none' }], { duration: OUT, easing: EASE_SETTLE }),
+            // never there all at once
+            el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: FADE, easing: 'ease-out' })
+        ];
     }
 
     // The run it was kept for does not start (Stop came first, a start
-    // error): it goes. Already on its way over, it lands as that run's bot.
+    // error): it goes. Waiting for its run's Agent screen, it goes when that
+    // is up, as that run's bot comes in.
     function drop() {
         if (!handing) hide();
     }
@@ -294,8 +191,8 @@
     }
 
     // Back behind the bar (once) from wherever it is, then gone; the mode
-    // picked meanwhile comes out then (next). Flying over, the run's bot
-    // takes over from where it is instead.
+    // picked meanwhile comes out then (next). Its run's bot not in yet
+    // (handing): that comes in now.
     function leave() {
         var p = find();
         clearTimeout(timer);
@@ -325,10 +222,8 @@
         clear();
         leaving = false;
         p.host.classList.remove('on');
-        p.bot.classList.remove('home', 'flying');
+        p.bot.classList.remove('home');
         p.bot.style.transform = '';
-        p.host.classList.remove('copy-on');
-        drawn = null;
         p.eyes.style.removeProperty('transform');
     }
 
@@ -364,12 +259,11 @@
             else off(p);
             return;
         }
-        glide = p.bot.animate([{ transform: HIDDEN }, { transform: 'none' }],
-                              { duration: OUT, easing: EASE_SETTLE });
-        anims.push(glide);
         // Its half behind the bar shows blurred through it (left_bar.css): it
         // fades in as it starts out, so it is never there all at once.
-        anims.push(p.bot.animate([{ opacity: 0 }, { opacity: 1 }], { duration: FADE, easing: 'ease-out' }));
+        var came = comeIn(p.bot);
+        glide = came[0];
+        anims.push(came[0], came[1]);
         anims.push(wake(p.eyes));
         timer = setTimeout(function () {
             if (stay) landed(p);
@@ -460,5 +354,5 @@
         requestAnimationFrame(home);
     });
 
-    window.modeBot = { enter: enter, hide: hide, ready: ready, flyTo: flyTo, retarget: retarget, drop: drop };
+    window.modeBot = { enter: enter, hide: hide, ready: ready, handOver: handOver, comeIn: comeIn, drop: drop };
 })();
