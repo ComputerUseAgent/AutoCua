@@ -1556,8 +1556,9 @@ fn read_all(mut pipe: File) -> (Arc<Mutex<Vec<u8>>>, thread::JoinHandle<()>) {
 /// Agent screen's job right after it starts, not paused, as start_on_desktop puts
 /// a program, so what it starts ends with the Agent screen. Its environment is the
 /// one Explorer gives (fresh_environment). Its input is NUL: a command that
-/// reads some gets none and goes on. Gives back its output and how it ended.
-unsafe fn run_on_desktop(command: &str, folder: &str) -> Res<(Vec<u8>, Vec<u8>, Ended)> {
+/// reads some gets none and goes on. Gives back its output, how it ended and
+/// the shell's process id: what the command starts are its children.
+unsafe fn run_on_desktop(command: &str, folder: &str) -> Res<(Vec<u8>, Vec<u8>, Ended, u32)> {
     if command.contains('\0') || folder.contains('\0') {
         return Err("embedded null byte".to_string());
     }
@@ -1644,7 +1645,7 @@ unsafe fn run_on_desktop(command: &str, folder: &str) -> Res<(Vec<u8>, Vec<u8>, 
         thread::sleep(Duration::from_millis(10));
     }
     let taken = |got: &Arc<Mutex<Vec<u8>>>| std::mem::take(&mut *got.lock().unwrap());
-    Ok((taken(&out), taken(&err), ended))
+    Ok((taken(&out), taken(&err), ended, pi.process_id))
 }
 
 /// Output as the shell on your desktop reads it: UTF-8 (a bad byte becomes
@@ -1730,11 +1731,12 @@ fn launch(py: Python<'_>, command: String) -> PyResult<String> {
 one on your desktop: what it starts opens there. The coder's sandbox's result:\n\
 {\"success\", \"stdout\", \"stderr\", \"returncode\"}; ended after 10 minutes, \"timeout\";\n\
 ended after a minute with no output, \"error\": \"input_required\"; each with \"message\"\n\
-and \"last_output\"."]
+and \"last_output\". Always \"pid\": the shell's process id."]
 fn run<'py>(py: Python<'py>, command: String, folder: String) -> PyResult<Bound<'py, PyDict>> {
-    let (out, err, ended) = py.detach(move || unsafe { run_on_desktop(&command, &folder) }).map_err(failed)?;
+    let (out, err, ended, shell) = py.detach(move || unsafe { run_on_desktop(&command, &folder) }).map_err(failed)?;
     let (stdout, stderr) = (decoded(&out), decoded(&err));
     let result = PyDict::new(py);
+    result.set_item("pid", shell)?;
     result.set_item("success", matches!(ended, Ended::Exited(0)))?;
     if let Ended::Exited(code) = ended {
         result.set_item("returncode", code)?;
