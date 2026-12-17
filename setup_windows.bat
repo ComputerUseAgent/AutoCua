@@ -15,8 +15,9 @@ setlocal enabledelayedexpansion
 ::  replaces pip for the install below - same PyPI packages, much faster, and
 ::  it resolves the whole tree at once instead of one package at a time. It
 ::  never downloads a Python (UV_PYTHON_DOWNLOADS=never): with no Python 3.11
-::  to 3.13 installed, python.org's download page opens and the script stops,
-::  so you install one and run it again. setup_mac.sh works the same way.
+::  or newer installed, python.org's download page opens and the script stops,
+::  so you install one (3.15 is recommended) and run it again. setup_mac.sh
+::  works the same way.
 
 :: --- 1. No elevation ---
 :: Nothing below needs Administrator rights: uv, Rust, mingw-w64 and the venv
@@ -140,11 +141,10 @@ if !errorlevel! equ 0 (
 )
 
 :: --- 5. venv ---
-:: Exclusive upper bound, same reasoning as setup_mac.sh: pinned deps ship
-:: native wheels that lag the newest CPython, and requirements_windows.txt has
-:: a hard floor too (numpy 2.4 needs >= 3.11). 3.13 is what AutoCua is
-:: developed and shipped on, and the one the message below asks you to install.
-set "PYSPEC=>=3.11,<3.14"
+:: Floor only (numpy 2.4 needs >= 3.11). 3.14, 3.15 and anything newer are
+:: fine; 3.15 is what the message below asks you to install when none is found.
+set "PYSPEC=>=3.11"
+set "RECOMMENDED_PYTHON=3.15"
 
 echo.
 if not exist "venv\Scripts\python.exe" goto :venv_create
@@ -152,7 +152,7 @@ if not exist "venv\Scripts\python.exe" goto :venv_create
 :: A leftover venv is only reusable if its interpreter is still in range.
 :: Otherwise the install in step 6 dies on an unresolvable dependency tree,
 :: which is a much worse error than just rebuilding the venv here.
-"venv\Scripts\python.exe" -c "import sys; sys.exit(0 if (3,11) <= sys.version_info[:2] < (3,14) else 1)" >nul 2>&1
+"venv\Scripts\python.exe" -c "import sys; sys.exit(0 if sys.version_info[:2] >= (3,11) else 1)" >nul 2>&1
 if !errorlevel! equ 0 (
     echo [OK] Reusing existing venv\
     goto :venv_ready
@@ -188,15 +188,16 @@ if !errorlevel! neq 0 (
 )
 echo.
 echo ============================================
-echo   [ERROR] No Python 3.11 to 3.13 found
+echo   [ERROR] No Python 3.11 or newer found
 echo ============================================
 echo.
-echo   AutoCua needs Python 3.11, 3.12 or 3.13. This script does not download
-echo   one. The download page is opening in your browser:
+echo   AutoCua needs Python 3.11 or newer. Recommended: Python !RECOMMENDED_PYTHON!.
+echo   This script does not download one. The download page is opening in
+echo   your browser:
 echo       https://www.python.org/downloads/windows/
 echo.
-echo   Install the newest Python 3.13 that has a "Windows installer (64-bit)"
-echo   link. 3.14 and newer do not work yet. Tick "Add python.exe to PATH",
+echo   Install Python !RECOMMENDED_PYTHON! (or any 3.11 or newer) using the
+echo   "Windows installer (64-bit)" link. Tick "Add python.exe to PATH",
 echo   then run setup_windows.bat again.
 echo.
 start "" "https://www.python.org/downloads/windows/"

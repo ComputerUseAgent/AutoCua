@@ -348,7 +348,7 @@ and Packman have full ones). Without it, recordings are still compressed, on the
 
 Ubuntu and Debian refuse `pip install` into the system Python, so create a virtualenv first,
 inside the folder that holds your `main.py` and `.env` so the agent finds that `.env`. Build it on
-your **distro's own `python3`** (3.10 to 3.14): AutoCua loads the system PyGObject from inside
+your **distro's own `python3`** (3.10 or newer; 3.15 recommended): AutoCua loads the system PyGObject from inside
 the venv only for the same 3.x version, so a venv on another version stops with "cannot import gi".
 
 ```bash
@@ -1270,8 +1270,8 @@ agent: computer use on macOS, Windows and Linux, the iPhone and Android agents, 
 ## Requirements and setup
 
 - **macOS** on Apple Silicon or Intel, **Windows 10 and 11**, or **Linux** (GNOME; tested on Ubuntu with Wayland, X11 not tested yet)
-- **Python 3.10 or newer**, installed by you. From a checkout the setup scripts need 3.10 to 3.13
-  on macOS, 3.11 to 3.13 on Windows and the distro's 3.10 to 3.14 on Linux, and never download one
+- **Python 3.10 or newer**, installed by you. **Recommended: Python 3.15.** From a checkout the setup scripts need 3.10 or newer
+  on macOS, 3.11 or newer on Windows and the distro's 3.10 or newer on Linux, and never download one
 - An **API key** from any supported provider
 - *For the browser and Android agents, the coder, the computer-use agent and the iOS agent from source* (a checkout; the wheels ship them prebuilt): **Rust** and a C toolchain, which the setup scripts install for you
 - *For the browser agent:* **Google Chrome**, installed by you ([google.com/chrome](https://www.google.com/chrome/)); AutoCua never downloads it
@@ -1288,7 +1288,7 @@ python main.py
 
 The script installs [uv](https://astral.sh/uv), creates a virtualenv on the Python already on
 your Mac and installs the platform requirements. It never downloads Python: without Python 3.10
-to 3.13 it opens python.org's download page and stops, so you install one and run it again. It
+or newer it opens python.org's download page and stops. Python 3.15 is recommended; 3.10 and anything newer work. Install one and run it again. It
 then installs a Rust toolchain if you don't have one and precompiles the
 browser agent, so the `"browser"` mode works on the first run instead of stopping with "cargo not
 found". It needs no `sudo` and does not reboot.
@@ -1317,7 +1317,7 @@ python main.py
 
 Setup installs uv and a Rust toolchain with mingw-w64 so you do not need Visual Studio, and
 precompiles the browser agent. It needs no Administrator rights, installs no driver and never
-reboots. It needs Python 3.11 to 3.13 already installed: without one it opens python.org's
+reboots. It needs Python 3.11 or newer already installed (3.15 recommended): without one it opens python.org's
 download page and stops, so you install Python and run it again. At the end it reminds you that
 answering UAC prompts needs the Interception driver, which you add yourself
 ([how](#answering-uac-prompts-on-windows)).
@@ -1334,7 +1334,7 @@ python main.py
 The script installs the distro packages with `sudo` (the AT-SPI and GTK introspection bindings
 the scanner and controller read the desktop through, a C compiler and curl), then
 [uv](https://astral.sh/uv), a virtualenv on your distro's Python and the Linux requirements.
-With no distro Python 3.10 to 3.14 it says which package to install and stops; it never
+With no distro Python 3.10 or newer (3.15 recommended) it says which package to install and stops; it never
 downloads Python. It then installs a Rust toolchain if you don't have one and precompiles the browser agent, so
 the `"browser"` mode works on the first run instead of stopping with "cargo not found". Only the package
 step needs `sudo`; it does not reboot. Debian and Ubuntu use `apt`; Fedora, Arch and openSUSE
