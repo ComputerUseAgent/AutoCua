@@ -21,7 +21,47 @@ pip install AutoCua
 
 </td></tr></table>
 
-https://github.com/user-attachments/assets/f02ac3e9-fe6c-42f8-a685-88001d8d178e
+<p>
+<a href="#computer-use-videos"><b>Computer use</b></a> &nbsp;·&nbsp;
+<a href="#browser-videos"><b>Browser</b></a> &nbsp;·&nbsp;
+<a href="#ios-agent-iphone-use"><b>Mobile use</b></a> &nbsp;·&nbsp;
+<a href="#the-agent-team"><b>Coder</b></a>
+</p>
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<a id="computer-use-videos"></a><b>Computer use: full control</b><br>
+Three tasks in one run on your own Mac: a System Settings change, the <i>Doomsday</i> trailer in
+Chrome, and the cheapest London to San Francisco flight on Google Flights.
+</td>
+<td width="50%" valign="top">
+<b>Computer use: Agent screen</b><br>
+The same tasks on the agent's own screen, while yours stays free. To pick the flight, Chrome comes
+to your screen until you press <b>Click when done</b>.
+</td>
+</tr>
+<tr>
+<td width="50%"><video src="https://github.com/user-attachments/assets/2b84548f-43a0-48ac-80db-a25532a76079" controls muted></video></td>
+<td width="50%"><video src="https://github.com/user-attachments/assets/c9ce6e7f-5147-4111-841b-72e308173ed8" controls muted></video></td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a id="browser-videos"></a><b>Browser agent: in the app</b><br>
+One line, <i>make a google sheet report of amd financial of this year 2026</i>: it reads AMD's
+2026 press releases and builds the Google Sheet.
+</td>
+<td width="50%" valign="top">
+<b>AI Browser: in your own Chrome</b><br>
+From the side panel: the cheapest London to Dubai flights, then 8 posts scraped from Reddit's
+home feed.
+</td>
+</tr>
+<tr>
+<td width="50%"><video src="https://github.com/user-attachments/assets/8fe284dc-b55f-427b-80e2-aa8eab3e7426" controls muted></video></td>
+<td width="50%"><video src="https://github.com/user-attachments/assets/e76f2443-6987-4576-bc89-a1b52b55af80" controls muted></video></td>
+</tr>
+</table>
 
 </div>
 
@@ -164,41 +204,6 @@ agent does it in your browser. There is no other window and no terminal.
 - Closing Chrome ends the AI Browser. Opening it again while it runs brings Chrome to the front.
 
 ## See it work
-
-<table>
-<tr>
-<td width="50%" valign="top">
-<b>Computer use: full control</b><br>
-Three tasks in one run on your own Mac: a System Settings change, the <i>Doomsday</i> trailer in
-Chrome, and the cheapest London to San Francisco flight on Google Flights.
-</td>
-<td width="50%" valign="top">
-<b>Computer use: Agent screen</b><br>
-The same tasks on the agent's own screen, while yours stays free. To pick the flight, Chrome comes
-to your screen until you press <b>Click when done</b>.
-</td>
-</tr>
-<tr>
-<td width="50%"><video src="https://github.com/user-attachments/assets/2b84548f-43a0-48ac-80db-a25532a76079" controls muted></video></td>
-<td width="50%"><video src="https://github.com/user-attachments/assets/c9ce6e7f-5147-4111-841b-72e308173ed8" controls muted></video></td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<b>Browser agent: in the app</b><br>
-One line, <i>make a google sheet report of amd financial of this year 2026</i>: it reads AMD's
-2026 press releases and builds the Google Sheet.
-</td>
-<td width="50%" valign="top">
-<b>AI Browser: in your own Chrome</b><br>
-From the side panel: the cheapest London to Dubai flights, then 8 posts scraped from Reddit's
-home feed.
-</td>
-</tr>
-<tr>
-<td width="50%"><video src="https://github.com/user-attachments/assets/8fe284dc-b55f-427b-80e2-aa8eab3e7426" controls muted></video></td>
-<td width="50%"><video src="https://github.com/user-attachments/assets/e76f2443-6987-4576-bc89-a1b52b55af80" controls muted></video></td>
-</tr>
-</table>
 
 ### Browser agent: fast mode
 
