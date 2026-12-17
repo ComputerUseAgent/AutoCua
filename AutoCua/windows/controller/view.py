@@ -8,9 +8,7 @@ import os
 import threading
 import subprocess
 import uuid
-import re
 from pathlib import Path
-from xml.etree import ElementTree
 
 from .service import ControllerService
 from .task_tracker.service import TaskTrackerService
@@ -19,8 +17,6 @@ from .tool import ShellService
 from .hotkey.service import HotkeyService
 from AutoCua.universal_tool.web import WebService
 from .tool.screenshot import ScreenshotService
-# switch_app is Rust (tool/switch_app/service.rs), in the extension the scratchpad's loader above has built.
-from AutoCua.agent_native.windows.controller.tool.switch_app.service import switch_app
 try:
     from app import debug_log, app_data_dir
 except ImportError:
@@ -239,14 +235,11 @@ class _SecondDesktopShell:
     program a command starts opens there, never on the user's screen. The
     tool's reply reads as it does on the user's screen. One thing more is said
     there: an app the command started that did not open, because it is open on
-    the user's own screen (_StartedPrograms)."""
+    the user's own screen (_StartedPrograms). A Store app, which Windows opens
+    only on the user's desktop, is the Agent screen's own matter (AgentScreen.run)."""
 
     # The shell's rule on the user's screen (is_command_safe in coder/sandbox/service.rs).
     BLOCKED = ("c:\\windows", "c:/windows")
-    # A Store app's AppID in a command: its package family, "!", its id there (Microsoft.Paint_8wekyb3d8bbwe!App).
-    # Windows starts an app named so on the user's own screen, wherever it is asked from (measured with Paint);
-    # its program file starts it here.
-    STORE_APP = re.compile(r"shell:AppsFolder\\([\w.-]+_[a-z0-9]{13})!([\w.-]+)", re.IGNORECASE)
 
     def __init__(self, folder):
         self.folder = folder
@@ -256,16 +249,6 @@ class _SecondDesktopShell:
         for blocked in self.BLOCKED:
             if blocked in command.lower():
                 return {"success": False, "error": f"BLOCKED: Access to system folder not allowed - {blocked}"}
-        store = self.STORE_APP.search(command)
-        if store:
-            program = self.store_program(*store.groups())
-            instead = (f"Start its program file instead, which opens here: Start-Process '{program}' "
-                       "-WindowStyle Maximized" if program else
-                       "This one has no desktop program file to start here instead, so it cannot open on "
-                       "the Agent screen. Ask the user with ask_user to do this step in it themselves, on "
-                       "their own screen.")
-            return {"success": False, "error": "Not run: from the Agent screen, a Store app started by its AppID still opens "
-                                               f"on the user's own screen. {instead}"}
         from ...agent_screen.windows.service import agent_screen
         screen = agent_screen()
         try:
@@ -285,6 +268,7 @@ class _SecondDesktopShell:
         finally:
             if watch is not None:
                 watch.stop()
+        result = screen.store_came(result)      # a Store app it opened there is named in the reply
         if app:
             logger.info(f"shell on the Agent screen: {app} is open on the user's own screen and did not open there")
             result["success"] = False
@@ -297,38 +281,6 @@ class _SecondDesktopShell:
 
     def get_cwd(self):
         return self.folder
-
-    @staticmethod
-    def store_program(family, app):
-        """The program file of a Store app, from its package's manifest. None when it has none: an app that is
-        not a desktop program (Calculator) runs only on the user's own screen."""
-        kernel32 = ctypes.WinDLL("kernel32")
-        count, length = ctypes.c_uint32(0), ctypes.c_uint32(0)
-        kernel32.GetPackagesByPackageFamily(family, ctypes.byref(count), None, ctypes.byref(length), None)
-        if not count.value:
-            return None
-        names = (ctypes.c_wchar_p * count.value)()
-        text = ctypes.create_unicode_buffer(length.value)
-        if kernel32.GetPackagesByPackageFamily(family, ctypes.byref(count), names, ctypes.byref(length), text):
-            return None
-        for full_name in names:
-            size = ctypes.c_uint32(0)
-            kernel32.GetPackagePathByFullName(full_name, ctypes.byref(size), None)
-            folder = ctypes.create_unicode_buffer(size.value)
-            if kernel32.GetPackagePathByFullName(full_name, ctypes.byref(size), folder):
-                continue
-            try:
-                root = ElementTree.parse(Path(folder.value) / "AppxManifest.xml").getroot()
-            except (OSError, ElementTree.ParseError):
-                continue
-            for entry in root.iter():
-                if entry.tag.endswith("}Application") and entry.get("Id") == app:
-                    desktop = entry.get("EntryPoint") == "Windows.FullTrustApplication" or any(
-                        key.endswith("}RuntimeBehavior") and value in ("packagedClassicApp", "win32App")
-                        for key, value in entry.attrib.items())
-                    program = entry.get("Executable")
-                    return str(Path(folder.value) / program) if desktop and program else None
-        return None
 
 
 class ControllerView:
@@ -455,7 +407,7 @@ class ControllerView:
         keyboard till they press the button there, which brings their own screen back.
         No: nothing is done, and the agent is to recommend Full control."""
         from ...agent_screen.windows.service import running
-        from .service import _agent_screen_push, _NotDone
+        from .service import _agent_screen_push, _agent_screen_push_way, _NotDone
 
         def refused(message):
             return {"status": "error", "action": "push_screen", "message": message}
@@ -470,8 +422,8 @@ class ControllerView:
                            "be done on the Agent screen, and Full control is recommended for it.")
         if running() is None:
             return refused("Not asked: the Agent screen is not on.")
-        answer = self.ask("push_screen", f"{what}\n\nTake the screen, and click the white button at the bottom there "
-                          "once you are done.", ["Yes", "No"])
+        app, way = _agent_screen_push_way()
+        answer = self.ask("push_screen", f"{what}\n\n{way}", ["Yes", "No"])
         if answer is None:
             return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
         if answer == "paused":     # left waiting (ui/service.py ask_in_page): the answer is the chat's next request
@@ -483,7 +435,7 @@ class ControllerView:
             return refused("The user said No. End with `done`: tell them this cannot be done on the Agent screen, "
                            "and recommend Full control (their own screen) for it, to avoid mistakes.")
         try:
-            _agent_screen_push()
+            _agent_screen_push(app, self.stop_event)
         except _NotDone as e:
             logger.warning(f"push_screen: not switched: {e}")
             return refused(f"The user said Yes, but their screen could not be put on the Agent screen: {e}. End with "
@@ -1037,7 +989,7 @@ class ControllerView:
                 elif action_type == "switch_app":
                     # An app of <switch_app> on top, by its id there: on your screen, or on the Agent screen on
                     # the agent's own desktop (tool/switch_app/service.rs).
-                    result = switch_app(action_item.get("id"), self.controller_service.agent_screen)
+                    result = self.controller_service.switch_app(action_item.get("id"))
                     results.append(result)
                     if result.get("status") == "error":
                         return result

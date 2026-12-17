@@ -148,6 +148,43 @@ def _press_on_agent_screen(keys):
                             "Look before going on.")
     time.sleep(0.1)                                 # what the key set off has begun when the tool answers
 
+
+def _press_in_parked(hwnd, keys):
+    """A key in a Store app kept off the user's screen (a parked app, agent_screen/windows/service.py). A real
+    press reaches only the window the user's keyboard is in, and the app does not read a key message posted
+    to it (measured: Enter, Escape, Backspace, Delete, F9). So a key is done by its meaning, where that can
+    be done: Alt+F4 closes the app, Enter presses the Search button of the search box the cursor is in, and
+    a key that types a character types it (with Shift, a letter only: which sign Shift makes of another key
+    is the keyboard's own). Any other is refused, in words."""
+    from .. import service as desk
+    from ....agent_screen.windows import service as screen
+    ctrl, shift, alt, key, extended, wanted = keys
+    app = screen.parked_app(hwnd)
+    if app is None:
+        raise desk._NotDone("that app has closed: look again")
+    title = desk._agent_screen_title(hwnd)
+    if alt and not ctrl and not shift and key == 0x73:
+        screen.parked_close(hwnd)
+        time.sleep(0.2)
+        return
+    name = wanted.split("+")[-1]
+    name = _AGENT_SCREEN_SIGNS.get(name, name)
+    typed = name if len(name) == 1 else {0x20: " ", 0xBB: "+", 0xBD: "-"}.get(key)
+    try:
+        if not ctrl and not alt and key == 0x0D:
+            desk._on_second_desktop(lambda: desk._agent_screen_parked_enter(hwnd, app["cursor"]), parked=True)
+            return
+        if not ctrl and not alt and typed and (typed.isalpha() or not shift):
+            text = typed.upper() if shift else typed
+            desk._on_second_desktop(lambda: desk._agent_screen_parked_text(hwnd, text, app["cursor"], add=True),
+                                    parked=True)
+            return
+    finally:
+        screen.parked_hand_back(hwnd)
+    raise desk._NotDone(f"'{wanted}' cannot be pressed in {title} on the Agent screen: it is a Store app there, "
+                        "which takes clicks and typed text but no key presses. Use what the app shows for it "
+                        "instead (a button, a menu item), or change a text with input")
+
 # Interception driver constants for UAC handling
 KEY_DOWN = 0
 KEY_UP = 1
@@ -298,8 +335,13 @@ class HotkeyService:
                 # Windows itself handles (they act on the user's own desktop),
                 # and copy, cut and paste (the clipboard is the user's own).
                 from ..service import _on_second_desktop
+                from ....agent_screen.windows.service import parked_front
                 keys = _keys_on_agent_screen(str(shortcut or ""))
-                _on_second_desktop(lambda: _press_on_agent_screen(keys))
+                parked = parked_front()     # a Store app kept off the user's screen is in front there
+                if parked:
+                    _press_in_parked(parked, keys)
+                else:
+                    _on_second_desktop(lambda: _press_on_agent_screen(keys))
                 return {"status": "success", "action": "hotkey", "shortcut": shortcut}
 
             # Check for UAC shortcuts — route to kernel driver
