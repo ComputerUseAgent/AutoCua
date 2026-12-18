@@ -1065,6 +1065,9 @@ _run_thread = None
 # The newest run's id. Unlike active_agent_session_id, Stop and New chat leave
 # it alone: an older run's late video must never land on a newer run's turn.
 _latest_run_id = None
+# The controller of the run going on the Mac's Agent screen, None otherwise: the
+# page's Take back reaches it (/api/agent_screen/lent, /api/agent_screen/take_back).
+_agent_screen_controller = None
 # Live recordings by run id, so Stop and New chat can end the retired run's
 # video at the click instead of when its thread finally unwinds.
 _run_recorders = {}
@@ -2075,6 +2078,41 @@ def agent_screen_made():
     return jsonify({'made': one is not None})
 
 
+@app.route('/api/agent_screen/lent')
+def agent_screen_lent():
+    """The user's own apps that are lent to the agent now (the Mac's
+    app_exchange take), for the page's Take back buttons
+    (container/screen/live_view.js): {"apps": [{"pid", "name"}]}. Empty with
+    no run on the Mac's Agent screen, and when none is lent."""
+    apps = []
+    controller = _agent_screen_controller
+    if controller is not None:
+        try:
+            apps = controller.lent_apps()
+        except Exception:
+            debug_exception("agent screen lent")
+    return jsonify({'apps': apps})
+
+
+@app.route('/api/agent_screen/take_back', methods=['POST'])
+def agent_screen_take_back():
+    """Take back: the user takes an app of theirs back from the agent, {pid},
+    one of /api/agent_screen/lent. At once and with no question: it is on
+    their own screen again, in front and on top, and the run goes on without
+    it (mac/controller/view.py take_back). Answers {"ok": true, "app": its
+    name}, or {"ok": false, "why": ...} with nothing moved."""
+    from flask import request
+    controller = _agent_screen_controller
+    if controller is None:
+        return jsonify({'ok': False, 'why': 'No run is on the Agent screen.'})
+    try:
+        said = controller.take_back((request.get_json(silent=True) or {}).get('pid'))
+    except Exception as error:
+        debug_exception("agent screen take back")
+        said = {'ok': False, 'why': str(error)}
+    return jsonify(said)
+
+
 # =============================================================================
 # Frontend push callbacks (agent -> webview)
 # =============================================================================
@@ -2495,13 +2533,9 @@ def _start_agent_run(data, via=None, hooks=None):
         # there the run is refused, never run on the screen.
         agent_screen_asked = (data.get('control') or '').strip().lower() == 'agent_screen'
         agent_screen_run = agent_mode == 'computer' and agent_screen_asked
-        # A saved approval's Yes (popup.tsx, a reopened chat): the command it
-        # said Yes to. This run's request_access asking that same command is
-        # answered Yes at once, once (ask_in_page), so it is not asked twice.
-        approved = [str(data.get('approved_command') or '').strip()] if agent_screen_run else []
-        approved = [c for c in approved if c]
-        # A saved take_screen question's Yes (an approval with no command, so
-        # popup.tsx sends its Yes as the task alone): set below, from the chat.
+        # A saved push_screen or app_exchange question's Yes (an approval with no
+        # command, so popup.tsx sends its Yes as the task alone): set below, from
+        # the chat.
         if agent_screen_run and not (IS_WINDOWS or IS_MAC):
             return jsonify({'error': 'Agent screen runs on Windows and macOS only for now. '
                                      'Pick Full control to run on this computer.'}), 400
@@ -2540,10 +2574,10 @@ def _start_agent_run(data, via=None, hooks=None):
         # memory-compression system). Seed from the chat's last saved context size
         # so a reopened chat restores where memory was.
         _sess = conversation.get_session(chat_session_id) or {}
-        # This chat was left waiting on a take_screen question (ask_in_page) and
-        # the task is its Yes: this run's take_screen, if it asks that again,
-        # opens the Agent screen at once, so it is not asked twice. Its reason
-        # is kept to tell it by.
+        # This chat was left waiting on a push_screen question, or the Mac's
+        # app_exchange one (ask_in_page), and the task is its Yes: this run's
+        # push_screen or app_exchange, if it asks that again, is answered Yes at
+        # once, so it is not asked twice. Its reason is kept to tell it by.
         _was = (_sess.get("exchanges") or [None])[-1]
         _left = ((_was.get("asks") or [None])[-1]
                  if isinstance(_was, dict) and _was.get("status") == "waiting" else None)
@@ -2584,6 +2618,7 @@ def _start_agent_run(data, via=None, hooks=None):
         current_session_id = active_agent_session_id
 
         def run_agent():
+            global _agent_screen_controller
             stop_event = active_agent_stop_event
 
             # Clear stale todo/scratchpad and blank the top-right card immediately;
@@ -2759,13 +2794,13 @@ def _start_agent_run(data, via=None, hooks=None):
                 # asks=) so a reopened chat shows them as they were (chat.js).
                 run_asks = []
 
-                def ask_in_page(tool, question, options, command=""):
+                def ask_in_page(tool, question, options, command="", done=None):
                     """The browser agent's user_choice / ask_user (controller/view.rs
-                    ask_user), Computer use's request_access on the Mac's Agent
-                    screen (mac/controller/view.py), which asks Yes or No about
-                    `command`, or with no command (and no options) asks as ask_user
-                    does, and take_screen on Windows' Agent screen
-                    (windows/controller/view.py): the question in the pop-up in
+                    ask_user), Computer use's ask_user on the Agent screen of the
+                    Mac and of Windows (mac/ and windows/controller/view.py), asked
+                    as the browser agent's ask_user, push_screen on Windows' Agent
+                    screen, and app_exchange on the Mac's
+                    (its Yes or No, then its Done): the question in the pop-up in
                     the strip above the chat box (chat_input/popup), and the run
                     held, with no time
                     limit, until the user answers there (/api/user-answer). Returns
@@ -2774,74 +2809,87 @@ def _start_agent_run(data, via=None, hooks=None):
                     the app closing): the chat then asks it again when opened
                     (chat.js), and the answer is its next request."""
                     global _question
-                    # Its command was said Yes to already, in this chat's saved
-                    # question (`approved`): no pop-up, and nothing kept, as the
-                    # page shows none.
-                    if tool == "request_access" and command and approved and command.strip() == approved[0]:
-                        approved.clear()
-                        return (1, "Yes")
-                    # take_screen (Windows' Agent screen, windows/controller/view.py): asked as an approval with
-                    # no command, its reason with Yes and No. Yes opens the Agent screen big in the chat
-                    # (live_view.js screenTake), the user's clicks and keys there go to /api/agent_screen/take
-                    # (`taking`), and Done, in the strip above the chat box, is the answer. Said Yes to
-                    # already, in this chat's saved question (`take_yes`), and this run's first take asks
-                    # just that: no pop-up, it opens at once, and nothing is kept, as the page shows none,
-                    # unless it is left waiting again. A first take that asks something else is asked.
-                    take = tool == "take_screen"
-                    said_yes = take and bool(take_yes) and question.strip() == take_yes[0]
-                    if take:
+                    # app_exchange (the Mac's Agent screen, mac/controller/view.py). Its first question is an
+                    # approval with no command, as push_screen's: its reason with Yes and No, and a Yes said
+                    # already in this chat's saved question answers it at once (`take_yes`). Its second has
+                    # the one option Done and shows no pop-up: the app is on the user's own screen by then,
+                    # and Done, in the strip above the chat box (live_view.js exchangeDone), is the answer.
+                    exchange = tool == "app_exchange"
+                    if exchange and list(options) == ["Done"]:
+                        waiting = {"event": threading.Event(), "answer": None, "paused": False, "stop": stop_event}
+                        with _question_lock:
+                            _question = waiting
+                        if webview_window and run_is_current():
+                            webview_window.evaluate_js("window.exchangeDone && window.exchangeDone(true)")
+                        try:
+                            while not stop_event.is_set():
+                                if waiting["event"].wait(0.05):
+                                    return waiting["answer"]
+                                # "Click when done", the button on their own screen (agent_screen/mac/done_bar.rs)
+                                if done is not None and done.is_set():
+                                    return (1, "Done")
+                            if waiting["paused"]:
+                                # Left while the app was with them: the chat, opened, asks its Yes or No again.
+                                run_asks.append({"question": question, "options": ["Yes", "No"], "answer": None,
+                                                 "approve": True, "reason": question, "command": ""})
+                                left_question.append(question + "\n\n1. Yes\n2. No")
+                                return "paused"
+                            return None
+                        finally:
+                            with _question_lock:
+                                if _question is waiting:
+                                    _question = None
+                            if webview_window:
+                                webview_window.evaluate_js("window.exchangeDone && window.exchangeDone(false)")
+                    if exchange:
+                        said = bool(take_yes) and question.strip() == take_yes[0]
                         take_yes.clear()
-                        # It opens with Windows' double-click time (the user's mouse setting), which a
-                        # click there waits for a second one.
-                        import ctypes
-                        open_take = f"window.screenTake && window.screenTake(true, {ctypes.windll.user32.GetDoubleClickTime()})"
-                    waiting = {"event": threading.Event(), "answer": None, "paused": False, "stop": stop_event,
-                               "taking": said_yes}
-                    # As the chat keeps it: request_access's command under its reason.
+                        if said:
+                            return (1, "Yes")
+                    # push_screen (Windows' Agent screen, windows/controller/view.py): asked as an approval with
+                    # no command, its reason with Yes and No. Yes is the answer: the tool then puts the user's
+                    # real screen on the Agent screen itself. Said Yes to already, in this chat's saved question
+                    # (`take_yes`), and this run's first push asks just that: no pop-up, and nothing kept, as
+                    # the page shows none. A first push that asks something else is asked.
+                    push = tool == "push_screen"
+                    if push:
+                        said_yes = bool(take_yes) and question.strip() == take_yes[0]
+                        take_yes.clear()
+                        if said_yes:
+                            return (1, "Yes")
+                    waiting = {"event": threading.Event(), "answer": None, "paused": False, "stop": stop_event}
+                    # As the chat keeps it: a command, when one is asked about, under its reason.
                     kept = question + (f"\n\n```\n{command}\n```" if command else "")
                     asked = {"question": kept, "options": list(options), "answer": None}
                     # An approval keeps its parts apart too, so a chat reopened on
                     # it asks it again in the same pop-up (chat.js -> chatAskSaved):
                     # its reason, its command, Yes and No.
-                    if (tool == "request_access" and command) or take:
+                    if push or exchange:
                         asked.update({"approve": True, "reason": question, "command": command})
-                    if not said_yes:
-                        run_asks.append(asked)
+                    run_asks.append(asked)
                     with _question_lock:
                         _question = waiting
-                    # request_access with a command: an approval, its command in a box of its own (popup.tsx)
+                    # An approval: its reason, with Yes and No (popup.tsx)
                     box = {"question": md_render(question), "options": [md_render_inline(o) for o in options],
-                           "approve": (tool == "request_access" and bool(command)) or take, "command": command}
+                           "approve": push or exchange,
+                           "command": command}
                     if webview_window and run_is_current():
-                        webview_window.evaluate_js(open_take if said_yes else
-                                                   f"window.showUserChoice && window.showUserChoice({json.dumps(box)})")
+                        webview_window.evaluate_js(f"window.showUserChoice && window.showUserChoice({json.dumps(box)})")
                     try:
                         while not stop_event.is_set():
                             if waiting["event"].wait(0.25):
-                                if take and not waiting["taking"] and waiting["answer"][0] == 1:
-                                    waiting["taking"] = True
-                                    waiting["event"].clear()
-                                    if webview_window and run_is_current():
-                                        webview_window.evaluate_js(open_take)
-                                    continue
                                 pick, text = waiting["answer"]
                                 asked["answer"] = {"pick": pick, "text": text}
                                 return waiting["answer"]
                         if waiting["paused"]:
-                            if said_yes:            # left again: the chat, opened, asks it again
-                                run_asks.append(asked)
                             listed = "".join(f"\n{n}. {o}" for n, o in enumerate(options, 1))
                             left_question.append(kept + ("\n" + listed if listed else ""))
                             return "paused"
-                        if waiting["taking"]:      # stopped in a take: it was said Yes to, as the ask box shows
-                            asked["answer"] = {"pick": 1, "text": "Yes"}
                         return None
                     finally:
                         with _question_lock:
                             if _question is waiting:
                                 _question = None
-                        if waiting["taking"] and webview_window and run_is_current():
-                            webview_window.evaluate_js("window.screenTake && window.screenTake(false)")
 
                 # Computer use → Daisy chain (os "daisy", sent the way Mobile use
                 # sends its device): the phone sub-agents are reachable. This PC,
@@ -2876,13 +2924,17 @@ def _start_agent_run(data, via=None, hooks=None):
                 # The page shows the phone in the iOS agent's box: no phone window
                 if run_pkg == 'mac':
                     agent.phone_window = False
-                # The Mac's Agent screen: request_access asks the user Yes or No in
-                # the same box as the browser's questions, and a question with no
-                # command in the chat box, as ask_user (mac/controller/view.py).
-                # Windows' Agent screen: take_screen asks Yes or No there too
-                # (windows/controller/view.py).
+                # The Agent screen, the Mac's and Windows': ask_user asks the user
+                # in the chat box, as the browser agent's ask_user (mac/ and
+                # windows/controller/view.py). Windows' push_screen asks Yes or No
+                # in the same box as the browser's questions, and the Mac's
+                # app_exchange asks Yes or No the same way, and then waits for Done.
                 if run_pkg in ('mac', 'windows') and agent_screen_run:
                     agent.controller.ask = ask_in_page
+                # The Mac's Agent screen: an app of the user's that is lent to the agent
+                # (app_exchange take) has a Take back button in the page while the run goes.
+                if run_pkg == 'mac' and agent_screen_run:
+                    _agent_screen_controller = agent.controller
 
                 # Browser: Chrome came up maximised during the construction
                 # above and took the screen with it. Hand the front back to the
@@ -2915,6 +2967,9 @@ def _start_agent_run(data, via=None, hooks=None):
                 data_extraction.chat_id = None
                 stop_event.set()
                 agent_glow.stop()   # desktop back to normal, whatever happened
+                # This run's Take back is over (a newer run's controller is left alone).
+                if _agent_screen_controller is not None and _agent_screen_controller is getattr(agent, "controller", None):
+                    _agent_screen_controller = None
 
                 # ── Persist this run via the conversation service ───────────
                 # Runs for BOTH completion and stop, and BEFORE the window guard,
@@ -4043,8 +4098,7 @@ def start_coder():
             another chat, the app closing): the chat then asks it again when
             opened, and the answer is its next request."""
             global _question
-            waiting = {"event": threading.Event(), "answer": None, "paused": False, "stop": stop_event,
-                       "taking": False}
+            waiting = {"event": threading.Event(), "answer": None, "paused": False, "stop": stop_event}
             asked = {"question": question, "options": list(options), "answer": None}
             run_asks.append(asked)
             with _question_lock:
@@ -4635,26 +4689,6 @@ def user_answer():
     waiting["answer"] = (pick, str(data.get('text') or '').strip())
     waiting["event"].set()
     return jsonify({'status': 'ok'})
-
-
-@app.route('/api/agent_screen/take', methods=['POST'])
-def agent_screen_take():
-    """take_screen on Windows (windows/controller/view.py): one thing of the
-    user's on the Agent screen, opened big in the chat after their Yes
-    (live_view.js screenTake): their keys, a click, a drag or the wheel, done
-    there as their own mouse and keyboard would (ControllerView.user_on_agent_screen).
-    Only until they press Done."""
-    from flask import request
-    with _question_lock:
-        waiting = _question
-    if not IS_WINDOWS or waiting is None or not waiting.get("taking"):
-        return jsonify({'status': 'no_question'})
-    try:
-        from AutoCua.windows.controller import ControllerView
-        did = ControllerView.user_on_agent_screen(request.get_json() or {})
-    except Exception as e:
-        return jsonify({'status': 'error', 'message': str(e)})
-    return jsonify({'status': 'ok', 'did': str(did or '')})
 
 
 def _pause_question(wait=0.0):
@@ -6089,6 +6123,25 @@ def main():
         win.events.closing += _release_android
     except Exception:
         debug_exception("android_close_hook")
+    # Windows' Agent screen too. Its apps end with the app anyway (a job), but a
+    # folder window open there has to be closed, not ended: ended, its folder
+    # stays "opening" in Windows' own list of folder windows and no longer opens
+    # on the user's own desktop, until Explorer starts again (close_folders in
+    # agent_screen/windows/Win_CUA.rs). Looked up at closing time: nothing is
+    # loaded, and nothing done, when no Agent screen was started.
+    if IS_WINDOWS:
+        try:
+            def _stop_agent_screen():
+                screen = sys.modules.get("AutoCua.agent_screen.windows.service")
+                if screen is not None:
+                    try:
+                        screen.stop()
+                    except Exception:
+                        debug_exception("agent_screen_stop")
+
+            win.events.closing += _stop_agent_screen
+        except Exception:
+            debug_exception("agent_screen_close_hook")
 
     # Recolor the native titlebar once the native window/handle exists (`shown`).
     if IS_MAC:

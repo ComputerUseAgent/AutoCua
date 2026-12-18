@@ -713,22 +713,43 @@ def run_agent(mode, provider, model, task=None, os=None,
         if agent_glow is not None:
             agent_glow.start()
         agent = AgentService(**_supported_kwargs(AgentService, kwargs))
-        # The Mac's Agent screen: request_access asks Yes or No on this terminal
+        # The Mac's Agent screen: app_exchange asks Yes or No on this terminal
         # (mac/controller/view.py). With no terminal to ask on, nobody can
-        # answer, and the tool says so to the agent. A question (no command) is
+        # answer, and the tool says so to the agent. ask_user's question is
         # asked in the app only, as the browser agent's ask_user: not here.
         if kind == "computer" and on_agent_screen and sys.platform == "darwin":
             from AutoCua.utils import consent
             if consent.can_ask():
-                def ask_here(tool, question, options, command=""):
-                    if not command:      # a question: the app's chat box only
-                        return "nobody"
-                    print("\n🔑 The agent asks to run a command on your Mac, outside the Agent screen:")
-                    if question:
-                        print(question)
-                    print(f"    {command}")
-                    yes = consent.ask("    Run it? [y/N] ") in ("y", "yes")
-                    return (1, "Yes") if yes else (2, "No")
+                def ask_here(tool, question, options, command="", done=None):
+                    if tool == "app_exchange":     # an app changes screens: Yes or No, then Done
+                        if list(options) == ["Done"]:
+                            # Done is Enter here, or a click on "Click when done", the button on their
+                            # screen (`done`, agent_screen/mac/done_bar.rs). No time limit. The terminal is
+                            # only looked at, never read ahead, so no key is taken from a later question.
+                            import select
+                            import termios
+                            from os import read     # `os` in here is run_agent's own argument
+                            keys = sys.stdin.fileno()
+                            try:
+                                termios.tcflush(keys, termios.TCIFLUSH)     # keys pressed before it was asked
+                            except Exception:
+                                pass
+                            sys.stdout.write("    It is on your screen now. Click \"Click when done\" there, or "
+                                             "press Enter here, when you are done with it: ")
+                            sys.stdout.flush()
+                            while True:
+                                if done is not None and done.is_set():
+                                    sys.stdout.write("\n")
+                                    break
+                                if select.select([keys], [], [], 0.05)[0]:
+                                    read(keys, 1024)
+                                    break
+                            return (1, "Done")
+                        print("\n🔁 The agent asks to exchange an app with your screen:")
+                        print(f"    {question}")
+                        yes = consent.ask("    Allow it? [y/N] ") in ("y", "yes")
+                        return (1, "Yes") if yes else (2, "No")
+                    return "nobody"      # ask_user's question: the app's chat box only
                 agent.controller.ask = ask_here
         if sim_window is not None and emulator is not None:
             # The agent's scanner is up, and with it the preview stream.

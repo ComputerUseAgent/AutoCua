@@ -3085,8 +3085,8 @@ class AgentScreenScanner(UIElementScanner):
     agent's there, the desktop is read, as on the person's screen. No app is
     brought in front, and the person's menu bar and Dock are not read.
 
-    The app's screen box does not get the scan's picture: it gets the Agent
-    screen live (`AgentScreen.watch`), from the moment the scanner is made."""
+    The app's screen box gets the scan's picture, one a scan, as on the
+    person's screen."""
 
     _switch_ids = {}                # <switch_app>'s ids for the Agent screen, apart from your screen's
 
@@ -3097,10 +3097,9 @@ class AgentScreenScanner(UIElementScanner):
         return self._switch_text({"x": x, "y": y, "width": wide, "height": high}, self.agent_screen.pids())
 
     def __init__(self, config=None, frontend_callback=None):
-        super().__init__(config or ELEMENT_CONFIG, frontend_callback=None)
+        super().__init__(config or ELEMENT_CONFIG, frontend_callback=frontend_callback)
         from ...agent_screen.mac.service import agent_screen   # only an Agent screen run makes the Agent screen
         self.agent_screen = agent_screen()
-        self.agent_screen.watch(frontend_callback)
 
     def scan_elements(self):
         """Read the Agent screen: the elements of the agent's app in front on

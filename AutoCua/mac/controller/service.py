@@ -506,7 +506,7 @@ def _agent_screen_keyboard_hold(agent_pids, target=None):
     """Before a click on the Agent screen: keep the keyboard with your own apps
     (the part above). Gives the apps put on the list, for
     _agent_screen_keyboard_free. An app of the agent is never put on it. An app
-    of yours lent to the agent (request_access) is still yours here, and a
+    of yours lent to the agent (app_exchange take) is still yours here, and a
     click or keys for it (`target`) while it has your keyboard or is in front
     are not made: its window on the Agent screen would take your typing.
     Raised then, and when macOS took none of yours: the click is not made.
@@ -570,7 +570,7 @@ def _agent_screen_popups(pid):
 # ---- Agent screen: a window an app of yours lent to the agent opens. The
 # Agent screen program keeps the windows of the agent's own apps on the Agent
 # screen, a new one too (`keep` in Mac_CUA.rs). An app of yours lent to the
-# agent (request_access) is not one of those, so a window it opened after the
+# agent (app_exchange take) is not one of those, so a window it opened after the
 # agent's click, keys or drag came up on your screen, where macOS puts it:
 # seen 2026-12-12 with Finder's question after "Delete Immediately…", which
 # also brought Finder in front of your app, with your keyboard. So after each
@@ -914,6 +914,9 @@ class ControllerService:
         # the main screen. The controller view sets it from the run's `control`.
         self.agent_screen = False
         self._agent_screen_keys = {}   # per app there: the window made key in it (_click_on_agent_screen)
+        # Take back (ControllerView.take_back): the process ids of the person's apps they are taking
+        # back from the agent right now. No more keys of the agent's go to one of them.
+        self.leaving = set()
 
         trusted = AXIsProcessTrusted()
         if not trusted:
@@ -1358,19 +1361,44 @@ class ControllerService:
         return _front_pid()
 
     def give_front_back(self, pid):
-        """After request_access's command: the app that was in front on your
-        screen (`pid`) is put in front again when the command took that from
-        it (_give_front_back)."""
+        """After app_exchange take: the app that was in front on your screen
+        (`pid`) is put in front again when the take took that from it
+        (_give_front_back)."""
         if _give_front_back(pid):
-            logger.info("request_access: the command took the front app on your screen: %s",
+            logger.info("app_exchange: the take took the front app on your screen: %s",
                         "it was given back" if _front_pid() == pid else "it could not be given back")
+
+    def bring_in_front(self, pid, harder=False):
+        """app_exchange: the app `pid`, sent to your screen, is put in front
+        there, so its window is on top and has your keyboard (_give_front_back;
+        when your screen shows another Space, macOS goes to the app's). With
+        `harder`, for a second try: AppKit is asked too, for every window of
+        the app, and its main window is raised. Gives whether it is the front
+        app."""
+        from AppKit import NSRunningApplication, NSApplicationActivateAllWindows
+        _give_front_back(pid)
+        if harder:
+            app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+            if app is not None and not app.isTerminated():
+                app.activateWithOptions_(NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps)
+            window = ax_attr(AXUIElementCreateApplication(pid), "AXMainWindow")
+            if window is not None:
+                AXUIElementPerformAction(window, "AXRaise")
+        return _front_pid() == pid
+
+    def forget_key_window(self, pid):
+        """app_exchange: the app was yours to work in on your screen for a
+        while, with a key window of its own choosing. The window made key in
+        it on the Agent screen is known no longer, so the next keys there
+        make it key again (_agent_screen_key_window)."""
+        self._agent_screen_keys.pop(pid, None)
 
     def switch_app_on_agent_screen(self, app_id):
         """switch_app on the Agent screen: the app with that id in the last
         <switch_app> sent (the Agent screen's list, AgentScreenScanner's
         _switch_ids) gets its window on top of the other windows there: its
         main window, else its first (of an app of yours lent to the agent by
-        request_access: of those on the Agent screen), raised through
+        app_exchange take: of those on the Agent screen), raised through
         Accessibility, as the Agent screen program raises an app it opens
         (`raise` in Mac_CUA.rs).
         The app is not made the front app, so your front app and your keyboard
@@ -1407,7 +1435,7 @@ class ControllerService:
             return bool(frame) and (x <= frame["x"] + frame["width"] / 2 < x + wide
                                     and y <= frame["y"] + frame["height"] / 2 < y + high)
 
-        # A lent app (request_access) has windows on your screen too: of it, one on the Agent screen.
+        # A lent app (app_exchange take) has windows on your screen too: of it, one on the Agent screen.
         window = next((window for window in [ax_attr(app_ax, "AXMainWindow"), *(ax_attr(app_ax, "AXWindows") or [])]
                        if window is not None and (pid not in lent or here(window))), None)
         if window is None:
@@ -1457,7 +1485,9 @@ class ControllerService:
         character is dropped, as on Windows: a keyboard makes one only with
         Ctrl. A Return or Tab may open a window, so your keyboard is held for
         it until the app has read it, as for a click. Gives (characters done,
-        characters in all): fewer at a Stop."""
+        characters in all): fewer at a Stop. RuntimeError when the person takes
+        the app back meanwhile (ControllerView.take_back): no more keys go to
+        it."""
         from pyautogui._pyautogui_osx import keyboardMapping
         from ...agent_screen.mac.service import agent_screen
         pids = agent_screen().pids()
@@ -1466,6 +1496,9 @@ class ControllerService:
         for char in text:
             if self.stop_event and self.stop_event.is_set():
                 break
+            if pid in self.leaving:
+                # Not a Stop: the step ends as one that failed, and the run goes on.
+                raise RuntimeError("the user is taking this app back: the rest was not typed")
             if char in "\n\t":
                 held = _agent_screen_keyboard_hold(pids, pid)
                 try:

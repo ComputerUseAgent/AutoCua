@@ -48,7 +48,7 @@
         window.addEventListener('resize', adjustHeight);
         adjustHeight();
 
-        // ask_user's question, or request_access's with no command (popup.tsx
+        // ask_user's question (popup.tsx
         // showUserChoice): the box opens as
         // when the run is done, and what is sent is the answer to the waiting
         // run (window.sendUserAnswer), then the box locks again: 'live'. A
@@ -105,7 +105,7 @@
         window.chatAnswerOpen = (saved) => {
             answering = saved ? 'saved' : 'live';
             // The breath's frames are Browser's glow: in Computer use (a question
-            // of request_access on the Agent screen) the box keeps its own glow.
+            // of ask_user on the Agent screen) the box keeps its own glow.
             const answerMode = document.getElementById('agentModeWrap');
             if (!answerMode || answerMode.dataset.mode === 'browser') askGlowStart();
             askWait(true);
@@ -152,10 +152,9 @@
         };
         // A saved question's answer picked in the pop-up (popup.tsx): the chat's
         // next request, sent as if typed here, the box's own words left as they
-        // are. `approved`: the command a saved approval said Yes to, which that
-        // run then does not ask about again (service.py ask_in_page). False when
-        // it cannot be sent now (no model picked yet...): the pop-up stays.
-        window.chatSendSaved = (text, approved) => startAgent({ text: text, approved: approved || '' });
+        // are. False when it cannot be sent now (no model picked yet...): the
+        // pop-up stays.
+        window.chatSendSaved = (text) => startAgent({ text: text });
         function sendAnswer() {
             const text = chatInput.value.trim();
             if (!text || !window.sendUserAnswer) return;
@@ -199,7 +198,7 @@
         // Start the agent. Shared by Enter and the send orb's 'sendbtn:clicked' message.
         // Guard mirrors the old Enter behaviour: needs a message + a live provider/model.
         // `saved`: a saved question's answer from the pop-up (chatSendSaved),
-        // {text, approved}, sent in place of the box's words. Returns whether
+        // {text}, sent in place of the box's words. Returns whether
         // it was sent.
         function startAgent(saved) {
             // The run is waiting on ask_user: this message is its answer.
@@ -274,9 +273,7 @@
                     // Browser: Headless runs Chrome with no window.
                     headless: !!(agentMode === 'browser' && window.agentHeadless && window.agentHeadless()),
                     // Mobile use: 'hardware' (the paired phone) or 'simulation'.
-                    device: (agentMode === 'mobile' && window.agentDevice) ? window.agentDevice() : 'hardware',
-                    // A saved approval's Yes: its command (service.py ask_in_page).
-                    approved_command: (saved && saved.approved) || ''
+                    device: (agentMode === 'mobile' && window.agentDevice) ? window.agentDevice() : 'hardware'
                 })
             })
             .then(response => response.json())
@@ -309,7 +306,7 @@
                 restoreIdle();
             })
             .finally(() => {
-                // Not on its way over (the run never started): the mode's bot goes.
+                // The run never started: the mode's bot, still out for it, goes.
                 if (window.modeBot) window.modeBot.drop();
             });
             return true;
@@ -333,9 +330,9 @@
             // is the right endpoint for it, same as Computer and Mobile.
 
             // The moment a task is sent, drop the empty-state hero, and the mode's
-            // bot from the chat box: unless it is this run's bot, then it goes over
-            // to the bottom container itself once the run starts (chain_bot.js;
-            // Coder: beside its terminal box, cli_stage.js).
+            // bot: unless it is this run's bot, then it stays out till the run
+            // starts and hands over to the run's bot there (chain_bot.js; Coder:
+            // the one beside its terminal box, coder_card.js).
             if (window.hideWelcomeHero) window.hideWelcomeHero();
             const standBot = runBot || (agentMode === 'coder' ? 'coder' : '');
             if (window.modeBot && !window.modeBot.ready(standBot)) window.modeBot.hide();
@@ -441,9 +438,10 @@
                 // tool box is marked LIVE, and a click on that shows that
                 // screen big (live_view.js).
                 if (window.screenLive) window.screenLive(data.control === 'agent_screen');
-                // There the chat box's bot flies over once that screen is up:
-                // macOS adding its display stopped the whole screen for about
-                // 0.3 s (measured 2026-12-14), and the flight jumped in it.
+                // There the mode's bot hands over to the run's bot once that
+                // screen is up (mode_bot.js handOver): macOS adding its display
+                // stopped the whole screen for about 0.3 s (measured
+                // 2026-12-14), and a move jumps in it.
                 if (window.chainBot) window.chainBot.enter(runBot, data.control === 'agent_screen' ? agentScreenMade() : null);
             }
             // First run commits the chat to this mode — lock the picker.
@@ -638,10 +636,11 @@
             // A full-size stage (Skills) gives the grid back so it shows.
             if (window.showRunReply) window.showRunReply('Stopped.', 'stopped');
             // Coder: the terminal says so and its prompt is yours again (cli_stage.js);
-            // the chat box's bot kept for this run flies up to that "Stopped." itself.
+            // the mode's bot kept for this run goes, and the run's bot comes in beside that "Stopped.".
             if (window.cliCoderStop) window.cliCoderStop();
-            // The mode's bot kept on the chat box for this run goes now (on its
-            // way over already, it lands as the run's bot beside the reply).
+            // The mode's bot kept by the left bar for this run goes now (waiting
+            // for its run's Agent screen, it goes when that is up, as the run's
+            // bot comes in beside the reply).
             if (window.modeBot) window.modeBot.drop();
             const bigCenter = document.getElementById('zoneBigCenter');
             if (bigCenter) bigCenter.classList.remove('active');

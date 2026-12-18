@@ -31,8 +31,8 @@ logger = logging.getLogger(__name__)
 def _windows():
     """The ordinary windows (layer 0) on the screens now, by macOS's own list:
     {window id: (process id, app name, title, (left, top, right, bottom))}.
-    For request_access: which of the person's windows its command put on the
-    Agent screen, and where they were before."""
+    For app_exchange: which of the person's windows are on the Agent screen,
+    and where they were before."""
     from Quartz import (CGWindowListCopyWindowInfo, kCGWindowListOptionOnScreenOnly,
                         kCGWindowListExcludeDesktopElements, kCGNullWindowID, kCGWindowNumber,
                         kCGWindowOwnerPID, kCGWindowOwnerName, kCGWindowName, kCGWindowLayer, kCGWindowBounds)
@@ -47,6 +47,77 @@ def _windows():
                 str(about.get(kCGWindowName) or ""),
                 (left, top, left + float(bounds.get("Width", 0)), top + float(bounds.get("Height", 0))))
     return found
+
+
+def _all_windows():
+    """As _windows, and with the windows that are on show nowhere too (a desktop
+    that is not up, an app that is hidden): {window id: (process id, app name,
+    title, (left, top, right, bottom), on show)}. For app_exchange: a window an
+    app opens while the person's screen shows another Space is in this list
+    only."""
+    from Quartz import (CGWindowListCopyWindowInfo, kCGWindowListOptionAll, kCGNullWindowID, kCGWindowNumber,
+                        kCGWindowOwnerPID, kCGWindowOwnerName, kCGWindowName, kCGWindowLayer, kCGWindowBounds,
+                        kCGWindowIsOnscreen)
+    found = {}
+    for about in CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID) or []:
+        if int(about.get(kCGWindowLayer, 0)) == 0:
+            bounds = about.get(kCGWindowBounds) or {}
+            left, top = float(bounds.get("X", 0)), float(bounds.get("Y", 0))
+            found[int(about[kCGWindowNumber])] = (
+                int(about.get(kCGWindowOwnerPID, -1)), str(about.get(kCGWindowOwnerName) or ""),
+                str(about.get(kCGWindowName) or ""),
+                (left, top, left + float(bounds.get("Width", 0)), top + float(bounds.get("Height", 0))),
+                bool(about.get(kCGWindowIsOnscreen)))
+    return found
+
+
+def _running_apps():
+    """The apps that run now, asked of macOS at this moment: every process
+    there is (libproc), and macOS's own entry for each that is an app. For
+    app_exchange. NSWorkspace's list (runningApplications) is renewed by a
+    run loop only, which a run does not have: measured 2026-12-15, an app
+    opened after the first look at that list was never in it. When libproc
+    does not answer, the owners of the windows there are (_all_windows) are
+    asked about in its place."""
+    import ctypes
+    from AppKit import NSRunningApplication
+    pids = set()
+    try:
+        libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+        libproc.proc_listallpids.argtypes = (ctypes.c_void_p, ctypes.c_int)
+        libproc.proc_listallpids.restype = ctypes.c_int
+        room = max(libproc.proc_listallpids(None, 0), 0) + 512     # some start meanwhile
+        listed = (ctypes.c_int * room)()
+        count = libproc.proc_listallpids(listed, ctypes.sizeof(listed))
+        pids = {pid for pid in listed[:max(min(count, room), 0)] if pid > 0}
+    except (OSError, AttributeError):
+        pass
+    if not pids:
+        pids = {owner for owner, *_ in _all_windows().values() if owner > 0}
+    apps = []
+    for pid in sorted(pids):
+        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        if app is not None and not app.isTerminated():
+            apps.append(app)
+    return apps
+
+
+def _until(test, limit):
+    """What `test` gives, asked every 50 ms until it gives something or `limit` seconds are over."""
+    late = time.monotonic() + limit
+    while True:
+        got = test()
+        if got or time.monotonic() >= late:
+            return got
+        time.sleep(0.05)
+
+
+# Take back (ControllerView.take_back): the steps of the agent that send input to the Agent screen. One
+# in flight ends before an app the person takes back leaves, and none starts while it leaves. The wait
+# for that, in seconds, is the longest such a step takes (a text typed and read by a busy app).
+_AGENT_SCREEN_INPUT = ("left_click", "right_click", "input", "typewrite", "hotkey", "scroll", "drag_drop",
+                       "switch_app")
+_TAKE_BACK_WAIT = 6.0
 
 
 # Agent types the `sub_agent` tool can start on this platform, each with its
@@ -167,12 +238,25 @@ class ControllerView:
         self.speed = None             # The main agent's speed, so a browser agent runs the same way
         self.scan_on = True           # The `scan` tool's switch; the main driver reads it each step
         self._control = 'full'        # The Agent screen or your own: the main driver sets `control`
-        # request_access's question to the person, Yes or No about a command, or with no command and no
-        # options a question they answer in their own words: ask(tool, question, options, command) gives
+        # ask_user's question to the person, with no options: they answer in their own words, and
+        # app_exchange's Yes or No and then its Done (the one option "Done": no pop-up, the app is on
+        # their screen): ask(tool, question, options) gives
         # (row picked, its words), None once the run is stopped, "paused", or "nobody" (a terminal
         # run: a question is asked in the app only). Set by the app (ui/service.py ask_in_page) and
         # by a terminal run (agent_launcher.py) on the Agent screen only; None where nobody can answer.
+        # The wait for Done is given `done=exchange_done` too: set, it is Done as well.
         self.ask = None
+        # app_exchange: set by a click on "Click when done", the button on the person's own screen
+        # while an app is with them (agent_screen/mac/done_bar.rs)
+        self.exchange_done = threading.Event()
+        # Take back (take_back): the person takes an app of theirs back from the agent in the middle
+        # of a run. `_acting` is held while a step that sends input to the Agent screen is in flight
+        # (route_action), so the app does not leave under it. `_taken_back` holds the names of the
+        # apps taken back that the agent has not been told of yet (_taken_back_note).
+        self._acting = threading.Lock()
+        self._back = threading.Lock()      # one take back at a time
+        self._told = threading.Lock()      # the list below
+        self._taken_back = []
 
     @property
     def control(self):
@@ -216,136 +300,538 @@ class ControllerView:
             return None
         return {"status": "error", "action": kind, "message": message}
 
-    def request_access(self, why, command):
-        """request_access, on the Agent screen only: one shell command on the
-        person's own Mac, run once they say Yes to it. It is for an app that is
-        open on their screen, such as Finder: the command puts a window of it
-        on the Agent screen, and later the reverse command puts it back. `why`
-        and the command are shown to them with Yes and No (`ask`: the question
-        box of the app, or y/N in the terminal). No: "User denied the command."
-        and nothing runs. Yes: it runs in their own shell (`_full_shell`, not
-        AgentScreenShell), with AGENT_SCREEN and USER_SCREEN set to a window's
-        room on each screen, "left, top, right, bottom" (AppleScript's
-        `bounds`), while the Agent screen program leaves their windows there
-        alone (AgentScreen.hold). Then their apps with a window on the Agent
-        screen are lent to the agent (AgentScreen.lend): the scan and the screen
-        tools take them as the agent's there, until a later command takes their
-        windows away or the run ends (give_back_lent). When the command took
-        the front app on their screen, it is given back.
-
-        With an empty command it is a question to them (`why`), asked as the
-        browser agent's ask_user is: the app opens its chat box and what they
-        write there is the answer (a terminal run asks none). Nothing runs,
-        and the reply is "User replied: ..."."""
-        from Quartz import CGDisplayBounds, CGMainDisplayID
-        from ...agent_screen.mac.service import running, AgentScreenError
-
+    def ask_user(self, question):
+        """ask_user, on the Agent screen only: a question to the person
+        (`question`, the model's value), asked as the browser agent's ask_user
+        is (`ask`): the app shows it above the chat box and opens the chat box,
+        and what they write there is the answer. Nothing runs, and the run
+        holds, with no time limit, till they answer. The reply is "User
+        replied: ...". A terminal run asks none (`ask` answers "nobody")."""
         def refused(message):
-            return {"status": "error", "action": "request_access", "message": message}
+            return {"status": "error", "action": "ask_user", "message": message}
 
-        command = str(command or "").strip()
-        why = str(why or "").strip()
+        question = str(question or "").strip()
         if self._control != 'agent_screen':
-            return refused("request_access is for the Agent screen only: on the user's screen, use `shell`.")
-        if not command and not why:
-            return refused("Nothing to ask: write the question in `value`, and the one shell command, if one "
-                           "is to run, in `command`.")
+            return refused("ask_user is for the Agent screen only.")
+        if not question:
+            return refused("Nothing to ask: write the question in `value`.")
         if self.ask is None:
-            return refused("Not run: nobody is here to answer in this run.")
-        screen = running() if command else None
-        if command and screen is None:
-            return refused("Not run: the Agent screen is not on.")
-        # A question has no options: the app opens its chat box for the answer, as for ask_user.
-        answer = self.ask("request_access", why, ["Yes", "No"] if command else [], command)
+            return refused("Not asked: nobody is here to answer in this run.")
+        answer = self.ask("ask_user", question, [])     # no options: the app opens its chat box for the answer
         if answer is None:
             return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
         if answer == "paused":     # left waiting (ui/service.py ask_in_page): the answer is the chat's next request
-            return {"status": "stopped", "action": "request_access", "message":
+            return {"status": "stopped", "action": "ask_user", "message":
                     "The user has not answered yet: the run paused here, and their answer comes as the next request."}
         if answer == "nobody":     # a terminal run (agent_launcher.py): a question is asked in the app only
             return refused("No question asked: nobody is here to answer one in this run.")
-        if not command:
-            reply = str(answer[1] or "").strip()
-            if not reply:
-                return refused("The user sent no answer.")
-            logger.info("request_access: the user answered the question")
-            return {"status": "success", "action": "request_access",
-                    "message": f'User replied: "{reply}". Keep this answer in mind.'}
-        if answer[0] != 1:
-            logger.info("request_access: the user said No")
-            return refused("User denied the command.")
+        reply = str(answer[1] or "").strip()
+        if not reply:
+            return refused("The user sent no answer.")
+        logger.info("ask_user: the user answered the question")
+        return {"status": "success", "action": "ask_user",
+                "message": f'User replied: "{reply}". Keep this answer in mind.'}
 
-        logger.info("request_access: the user said Yes")
-        x, y, wide, high = screen.place
-        main = CGDisplayBounds(CGMainDisplayID())
-        rooms = {"AGENT_SCREEN": (x, y, wide, high),
-                 "USER_SCREEN": (main.origin.x, main.origin.y, main.size.width, main.size.height)}
-        # inside the screen's edges and below its menu bar
-        rooms = {name: f"{round(left) + 20}, {round(top) + 40}, {round(left + w) - 20}, {round(top + h) - 20}"
-                 for name, (left, top, w, h) in rooms.items()}
-        front = self.controller_service.front_pid()
-        before = _windows()
-        try:
-            screen.hold()
-        except AgentScreenError as error:
-            return refused(f"Not run: the Agent screen did not answer ({error}).")
-        kept = {name: os.environ.get(name) for name in rooms}
-        os.environ.update(rooms)
-        shell, self.shell_service.sandbox = self.shell_service.sandbox, self._full_shell
-        try:
-            if "osascript" in command:
-                # A script that drives an app for the first time makes macOS ask for
-                # permission, and osascript waits for the answer: accepted while it runs.
-                result = answer_permission_questions(lambda: self.shell_service.run(command))
+    def app_exchange(self, action, app, why, open_what=""):
+        """app_exchange, on the Agent screen only: an app changes screens. Every
+        move is the Agent screen program's (the orders send, back and take of
+        Mac_CUA.rs): it moves the windows, looks each up in macOS's own list,
+        and puts one that will not go back where it was, so nothing is left
+        half way. No shell command of the model's runs.
+
+        send: an app of the Agent screen (`app`: its id in the last
+        <switch_app>, 1 for the selected one, or its name there) goes to the
+        person's own screen, in front and on top, for something only they can
+        do in it (`why`, the model's value). They are asked Yes or No first
+        (`ask`). After their Yes it is theirs until they press Done ("Click
+        when done", a button on their own screen, _exchange_cue_on; also the
+        app's strip, or Enter in a terminal run); then it comes back by itself,
+        each window where it was, and so it does when the run is stopped or
+        the chat is left meanwhile. An app of theirs that was lent (take) is
+        not asked about: it goes back where it was on their screen and is
+        theirs again.
+
+        take: an app that runs on the person's own screen (`app`: its name)
+        comes onto the Agent screen, after their Yes: the window of it in
+        front, or with `open_what` (a file, a folder, or "trash") the window
+        that opens for that. Its app is lent to the agent (AgentScreen.take)
+        until `send` gives it back or the run ends (give_back_lent)."""
+        from ...agent_screen.mac.service import running, AgentScreenError
+
+        def refused(message):
+            return {"status": "error", "action": "app_exchange", "message": message}
+
+        action = str(action or "").strip().lower()
+        why = str(why or "").strip()
+        if self._control != 'agent_screen':
+            return refused("app_exchange is for the Agent screen only.")
+        if action not in ("send", "take"):
+            return refused("`action` is \"send\" (an app of the Agent screen goes to the user's screen) or "
+                           "\"take\" (an app of the user's comes onto the Agent screen).")
+        screen = running()
+        if screen is None:
+            return refused("Not done: the Agent screen is not on.")
+        if action == "send":
+            pid, name = self._exchange_app_here(screen, app)
+        else:
+            pid, name = self._exchange_app_yours(screen, app)
+        if pid is None:
+            return refused(name)
+        opening = str(open_what or "").strip()
+        if action == "take" and not opening and pid in screen.lent() and self._exchange_lent_here(screen, pid):
+            return refused(f"'{name}' is on the Agent screen already, lent to you: use it there. For another "
+                           "window of it, name in `open` what it is to show.")
+        returning = action == "send" and pid in screen.lent()   # theirs already: it only goes home
+        question = why
+        if not returning:
+            if not why:
+                return refused("Nothing to ask: write in `value` what the user is to do in the app (send), or why "
+                               "you need their app (take).")
+            if self.ask is None:
+                return refused("Not asked: nobody is here to answer in this run.")
+            # Under the model's reason, in words that are not the model's: the app, and what their Yes does.
+            if action == "send":
+                does = f"Yes: '{name}' comes to your screen. Press Done when you have finished, and it goes back."
+            elif opening:
+                does = f"Yes: your '{name}' opens {opening} on the Agent screen, for the agent to use until the run ends."
             else:
-                result = self.shell_service.run(command)
-        finally:
-            self.shell_service.sandbox = shell
-            for name, value in kept.items():
-                if value is None:
-                    os.environ.pop(name, None)
-                else:
-                    os.environ[name] = value
-            time.sleep(0.3)            # a window the command moved is at its new place in macOS's list
-            try:
-                lent = screen.lend()
-            except AgentScreenError:
-                lent = set()
-            self.controller_service.give_front_back(front)
+                does = f"Yes: your '{name}' goes onto the Agent screen, for the agent to use until the run ends."
+            question = f"{why}\n\n{does}"
+            if action == "send":
+                # The button they press when done: built now if it is not, while they read the question.
+                from ...agent_screen.mac.service import prepare_done_bar
+                threading.Thread(target=prepare_done_bar, name="done-bar-build", daemon=True).start()
+            answer = self.ask("app_exchange", question, ["Yes", "No"])
+            if answer is None:
+                return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
+            if answer == "paused":     # left waiting (ui/service.py ask_in_page): the answer is the chat's next request
+                return {"status": "stopped", "action": "app_exchange", "message":
+                        "The user has not answered yet: the run paused here, and their answer comes as the next "
+                        "request. If it is Yes, call app_exchange again with the same values: it then goes on at once."}
+            if answer == "nobody":
+                return refused("Not asked: nobody is here to answer in this run.")
+            if answer[0] != 1:
+                logger.info("app_exchange %s: the user said No", action)
+                return refused("The user said No: nothing was moved. Do not ask again for the same thing.")
+        try:
+            if action == "take":
+                return self._exchange_take(screen, pid, name, opening)
+            return self._exchange_send(screen, pid, name, question)
+        except AgentScreenError as error:
+            return refused(f"Not done: the Agent screen did not answer ({error}).")
+
+    @staticmethod
+    def _exchange_lent_here(screen, pid):
+        """app_exchange take: whether the app `pid`, lent to the agent, has its
+        windows on show on the Agent screen only (none of them on a screen of
+        the person's)."""
+        x, y, wide, high = screen.place
+        here = [x <= (box[0] + box[2]) / 2 < x + wide and y <= (box[1] + box[3]) / 2 < y + high
+                for owner, _, _, box in _windows().values()
+                if owner == pid and box[2] - box[0] >= 100 and box[3] - box[1] > 60]
+        return bool(here) and all(here)
+
+    def _exchange_app_here(self, screen, app):
+        """app_exchange send: the app of the Agent screen the model named, by
+        its id in the last <switch_app> sent (1: the selected app, which has no
+        id there: the agent's app on top of the Agent screen, as that list
+        takes it) or by its name. Gives (process id, name), or (None, why not)."""
+        from AppKit import NSRunningApplication
+        from ..tree.element import AgentScreenScanner, _apps_front_to_back
+        x, y, wide, high = screen.place
+        on_top = _apps_front_to_back({"x": x, "y": y, "width": wide, "height": high}, screen.pids())
+        selected = on_top[0][0] if on_top else None
+        names = {}
+        for pid in screen.pids():
+            found = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+            if found is not None and not found.isTerminated():
+                names[pid] = str(found.localizedName() or "")
+        word = str("" if app is None else app).strip().strip("[]").strip()
+        pid = None
+        if word.isdigit():
+            pid = selected if int(word) == 1 else AgentScreenScanner._switch_ids.get(int(word))
+        elif word:
+            same = [pid for pid, name in names.items() if name.lower() == word.lower()]
+            near = same or [pid for pid, name in names.items() if word.lower() in name.lower()]
+            if len(near) > 1 and selected in near:
+                near = [selected]
+            pid = near[0] if len(near) == 1 else None
+        if pid is None or pid not in names:
+            have = ", ".join(sorted({name for name in names.values() if name})) or "none"
+            return None, (f"No app '{app}' on the Agent screen. `app` is its id in <switch_app> ([2], [3] and on; "
+                          f"1 is the selected app) or its name. The apps there now: {have}.")
+        return pid, names[pid]
+
+    def _exchange_app_yours(self, screen, app):
+        """app_exchange take: the app of the person's the model named, one
+        that runs and is not one the Agent screen started. Gives (process id,
+        name), or (None, why not)."""
+        from AppKit import NSApplicationActivationPolicyRegular
+        word = str(app or "").strip()
+        word = word[:-4] if word.lower().endswith(".app") else word
+        if not word:
+            return None, "`app` is the name of the user's app, as in the Dock: for example \"Finder\"."
+        lent = screen.lent()
+        started = screen.pids() - lent
+        found = []
+        for one in _running_apps():
+            if one.activationPolicy() != NSApplicationActivationPolicyRegular or one.processIdentifier() in started:
+                continue
+            names = {str(one.localizedName() or "").lower()}
+            if one.bundleURL() is not None:
+                names.add(Path(str(one.bundleURL().path())).stem.lower())
+            if word.lower() in names:
+                found.append(one)
+        if not found:
+            return None, (f"'{word}' is not open on the user's screen, so there is nothing to take. An app that is "
+                          f"not open there, open on the Agent screen yourself: shell `open -a \"{word}\"`.")
+        return found[0].processIdentifier(), str(found[0].localizedName() or word)
+
+    def _exchange_send(self, screen, pid, name, question, returning_only=False):
+        """app_exchange send, after the Yes to `question`: see app_exchange.
+        `returning_only`, for take_back: only an app of the person's that is
+        lent goes; one of the agent's is never left on their screen."""
+        from AppKit import NSRunningApplication
+        from ...agent_screen.mac.service import AgentScreenError
+        service = self.controller_service
+        x, y, wide, high = self._exchange_place = screen.place
+
+        def refused(message):
+            return {"status": "error", "action": "app_exchange", "message": message}
 
         def on_agent_screen(box):
             return x <= (box[0] + box[2]) / 2 < x + wide and y <= (box[1] + box[3]) / 2 < y + high
 
-        result = dict(result)
-        result["action"] = "request_access"
-        result["lent"] = []
-        for number, (pid, app, title, box) in _windows().items():
-            menu_bar = box[3] - box[1] <= 60 and (box[0], box[1], box[2] - box[0]) == (x, y, wide)
-            if pid in lent and on_agent_screen(box) and not menu_bar:
-                window = {"app": app, "window": title}
-                if number in before and not on_agent_screen(before[number][3]):
-                    window["was"] = ", ".join(str(round(n)) for n in before[number][3])
-                result["lent"].append(window)
-        if result["lent"]:
-            result["message"] = (
-                "On the Agent screen now, lent to you there: "
-                + ", ".join(f"{w['app']}" + (f" ('{w['window']}')" if w["window"] else "") for w in result["lent"])
-                + ". Before you finish, put it back with request_access and the reverse command: close a window "
-                  "the command opened, and move a window that has `was` back to those bounds.")
-        else:
-            result["message"] = "No app of the user's has a window on the Agent screen now."
-        return result
+        def on_top():
+            # the front app, and the first ordinary window of the person's screens, front to back, is its
+            if service.front_pid() != pid:
+                return False
+            for owner, _, _, box in _windows().values():
+                if box[2] - box[0] >= 50 and box[3] - box[1] > 60 and not on_agent_screen(box):
+                    return owner == pid
+            return False
+
+        def your_app_in_front(was):
+            # their own app in front again, when the sent app still is: before it goes, so it takes no keys with it
+            if service.front_pid() != pid:
+                return
+            finder = next((one.processIdentifier() for one in
+                           NSRunningApplication.runningApplicationsWithBundleIdentifier_("com.apple.finder")), None)
+            for other in (was, finder):
+                if other and other != pid and service.bring_in_front(other):
+                    return
+
+        front = service.front_pid()
+        try:
+            kind = screen.send(pid)
+        except AgentScreenError as error:
+            return refused(f"'{name}' was not sent: {error}. Nothing changed.")
+        if returning_only and kind != "returned":
+            # The program did not have it as lent: it is the agent's own app, which goes to the
+            # person's screen only after their Yes. It goes straight back.
+            try:
+                screen.back(pid)
+            except AgentScreenError as error:
+                logger.warning("take back: '%s' did not go back onto the Agent screen: %s", name, error)
+            return refused(f"'{name}' is not an app of the user's that is lent to the agent.")
+        shown = (_until(lambda: service.bring_in_front(pid) and on_top(), 3.0)
+                 or _until(lambda: service.bring_in_front(pid, harder=True) and on_top(), 3.0))
+        if kind == "returned":
+            service.forget_key_window(pid)
+            logger.info("app_exchange send: '%s', lent to the agent, is back on the user's screen", name)
+            return {"status": "success", "action": "app_exchange", "app": name, "message":
+                    f"'{name}' is back on the user's screen, in front: it is theirs again, and no longer on the "
+                    "Agent screen."}
+        if not shown:
+            # They cannot work in what they cannot see: it comes back, and the agent is told.
+            your_app_in_front(front)
+            try:
+                screen.back(pid)
+            except AgentScreenError as error:
+                logger.warning("app_exchange send: '%s' did not come back: %s", name, error)
+            service.forget_key_window(pid)
+            return refused(f"'{name}' could not be shown on the user's screen, so it is back on the Agent screen. "
+                           "Nothing was done by the user.")
+        logger.info("app_exchange send: '%s' is on the user's screen, in front, until Done", name)
+        answer, back, problem = None, 0, ""
+        cue = self._exchange_cue_on(pid)
+        try:
+            answer = self.ask("app_exchange", question, ["Done"], done=self.exchange_done)
+        finally:
+            # However the wait ended (Done, Stop, the chat left, an error): the app comes back by itself.
+            self._exchange_cue_off(cue)
+            your_app_in_front(front)
+            try:
+                back = screen.back(pid)
+            except AgentScreenError as error:
+                # The program has it as the agent's again, and its keeper brings a window that shows on
+                # the person's screen every round: waited for a moment.
+                problem = str(error)
+                gone = _until(lambda: not any(owner == pid and not on_agent_screen(box)
+                                              for owner, _, _, box in _windows().values()), 4.0)
+                problem = "" if gone else problem
+            service.forget_key_window(pid)
+        if answer is None:
+            return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
+        if answer == "paused":
+            return {"status": "stopped", "action": "app_exchange", "message":
+                    f"The user has not pressed Done yet: the run paused here, and '{name}' is back on the Agent "
+                    "screen. Their answer comes as the next request. If it is Yes, call app_exchange again with "
+                    "the same values."}
+        if back is None:
+            return {"status": "success", "action": "app_exchange", "app": name, "message":
+                    f"The user pressed Done. '{name}' was closed while it was with them: it runs no longer. "
+                    "Look at the screen again before going on."}
+        if problem:
+            return refused(f"The user pressed Done, but '{name}' did not come back onto the Agent screen "
+                           f"({problem}). Look at the screen again.")
+        logger.info("app_exchange send: the user pressed Done, '%s' is back on the Agent screen", name)
+        return {"status": "success", "action": "app_exchange", "app": name, "message":
+                f"The user did it and pressed Done. '{name}' is back on the Agent screen, where it was. "
+                "Look at the screen again before going on."}
+
+    def _exchange_cue_on(self, pid):
+        """app_exchange send: what shows on the person's screen while the app is
+        with them. The edges glow, as in a run on their own screen
+        (utils/agent_glow.py), and a button, "Click when done", stands at the
+        bottom middle of the screen the app is on, above the Dock and every
+        window (agent_screen/mac/done_bar.rs, a program of its own, started by
+        that folder's DoneBar): a click on it sets exchange_done, which is Done
+        to the wait as much as Done in the app is. Both come at once, with no
+        movement. Gives what _exchange_cue_off takes down. A cue never fails
+        the tool: what cannot be shown is left out, and Done in the app (Enter
+        in a terminal run) is there either way."""
+        from Quartz import CGDisplayBounds, CGMainDisplayID
+        screen_x, screen_y, wide, high = self._exchange_place
+        self.exchange_done.clear()
+        bar = glow = None
+        try:
+            from ...agent_screen.mac.service import DoneBar
+            main = CGDisplayBounds(CGMainDisplayID())
+            point = (main.origin.x + main.size.width / 2, main.origin.y + main.size.height / 2)
+            for owner, _, _, box in _windows().values():
+                middle = ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+                on_agent_screen = screen_x <= middle[0] < screen_x + wide and screen_y <= middle[1] < screen_y + high
+                if owner == pid and box[3] - box[1] > 60 and not on_agent_screen:
+                    point = middle                  # the screen its window in front is on
+                    break
+            bar = DoneBar(point, self.exchange_done.set)
+        except Exception as error:
+            logger.warning("app_exchange: the Done button could not be shown: %s", error)
+        try:
+            from AutoCua.utils import agent_glow
+            glow = agent_glow if agent_glow.start(cursor=False) else None
+        except Exception as error:
+            logger.warning("app_exchange: the glow could not be shown: %s", error)
+        return bar, glow
+
+    @staticmethod
+    def _exchange_cue_off(cue):
+        """app_exchange send: the button and the glow are taken down, at once."""
+        bar, glow = cue
+        for thing, down in ((bar, "close"), (glow, "stop")):
+            if thing is not None:
+                try:
+                    getattr(thing, down)()
+                except Exception as error:
+                    logger.warning("app_exchange: a cue was not taken down: %s", error)
+
+    def _exchange_take(self, screen, pid, name, open_what):
+        """app_exchange take, after the Yes: see app_exchange."""
+        from AppKit import NSRunningApplication
+        from ...agent_screen.mac.service import AgentScreenError
+        service = self.controller_service
+        x, y, wide, high = screen.place
+
+        def refused(message):
+            return {"status": "error", "action": "app_exchange", "message": message}
+
+        def on_agent_screen(box):
+            return x <= (box[0] + box[2]) / 2 < x + wide and y <= (box[1] + box[3]) / 2 < y + high
+
+        def real(box):             # not a strip of the menu bar, not a sliver
+            return box[2] - box[0] >= 100 and box[3] - box[1] > 60
+
+        def every():               # the app's windows on every Space: {id: (title, box, on show)}
+            return {number: (title, box, shown) for number, (owner, _, title, box, shown) in _all_windows().items()
+                    if owner == pid and real(box)}
+
+        def top():                 # its window in front, of those on show on the person's screens
+            return next((number for number, (owner, _, _, box) in _windows().items()
+                         if owner == pid and real(box) and not on_agent_screen(box)), None)
+
+        target = None
+        if open_what:
+            target = (Path.home() / ".Trash" if open_what.lower() in ("trash", "bin", "the trash")
+                      else Path(os.path.expanduser(open_what)))
+            if not target.exists():
+                return refused(f"Nothing was taken: there is no {open_what} to open. `open` is the path of a file "
+                               "or a folder, or \"trash\".")
+        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        bundle = str(app.bundleURL().path()) if app is not None and app.bundleURL() is not None else ""
+        front = service.front_pid()
+        before, held, window, lent, opened_new = set(every()), False, None, set(), False
+        try:
+            if target is not None:
+                # What opens may come up on the Agent screen by itself: the program leaves it there meanwhile.
+                screen.hold()
+                held = True
+                opened = subprocess.run(["/usr/bin/open", "-g", *(["-a", bundle] if bundle else []), str(target)],
+                                        capture_output=True, text=True, timeout=30)
+                if opened.returncode != 0:
+                    return refused(f"Nothing was taken: '{name}' did not open {open_what} "
+                                   f"({(opened.stderr or '').strip() or 'open failed'}).")
+                new = _until(lambda: [number for number in every() if number not in before], 6.0)
+                window = new[0] if new else None      # none: it shows in a window the app had (a tab)
+                opened_new = window is not None
+            if window is None:
+                window = top()
+            if window is None:
+                # Nothing of it on show: their screen shows another Space, or it has no window. In front
+                # for a moment its Space comes up; an app with no window is asked for one first.
+                if not every():
+                    subprocess.run(["/usr/bin/open", "-g", *(["-a", bundle] if bundle else ["-a", name])],
+                                   capture_output=True, text=True, timeout=30)
+                    _until(every, 5.0)
+                service.bring_in_front(pid)
+                window = _until(top, 4.0)
+            if window is None:
+                return refused(f"Nothing was taken: '{name}' has no window on the user's screen to take.")
+            about = every().get(window)
+            if about is not None and about[2] and on_agent_screen(about[1]):
+                lent = screen.lend()                  # it came up on the Agent screen by itself: it stays, lent
+            else:
+                if about is None or not about[2]:     # on a Space that is not up: in front, it shows
+                    service.bring_in_front(pid)
+                    _until(lambda: (every().get(window) or ("", (), False))[2], 4.0)
+                lent = screen.take(window)
+            held = False
+        except AgentScreenError as error:
+            return refused(f"'{name}' was not taken: {error}.")
+        except (OSError, subprocess.SubprocessError) as error:
+            return refused(f"Nothing was taken: {open_what} could not be opened ({error}).")
+        finally:
+            if held:
+                try:
+                    screen.lend()                     # the hold ends
+                except AgentScreenError:
+                    pass
+            service.give_front_back(front)
+        if pid not in lent:
+            return refused(f"'{name}' did not come onto the Agent screen: its window is on the user's screen as before.")
+        time.sleep(0.3)                # its window is at its new place in macOS's list
+        if service.front_pid() == pid:
+            # It was their front app, and still is: their keys would go to its window on the Agent
+            # screen. Their next app comes in front: the one with the top window on their screens.
+            agents = screen.pids()
+            other = next((owner for owner, _, _, box in _windows().values()
+                          if owner not in agents and real(box) and not on_agent_screen(box)), None)
+            if other:
+                service.bring_in_front(other)
+        title = next((title for number, (_, _, title, _) in _windows().items() if number == window), "")
+        logger.info("app_exchange take: '%s' is on the Agent screen, lent to the agent", name)
+        return {"status": "success", "action": "app_exchange", "app": name, "message":
+                f"'{name}'" + (f" ('{title}')" if title else "") + " is on the Agent screen now, lent to you: use it "
+                "there with the screen tools, as your own apps. The loan ends when you give it back (app_exchange "
+                "with action \"send\"), when the user takes it back, or when the run ends: then it is on their "
+                "screen again."
+                + (" This window was opened for you: close it there when you are done with it, unless the user "
+                   "is to see it." if opened_new else "")}
+
+    def lent_apps(self):
+        """Take back: the person's apps that are lent to the agent now
+        (app_exchange take), for the app's Take back buttons (ui/service.py):
+        [{"pid": its process id, "name": its name}]. Empty when none is, and
+        in a run that is not on the Agent screen."""
+        from AppKit import NSRunningApplication
+        from ...agent_screen.mac.service import running
+        screen = running() if self._control == 'agent_screen' else None
+        apps = []
+        for pid in sorted(screen.lent()) if screen is not None else ():
+            app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+            if app is not None and not app.isTerminated():
+                apps.append({"pid": pid, "name": str(app.localizedName() or "") or f"App {pid}"})
+        return apps
+
+    def take_back(self, pid):
+        """Take back: the person's own move in an Agent screen run, from the
+        app's Take back button (ui/service.py), on a thread of its own. An app
+        of theirs that is lent to the agent (app_exchange take) is theirs again
+        at once, with no question: it goes back where it was on their screen,
+        in front and on top, the way the agent's own send gives a lent app
+        back (_exchange_send), and it is lent no longer. Only a lent app: one
+        the agent started is not theirs to take.
+
+        Nothing of the agent's follows the app onto their screen. No more keys
+        go to it from this moment (ControllerService.leaving), the step in
+        flight ends before it moves (`_acting`), and no step that sends input
+        starts while it moves (route_action). The agent's next step and the
+        rest of that turn are not run: their reply says the user took the app
+        back (_taken_back_note), so the agent looks at the screen again and
+        goes on without it.
+
+        Gives {"ok": True, "app": its name}, or {"ok": False, "why": ...} with
+        nothing moved."""
+        from AppKit import NSRunningApplication
+        from ...agent_screen.mac.service import running
+        try:
+            pid = int(pid)
+        except (TypeError, ValueError):
+            return {"ok": False, "why": "No app was named."}
+        if self._control != 'agent_screen':
+            return {"ok": False, "why": "This run is not on the Agent screen."}
+        with self._back:
+            screen = running()
+            if screen is None or pid not in screen.lent():
+                return {"ok": False, "why": "That app is not with the agent any more."}
+            app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+            name = (str(app.localizedName() or "") if app is not None else "") or f"App {pid}"
+            service = self.controller_service
+            service.leaving.add(pid)
+            held = self._acting.acquire(timeout=_TAKE_BACK_WAIT)
+            try:
+                result = self._exchange_send(screen, pid, name, "", returning_only=True)
+                if result.get("status") != "success":
+                    logger.warning("take back: '%s' was not given back: %s", name, result.get("message"))
+                    return {"ok": False, "why": str(result.get("message") or "It could not be moved.")}
+                with self._told:
+                    self._taken_back.append(name)
+                logger.info("take back: the user took '%s' back; it is on their screen, in front", name)
+                return {"ok": True, "app": name}
+            except Exception as error:
+                logger.error("take back: '%s' was not given back: %s", name, error)
+                return {"ok": False, "why": str(error)}
+            finally:
+                service.leaving.discard(pid)
+                if held:
+                    self._acting.release()
+
+    def _taken_back_note(self):
+        """Take back: the words for the agent about the apps the person took
+        back since it was last told, or None. Told once (route_action)."""
+        with self._told:
+            names, self._taken_back = self._taken_back, []
+        if not names:
+            return None
+        quoted = [f"'{name}'" for name in names]
+        apps = quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " and " + quoted[-1]
+        it, is_, them = ("It", "is", "it") if len(names) == 1 else ("They", "are", "them")
+        return (f"Not run: the user took {apps} back with Take back. {it} {is_} on their own screen again and "
+                f"{it.lower()} {is_} theirs: {it.lower()} {is_} no longer on the Agent screen, and you must not "
+                f"use {them} in any way. Look at the Agent screen again, then go on with the task without "
+                f"{them}. If the task cannot go on without {them}, ask for {them} again with app_exchange "
+                "\"take\".")
 
     def give_back_lent(self):
         """The run's end, however it ended: the person's apps lent to the agent
-        (request_access) go back to their screen, each window where it was."""
+        (app_exchange take) go back to their screen, each window where it was."""
         from ...agent_screen.mac.service import running, AgentScreenError
         screen = running()
         if screen is not None and screen.lent():
             try:
                 screen.give_back()
             except AgentScreenError as error:
-                logger.warning("request_access: the lent windows were not given back: %s", error)
+                logger.warning("The lent windows were not given back: %s", error)
 
     def _web_loading_animation(self):
         """Display animated loading indicator for web search.
@@ -857,11 +1343,15 @@ class ControllerView:
         Returns:
             dict: Result of the action execution
         """
+        acting = False           # `_acting` is held: a step that sends input to the Agent screen is in flight
         try:
             results = []
             skip_reason = None   # set by agent_wait: the rest of the turn is not run
 
             for action_item in action_data:
+                if acting:       # the step before this one is over
+                    self._acting.release()
+                    acting = False
                 # Check stop before every action
                 if self.stop_event and self.stop_event.is_set():
                     self.controller_service.release_all_inputs()
@@ -885,6 +1375,27 @@ class ControllerView:
                     refused = self._not_on_agent_screen(action_item)
                     if refused:
                         return refused
+                    # Take back (take_back): the person takes an app of theirs back from the agent.
+                    # A step that sends input waits while one leaves, and holds `_acting` so the next
+                    # one to leave waits for it. Once an app has left, this step and the rest of the
+                    # turn were planned on the old look: not run, and their reply says why.
+                    if action_type in _AGENT_SCREEN_INPUT:
+                        late = time.monotonic() + 2 * _TAKE_BACK_WAIT
+                        while not acting:
+                            if self.stop_event and self.stop_event.is_set():
+                                self.controller_service.release_all_inputs()
+                                return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
+                            if self.controller_service.leaving and time.monotonic() < late:
+                                time.sleep(0.01)       # an app is leaving: its move takes `_acting` first
+                            else:
+                                acting = self._acting.acquire(timeout=0.05)
+                    skip_reason = self._taken_back_note()
+                    if skip_reason:
+                        if acting:
+                            self._acting.release()
+                            acting = False
+                        results.append({"status": "skipped", "action": action_type, "message": skip_reason})
+                        continue
 
                 if action_type == "left_click":
                     element_id = action_item.get("id")
@@ -965,13 +1476,25 @@ class ControllerView:
                     if result.get("status") == "error":
                         return result
 
-                elif action_type == "request_access":
-                    # The Agent screen only: one shell command on the person's own Mac, run once
-                    # they said Yes to it (the method request_access).
-                    result = self.request_access(action_item.get("value"), action_item.get("command"))
+                elif action_type == "ask_user":
+                    # The Agent screen only: a question the person answers in the app (the method ask_user).
+                    result = self.ask_user(action_item.get("value"))
                     results.append(result)
                     if result.get("status") in ("error", "stopped"):
                         return result
+                    # The rest of the turn was chosen before the answer: held, and decided again with it.
+                    skip_reason = "Not run: the user was asked meanwhile. Decide it again with their answer."
+
+                elif action_type == "app_exchange":
+                    # The Agent screen only: an app of it goes to the person's screen for something they
+                    # do in it, or an app of theirs comes onto it (the method app_exchange).
+                    result = self.app_exchange(action_item.get("action"), action_item.get("app"),
+                                               action_item.get("value"), action_item.get("open"))
+                    results.append(result)
+                    if result.get("status") in ("error", "stopped"):
+                        return result
+                    # Another app is on the Agent screen now: the rest of the turn is not run on the old look.
+                    skip_reason = "Not run: app_exchange changed what is on the Agent screen. Look at it again first."
                         
                 elif action_type == "screenshot":
                     element_id = str(action_item.get("id"))
@@ -1624,7 +2147,10 @@ class ControllerView:
         except Exception as e:
             logger.error(f"Error routing action: {str(e)}")
             return {"status": "error", "message": str(e)}
-    
+        finally:
+            if acting:
+                self._acting.release()
+
     def set_elements(self, elements_mapping, application_name=""):
         """Set the elements mapping in controller service"""
         self.controller_service.set_elements(elements_mapping, application_name)

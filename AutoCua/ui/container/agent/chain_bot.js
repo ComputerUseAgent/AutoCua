@@ -9,11 +9,13 @@
 // beside a Computer use run's video with the reply under it. It blinks now and then
 // like the bot pages (bot_blink.js). The container makes room on its left
 // from the moment the task is sent (reserve), so nothing jumps. In a fresh
-// chat this bot already stands on the chat box (chat_input/mode_bot.js):
-// then it comes over to its place from there itself.
+// chat the mode's bot stands out by the left bar (chat_input/mode_bot.js):
+// then that one goes back behind the bar, and this one comes in here, in its
+// place, the way that one came out: from its left, with the same fade, small
+// (owner, 2026-12-16: no flight from there over to here).
 //   window.chainBot.reserve()     a run's task was sent: room on the left
 //   window.chainBot.enter(kind, after)   the run started: 'computer', 'browser',
-//                                 'mobile'; the chat box's bot flies over once
+//                                 'mobile'; in a fresh chat it comes in once
 //                                 `after` (a promise, or null: at once) is done
 //   window.chainBot.toReply()     the run ended: to its place beside the reply
 //   window.chainBot.stop()        back to the plain container (resetChatUi)
@@ -26,7 +28,8 @@
     var EASE_EXPO = 'cubic-bezier(0.87, 0, 0.13, 1)';    // the splash's "inOutExpo"
 
     var flight = null;
-    var hand = 0;                 // each run's own: a stopped run's bot never takes over
+    var slide = null, fade = null;   // its way in (mode_bot.js comeIn), while that runs
+    var hand = 0;                 // each run's own: a stopped run's bot never comes in
 
     function parts() {
         var turn = document.getElementById('liveTurn');
@@ -46,10 +49,22 @@
         return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     }
 
+    // In its place as it is laid out: its way in, if that still runs, is
+    // over. Its move only, when it moves on from where it is (dock): its
+    // fade goes on, so it is never there all at once.
+    function here(moveOnly) {
+        if (slide) slide.cancel();
+        slide = null;
+        if (moveOnly) return;
+        if (fade) fade.cancel();
+        fade = null;
+    }
+
     // To where it is laid out now, by transform alone, from where it was.
     function dock(p, from) {
         if (flight) flight.cancel();
         flight = null;
+        here(true);
         var to = p.bot.getBoundingClientRect();
         if (reduced() || !from.height || !to.height) return;
         flight = p.bot.animate([
@@ -66,10 +81,11 @@
         enter: function (kind, after) {
             var p = parts();
             if (!p) return;
-            // The chat box's bot is on its way here already (a second start
-            // answer, a stopped run's late one): it lands as this run's bot.
+            // The mode's bot is handing over to it already (a second start
+            // answer, a stopped run's late one): it comes in as this run's bot.
             if (p.bot.classList.contains('cb-wait')) return;
             if (flight) flight.cancel();
+            here();
             var mine = ++hand;
             var img = BOTS[kind] || BOTS.computer;
             var files = [img, img + '-eyes', img + '-shine'];
@@ -81,35 +97,33 @@
             p.eyes.style.removeProperty('transform');
             p.turn.classList.add('cb-room', 'cb-on');
             p.bot.classList.add('docked');
-            // It stands on the chat box already: it comes over itself, unseen
-            // here until it lands (and on from there if the place moved).
+            // A fresh chat's bot stands out by the left bar: that one goes
+            // back behind the bar, and this one, unseen till then, comes in
+            // here from its left, as that one came out (mode_bot.js).
             if (window.modeBot && window.modeBot.ready(kind)) {
                 p.bot.classList.add('cb-wait');
-                window.modeBot.flyTo(p.bot, function (at) {
+                window.modeBot.handOver(function () {
                     if (mine !== hand) return;
                     p.bot.classList.remove('cb-wait');
-                    var now = p.bot.getBoundingClientRect();
-                    if (Math.abs(now.left - at.left) > 2 || Math.abs(now.top - at.top) > 2) dock(p, at);
+                    var came = window.modeBot.comeIn(p.bot);
+                    slide = came[0] || null;
+                    fade = came[1] || null;
                 }, after);
             }
         },
         // The run ended (run_reply.js): called before its reply comes in (a
-        // Browser or iOS screen box goes), the function it gives back after
-        // (with how far the chat is about to glide up to the reply's end).
+        // Browser or iOS screen box goes), the function it gives back after.
         // The bot stays, or goes from where it was to its place: one bot,
         // nothing jumps.
         toReply: function () {
             var turn = document.getElementById('liveTurn');
             if (!turn || !turn.classList.contains('cb-on')) return null;
             var p = parts(), from = p.bot.getBoundingClientRect();
-            return function (by) {
+            return function () {
+                // Not in yet (the mode's bot has not handed over): it comes
+                // in at its place, wherever that is then.
+                if (p.bot.classList.contains('cb-wait')) return;
                 var now = p.bot.getBoundingClientRect();
-                // The chat box's bot is still on its way here: on to where this
-                // place will be once the chat has glided up by `by` to the reply.
-                if (p.bot.classList.contains('cb-wait')) {
-                    if (window.modeBot) window.modeBot.retarget(now, by || 0);
-                    return;
-                }
                 if (Math.abs(now.top - from.top) < 0.5 && Math.abs(now.left - from.left) < 0.5) return;   // it stays put
                 dock(p, from);
             };
@@ -118,6 +132,7 @@
             var p = parts();
             if (flight) flight.cancel();
             flight = null;
+            here();
             hand++;
             if (!p) return;
             p.turn.classList.remove('cb-room', 'cb-on');

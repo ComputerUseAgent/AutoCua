@@ -436,13 +436,46 @@ fn main_tools<'py>(
                 "Bring an app from <switch_app> on top, by its id there ([2], [3] and on); a minimized one is restored. That is all it does: it opens and closes nothing. To open an app, use `shell`.\n",
                 "    1. Example: switch_app {\"id\": 2}",
             ))))?,
-        tool("take_screen", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
-                "Agent screen only. Hand the Agent screen to the user for one thing you cannot do there yourself: your clicks or typing do not take (a canvas that ignores your typewrite, for one). The user sees `value` above the chat box with Yes and No. The run holds here, with no time limit, until they answer.\n",
-                "    1. Yes: the Agent screen opens big in the app, the user clicks and types on it, then presses Done. The reply says they are done: look at the screen again before going on.\n",
-                "    2. No: the reply says so. End with `done`: tell the user this cannot be done on the Agent screen, and recommend Full control (their own screen) for it, to avoid mistakes.\n",
-                "    3. `value`: Markdown, one short line: exactly what the user is to do there, in the screen's own names.\n",
-                "    4. A step of its own: no other action with it.\n",
-                "    5. Example: take_screen {\"value\": \"Please type your name in the white drawing box of the form, then press Done.\"}",
+        tool("push_screen", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
+                "Agent screen only. Ask the user to take the Agent screen and do one thing there with their own hands. The user sees `value` above the chat box with Yes and No. The run holds here, with no time limit, until they answer.\n",
+                "    1. When to ask:\n",
+                "      1. You are stuck: your clicks or typing change nothing on the screen (a canvas that ignores your typewrite, for one), and a different way changed nothing either: keys in place of the click, typewrite in place of input. Do not keep repeating it, and do not end the task over it: call push_screen.\n",
+                "      2. Only the user can do it, with their own hands: type a password that <user_request> does not give, pass a captcha.\n",
+                "      3. The user said they will do it themselves, in <user_request> or in their reply to ask_user (\"leave that to me\", \"I'll fill it in\"), and it is something on the Agent screen.\n",
+                "    2. Not for a missing detail: when you can do the step and only do not know what to put, ask with ask_user. A password is the one exception: never ask for one, hand the screen over.\n",
+                "    3. Yes: the user's own screen shows the Agent screen, they work there with their own mouse and keyboard, then click the white button at the bottom there. The reply says they handed it back: look at the screen again and check that it was done, do not redo what they did, and go on with the rest of <user_request>. When it was not done, call push_screen once more, saying what is still missing; when it is still not done after that, end with `done` saying what is left.\n",
+                "    4. No: the reply says so. End with `done`: tell the user this cannot be done on the Agent screen, and recommend Full control (their own screen) for it, to avoid mistakes.\n",
+                "    5. `value`: Markdown, one short line: why you ask (what stops you, or that they said they will do it), then exactly what the user is to do there, in the screen's own names. The app adds how to take the screen and hand it back: do not write that.\n",
+                "    6. A step of its own: no other action with it.\n",
+                "    7. Examples:\n",
+                "      1. push_screen {\"value\": \"My typing does not go into the white **Signature** box of the form. Please sign there.\"}\n",
+                "      2. push_screen {\"value\": \"**Outlook** asks for your password. Please sign in.\"}\n",
+                "      3. push_screen {\"value\": \"You said you will fill in the **Phone number** yourself. Please type it in the form.\"}",
+            ))))?,
+        tool("ask_user", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
+                "Agent screen only. Ask the user for something you need to know and cannot find out yourself. They answer in their own words. The run holds here, with no time limit, until they answer.\n",
+                "    1. The user sees `value` above the chat box and writes the answer there. Nothing runs. (When you need them to do something on the Agent screen themselves, not to tell you something, use push_screen.)\n",
+                "    2. When to ask: only for what blocks <user_request> and only the user can settle. You are not a chat bot.\n",
+                "      1. Something is missing that only they know: a required field of a form, or a step, needs a detail that neither <user_request> nor the screen gives (a name, a date, a code, which of several files). Never make one up: say what is missing and where, and ask what to put. Several missing at once (three fields of one form): ask for all of them in the one question. Never ask for a password: they type it themselves, on the screen you hand them with push_screen.\n",
+                "      2. A request that can be read more than one way, when the screen cannot settle it.\n",
+                "      3. Their yes to a step that cannot be undone (delete for good, send, pay) that <user_request> does not ask for: what it asks for, you do without asking.\n",
+                "      4. An app that `shell` says did not open here because it is open on the user's own screen: ask them to quit it there (from its icon by the clock too, when it stays there), so that you can start it here, or to do that step in it themselves on their own screen. Name the app and the step.\n",
+                "      5. An app that `shell` says cannot open here at all (a Store app): ask them to do that step in it themselves, on their own screen. Name the app and the step.\n",
+                "      6. Everything else you settle yourself, from the request and the screen, without asking. A field the form does not require, and that <user_request> gives nothing for: leave it empty, with no question and no guess. A choice that is yours to make (a file's name, where to save it): make it.\n",
+                "    3. Be specific: one question per call, with everything they need to answer it in one message, in the screen's own names and numbers. When you can see the likely answers, name them in the question.\n",
+                "    4. The reply is ground truth: \"User replied: ...\". It fills the gap and nothing more: go on with the same <user_request> from where you stopped. By what it says:\n",
+                "      1. To stop, or a No to a step you asked their yes for: do not do it, and end with `done`.\n",
+                "      2. To leave one thing out (leave a field empty, skip a file): leave it out and go on with the rest.\n",
+                "      3. To choose it yourself: choose. A value of your own is right only then.\n",
+                "      4. That they will do it themselves (\"leave that to me\", \"I'll fill it in\", \"let me do it\"): neither a stop nor a skip. When it is something on the Agent screen (a form open there), they want the screen for it: hand it to them with push_screen, its `value` exactly what they are to do there, in the screen's own names (the fields to fill). When it is a step in an app on their own screen (2.4, 2.5), there is nothing to hand over: leave that step to them, go on with the rest, and say in `done` what is left to them.\n",
+                "      5. No answer came (the reply says nobody is here to answer, or that the user sent none): do not ask again. Do what can still be done without it, and say in `done` what is missing.\n",
+                "    5. Never ask again about what is answered, nor the same thing in other words, and never a chain of guesses: when something is still open after the reply, settle it from the request and the screen, or end with `done` saying what is missing.\n",
+                "    6. A step of its own: no other action with it. Whatever else is in the same step is not run: decide it again with the answer.\n",
+                "    7. `value`: Markdown (the chat renders it), one short line: the question.\n",
+                "    8. Examples:\n",
+                "      1. ask_user {\"value\": \"You asked me to delete **the first file**. Do you mean **report.pdf**, first in the Recycle Bin, or **notes.txt**, first on the Desktop?\"}\n",
+                "      2. ask_user {\"value\": \"The form needs a **Phone number**, and your request does not give one. What should I put there?\"}\n",
+                "      3. ask_user {\"value\": \"The form needs a **Phone number** and a **Date of birth**, and your request gives neither. What should I put in each?\"}",
             ))))?,
         tool("wait", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "Pause execution to allow UI loading or to trigger a fresh screen scan.\n",
@@ -735,7 +768,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     // The tools of an Agent screen run alone: in a run on your own screen the
     // main driver takes them out of the tool list sent to the model and out of
     // the names it may call (computer/service.rs).
-    store(m, "AGENT_SCREEN_TOOLS", PyTuple::new(py, [intern!(py, "take_screen")])?.as_any())?;
+    store(m, "AGENT_SCREEN_TOOLS", PyTuple::new(py, [intern!(py, "push_screen"), intern!(py, "ask_user")])?.as_any())?;
 
     // def _main_tools(track: dict, notes: dict = None) -> list:
     define(m, "_main_tools", wrap_pyfunction!(main_tools, m)?)?;
@@ -765,7 +798,8 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
         ("scroll", display(py, &[("id", &zero), ("direction", intern!(py, "down").as_any())])?.as_any()),
         ("hotkey", display(py, &[("value", &empty)])?.as_any()),
         ("switch_app", display(py, &[("id", &zero)])?.as_any()),
-        ("take_screen", display(py, &[("value", &empty)])?.as_any()),
+        ("push_screen", display(py, &[("value", &empty)])?.as_any()),
+        ("ask_user", display(py, &[("value", &empty)])?.as_any()),
         ("wait", display(py, &[("value", &empty)])?.as_any()),
         ("scan", display(py, &[("value", &empty)])?.as_any()),
         ("web", display(py, &[("value", &empty)])?.as_any()),

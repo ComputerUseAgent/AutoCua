@@ -198,13 +198,15 @@
   .pick:has(> #model) { min-width: 0; }
   #model { max-width: 100%; }
   #model-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  /* Include tab (sidepanel.js), right of the Model button: the tab on show goes into the
-     AutoCua group for the agent. Off, as the Model button; on (the tab on show is in the
+  /* Include tab (sidepanel.js), on the right of the strip above the chat box, in the row
+     of the speed picker: the tab on show goes into the AutoCua group for the agent. Off, as the Model button; on (the tab on show is in the
      group) it is green, Tab included with a tick, and takes no clicks. Dimmed and still
-     while a task runs, as the Model button. Where its words do not fit, a narrow panel or
-     a long model name, it is its icon alone (.tight, sidepanel.js fitInclude), and the
-     model's name keeps its one line. */
+     while a task runs, as the Model button. Where its words do not fit, a narrow panel,
+     it is its icon alone (.tight, sidepanel.js fitInclude). In the strip it is as tall
+     as the picker's row and stands just right of the row that is on. While the picker
+     is open it is hidden: it is back when the picker folds. */
   .include { display: inline-flex; align-items: center; gap: 5px; flex: 0 100 auto; min-width: 29px; height: 30px; padding: 0 8px 0 6px; border: 0; border-radius: 10px; background: transparent; color: var(--ink); font: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; cursor: pointer; user-select: none; transition: background-color 0.2s ease, color 0.2s ease, opacity 0.25s ease; }
+  .pick-row .include { height: calc(var(--row) - 4px); margin: 2px 0 2px 4px; border-radius: 8px; }
   .include span { overflow: hidden; }
   .include.tight { gap: 0; padding: 0 7px; }
   .include.tight span { display: none; }
@@ -217,7 +219,8 @@
   .include.done svg { color: #1d9e75; }
   .include.popped svg { animation: pickPop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1); }
   .include:disabled { cursor: default; pointer-events: none; }
-  .include:disabled:not(.done), form.agent-active .include { opacity: 0.45; pointer-events: none; }
+  .include:disabled:not(.done), .strip.active .include { opacity: 0.45; pointer-events: none; }
+  .strip.open .pick-row .include, .strip.open .pick-row .include:disabled { opacity: 0; pointer-events: none; }
   /* The orbs, the desktop app's own: the grey send orb (send_button.html) and, while a
      task runs, the glowing stop orb (pc_button.html), overlaid on one slot and
      crossfaded, so the one round shape reads as one orb changing. Their frames are big
@@ -383,6 +386,7 @@
       <button class="pick-option selected" data-value="quality" role="menuitemradio" aria-checked="true" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="spark" d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/><path d="M4 17v2"/><path d="M5 18H3"/></svg><span>Quality</span><span class="pick-mark" aria-hidden="true"><svg class="pick-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg><svg class="pick-tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg></span></button>
       <button class="pick-option" data-value="fast" role="menuitemradio" aria-checked="false" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon class="bolt" points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>Fast</span><span class="pick-mark" aria-hidden="true"><svg class="pick-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg><svg class="pick-tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg></span></button>
     </div>
+    <button class="include" id="include" type="button" title="Put this tab in the AutoCua group: the agent works in it from your next task"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path class="include-plus" d="M12 12v5M9.5 14.5h5"/><path class="include-tick" d="M9 14.5l2 2 4-4"/></svg><span>Include tab</span></button>
   </div>
 </div>
 <form id="composer">
@@ -400,7 +404,6 @@
       <button class="model think" id="think" type="button" aria-haspopup="listbox" aria-label="Thinking level"><svg class="think-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg><span id="think-name">Thinking</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg></button>
       <div class="menu up" id="think-menu" role="listbox" hidden></div>
     </div>
-    <button class="include" id="include" type="button" title="Put this tab in the AutoCua group: the agent works in it from your next task"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path class="include-plus" d="M12 12v5M9.5 14.5h5"/><path class="include-tick" d="M9 14.5l2 2 4-4"/></svg><span>Include tab</span></button>
     <div class="orb">
       <iframe id="orb" src="send_button.html" title="Send" scrolling="no" tabindex="-1"></iframe>
       <iframe id="stop-orb" src="pc_button.html" title="Stop" scrolling="no" tabindex="-1"></iframe>

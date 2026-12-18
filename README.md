@@ -4,16 +4,14 @@
 
 <h1>AutoCua</h1>
 
-<h3>Automatic Computer Use Agent.<br/>A team of AI agents that works your Mac, Windows, Linux, phone and browser.</h3>
+<h3>Computer use, built for people.</h3>
+
+<p>A team of AI agents that uses your computer the way you do. It works on a screen of its own,<br/>so yours stays free, and it brings you in for the steps only you can do.</p>
 
 [![PyPI](https://img.shields.io/pypi/v/AutoCua?color=4c6ef5&label=pypi)](https://pypi.org/project/AutoCua/)
 [![Python](https://img.shields.io/badge/python-3.10%2B-4c6ef5)](https://pypi.org/project/AutoCua/)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android%20%7C%20Chrome-6c757d)](https://github.com/ComputerUseAgent/AutoCua/blob/main/README.md#requirements-and-setup)
 [![License](https://img.shields.io/badge/license-MIT-31a24c)](https://github.com/ComputerUseAgent/AutoCua/blob/main/LICENSE)
-
-[![Desktop input](https://img.shields.io/badge/desktop%20input-real%20hardware%20events-e8590c)](https://github.com/ComputerUseAgent/AutoCua/blob/main/README.md#how-it-acts-on-a-screen)
-[![Browser agent](https://img.shields.io/badge/browser%20agent-Rust%20%2B%20a%20Chrome%20extension-b7410e)](https://github.com/ComputerUseAgent/AutoCua/blob/main/README.md#the-browser-agent)
-[![Models](https://img.shields.io/badge/models-66%20across%2012%20providers-7048e8)](https://github.com/ComputerUseAgent/AutoCua/blob/main/README.md#providers-and-models)
 
 <table><tr><td>
 
@@ -25,42 +23,162 @@ pip install AutoCua
 
 https://github.com/user-attachments/assets/f02ac3e9-fe6c-42f8-a685-88001d8d178e
 
-**See everything AutoCua can do → [agent_capabilities.md](https://github.com/ComputerUseAgent/AutoCua/blob/main/agent_capabilities.md)**
-
-<a href="https://github.com/ComputerUseAgent/Benchmark">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/benchmarks/web_benchmarks_dark.svg">
-    <img alt="AutoCua on Online-Mind2Web (98.7% with the Browser Use judge prompt) and WebVoyager (99.84% with the Alumnium vanilla judge on GPT-5.5), next to other agents, with each agent's model, judge and judge model." src="assets/benchmarks/web_benchmarks_light.svg">
-  </picture>
-</a>
-
-| | Windows | Linux | macOS |
-|:--|:--:|:--:|:--:|
-| **Computer use** — any desktop app, with real mouse and keyboard input | ✓ | ✓ | ✓ |
-| **Browser skills** — Chrome, Firefox, Edge, Brave and Opera | ✓ | ✓ | ✓ |
-| **Coder** — a coding agent in a real terminal | ✓ | ✓ | ✓ |
-| **Browser** — your own Chrome, driven through the AutoCua extension | ✓ | ✓ | ✓ |
-| **Mobile use** — an iOS Simulator, or your iPhone or iPad, over USB, or Wi-Fi in the app | — | — | ✓ |
-| **Mobile use** — an Android emulator, or your Android phone, over USB, or Wi-Fi in the app | ✓ | ✓ | ✓ |
-
 </div>
 
 ---
 
-## Browser agent: fast mode
+## What makes it special
+
+**Computer use, designed for people.** Most computer-use agents take over your screen while you
+sit and watch. AutoCua is made to work beside you: it keeps out of your way, asks you before a
+step that needs you, and stops the moment you press Stop.
+
+**A dedicated Agent screen.** The agent gets a screen of its own, on Windows and macOS (beta). It
+opens apps, clicks and types there, while your mouse, keyboard and screen stay yours. You watch it
+live in the app. [Turn it on](#the-agent-screen).
+
+**You and the agent, on one task.** When a step needs a person, such as a sign-in, a code from
+your phone or a payment, the agent asks you in the chat. Say yes and you do that step yourself,
+then hand the work back with one click, and the agent carries on from there.
+
+**Your own browser, as an app.** The AI Browser opens your own Chrome, signed in as you are, with
+AutoCua in its side panel. [Set it up](#the-ai-browser).
+
+**The highest score on WebVoyager.** 99.84% on WebVoyager, the top of the chart below, and 98.7%
+on Online-Mind2Web.
+
+**Every screen, one install.** Mac, Windows and Linux desktops, Chrome, iPhone and iPad, Android,
+and a coding agent in a real terminal, all from `pip install AutoCua`.
+
+<p align="center">
+  <a href="https://github.com/ComputerUseAgent/Benchmark">
+    <img alt="Web agent accuracy, top ten agents on each benchmark. WebVoyager: AutoCua 99.84% with Gemini 4 Neon (Alumnium vanilla judge on GPT-5.5), the highest. Online-Mind2Web: AutoCua 98.7% (Browser Use judge prompt)." src="assets/benchmarks/web_agent_accuracy.png">
+  </a>
+</p>
+
+## Where it works
+
+| | Windows | Linux | macOS |
+|:--|:--:|:--:|:--:|
+| **Computer use** on your own screen: any desktop app, with real mouse and keyboard input | ✓ | ✓ | ✓ |
+| **Agent screen**: computer use on a screen of the agent's own (beta) | ✓ | Coming soon | ✓ |
+| **AI Browser**: your own Chrome as an app, with AutoCua in its side panel | ✓ | ✓ | ✓ |
+| **Browser agent**: your own Chrome, through the AutoCua extension | ✓ | ✓ | ✓ |
+| **Browser skills**: Chrome, Firefox, Edge, Brave and Opera | ✓ | ✓ | ✓ |
+| **Coder**: a coding agent in a real terminal | ✓ | ✓ | ✓ |
+| **iPhone and iPad**: the iOS Simulator, or your own device over USB, or Wi-Fi in the app | | | ✓ |
+| **Android**: the emulator, or your own phone over USB, or Wi-Fi in the app | ✓ | ✓ | ✓ |
+
+## Contents
+
+- [The Agent screen](#the-agent-screen)
+- [The AI Browser](#the-ai-browser)
+- [See it work](#see-it-work)
+- [Pick a surface](#pick-a-surface)
+- [Why it holds up on real software](#why-it-holds-up-on-real-software)
+- [Quick start](#quick-start)
+- [How it sees a screen](#how-it-sees-a-screen)
+- [How it acts on a screen](#how-it-acts-on-a-screen)
+- [The agent team](#the-agent-team)
+- [The browser agent](#the-browser-agent)
+- [iPhone and iPad](#iphone-and-ipad)
+- [Android](#android)
+- [Windows, UAC and the kernel driver](#windows-uac-and-the-kernel-driver)
+- [Automation testing and workflows](#automation-testing-and-workflows)
+- [Running tasks in parallel](#running-tasks-in-parallel)
+- [The desktop app](#the-desktop-app)
+- [Memory, vault, chats and skills](#memory-vault-chats-and-skills)
+- [Remote control from Telegram](#remote-control-from-telegram)
+- [Providers and models](#providers-and-models)
+- [Requirements and setup](#requirements-and-setup)
+- [Limits and safety](#limits-and-safety)
+- [Project layout](#project-layout)
+- [Roadmap](#roadmap)
+- [Licence, credits and citation](#licence-credits-and-citation)
+
+Every option and tool of every mode: **[agent_capabilities.md](https://github.com/ComputerUseAgent/AutoCua/blob/main/agent_capabilities.md)**.
+
+---
+
+## The Agent screen
+
+A screen of the agent's own. The agent opens apps, clicks and types there, while your mouse,
+keyboard and screen stay yours, so you can keep working while it works. It is in beta on Windows
+and macOS, and coming soon on Linux.
+
+**Turn it on.** In the desktop app, pick **Computer use**, then **Agent screen** in the strip just
+above the chat box. **Full control**, the default, is your own screen. From a script, add
+`control="agent_screen"`:
+
+```python
+from AutoCua.agent_launcher import run_agent
+
+run_agent(mode="computer use", provider="openrouter", model="gemini-3.8-flash",
+          control="agent_screen", task="Open Calculator and work out 12% of 4,250.")
+```
+
+The app shows the Agent screen live and is where you answer the agent, so `ui=True` is the easy
+way to use it.
+
+**When it needs you**, it asks in the chat first, and waits for your answer.
+
+- **A question**: answer it in the chat box.
+- **A step only you can do**, such as a sign-in or a code from your phone. On Windows, say Yes
+  and your own screen switches to the Agent screen: do the step with your own mouse and
+  keyboard, then press the white button at the bottom to come back. On a Mac, that one app comes
+  to your screen instead, and goes back when you press **Click when done**.
+
+**Good to know**
+
+- It lives as long as the app: when you close AutoCua, the apps on it close too.
+- Windows: it is a second desktop. Some apps cannot open on it, such as apps from the Microsoft
+  Store, and an app that allows only one copy cannot open there while it is open on your screen.
+  The agent is told when that happens.
+- macOS: it is a display of its own inside your session, shown on no monitor, and your pointer
+  cannot go onto it. Its helper is built on the first run with Rust's `rustc`, in about two
+  seconds: `setup_mac.sh` installs Rust, or get it from [rustup.rs](https://rustup.rs).
+- Linux: not yet. The picker shows it as Coming soon.
+
+## The AI Browser
+
+AutoCua as an app of its own, inside your own Chrome. It opens Chrome with your sign-ins and
+tabs, and the AutoCua extension's side panel is the whole app: type a task there and the browser
+agent does it in your browser. There is no other window and no terminal.
+
+**Set it up once**
+
+1. Install [Google Chrome](https://www.google.com/chrome/), if you do not have it.
+2. Open the desktop app (`ui=True`) and click **AI Browser** at the bottom of the left bar. It
+   adds an **AI Browser** app: to the Dock on macOS, to the Start menu and the desktop on
+   Windows, and to the app menu on Linux (and to the dock on GNOME).
+3. Open **AI Browser** from there. Chrome comes up with the AutoCua extension. Click its icon in
+   Chrome's toolbar, or in the puzzle-piece Extensions menu, to open the chat in the side panel.
+
+**Good to know**
+
+- It uses the keys (`.env`) and the `AutoCua_data` folder the desktop app had when you clicked
+  the button. If you move them, or change your Python, click the button again.
+- If Chrome is already open without the extension, it is closed and opened again with your tabs.
+- While Chrome runs with the extension, your other extensions are off until you start Chrome
+  again without it.
+- Closing Chrome ends the AI Browser. Opening it again while it runs brings Chrome to the front.
+
+## See it work
+
+### Browser agent: fast mode
 
 6.1 seconds for a flight search. Agent mode: browser.
 
 https://github.com/user-attachments/assets/8cc797d5-5556-40a9-bbfc-5d6aa8880fb8
 
-## Browser agent: quality mode
+### Browser agent: quality mode
 
 Under a minute for three tasks in one run: an iPhone 18 Pro into the Apple bag, a case into the
 Amazon basket, and a Google Sheet of Meta's five-year financials. Agent mode: browser.
 
 https://github.com/user-attachments/assets/82bf6163-55c9-4cc4-95e7-9c6466f2a25d
 
-## iOS agent: iPhone use
+### iOS agent: iPhone use
 
 A paired iPhone, driven over the USB cable, or Wi-Fi in the app. Agent mode: mobile use, iOS.
 
@@ -123,28 +241,6 @@ app you watch the memory ring's count fall.
 to Telegram if you connect it yourself.
 
 ---
-
-## Contents
-
-- [Quick start](#quick-start)
-- [How it sees a screen](#how-it-sees-a-screen)
-- [How it acts on a screen](#how-it-acts-on-a-screen)
-- [The agent team](#the-agent-team)
-- [The browser agent](#the-browser-agent)
-- [iPhone and iPad](#iphone-and-ipad)
-- [Android](#android)
-- [Windows, UAC and the kernel driver](#windows-uac-and-the-kernel-driver)
-- [Automation testing and workflows](#automation-testing-and-workflows)
-- [Running tasks in parallel](#running-tasks-in-parallel)
-- [The desktop app](#the-desktop-app)
-- [Memory, vault, chats and skills](#memory-vault-chats-and-skills)
-- [Remote control from Telegram](#remote-control-from-telegram)
-- [Providers and models](#providers-and-models)
-- [Requirements and setup](#requirements-and-setup)
-- [Limits and safety](#limits-and-safety)
-- [Project layout](#project-layout)
-- [Roadmap](#roadmap)
-- [Licence, credits and citation](#licence-credits-and-citation)
 
 ## Quick start
 

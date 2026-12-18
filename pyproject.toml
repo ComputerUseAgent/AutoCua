@@ -17,7 +17,7 @@ build-backend = "maturin"
 
 [project]
 name = "AutoCua"
-version = "3.2.0"
+version = "4.0.0"
 description = "AutoCua: an AI agent that operates your computer, shell, browser and iPhone"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -128,9 +128,12 @@ exclude = [
     { path = "AutoCua/memory_compression/**/*.rs", format = "wheel" },
     { path = "AutoCua/agent_conversation/**/*.rs", format = "wheel" },
     { path = "AutoCua/ai_browser/**/*.rs", format = "wheel" },
-    # Agent screen's second desktop: Win_CUA.rs is a part of the crate (lib.rs
-    # names it), and Mac_CUA.rs beside it is not used by the app.
-    { path = "AutoCua/agent_screen/**/*.rs", format = "wheel" },
+    # Agent screen: Win_CUA.rs is a part of the crate on Windows (lib.rs names
+    # it). The Mac's Mac_CUA.rs and done_bar.rs are not: the app builds them
+    # with rustc on the user's Mac (agent_screen/mac/service.py), so they ship,
+    # and the programs it builds from them (agent_screen/mac/build) never do.
+    { path = "AutoCua/agent_screen/windows/**/*.rs", format = "wheel" },
+    "AutoCua/agent_screen/mac/build/**",
     { path = "AutoCua/Cargo.toml", format = "wheel" },
     { path = "AutoCua/Cargo.lock", format = "wheel" },
     # never shipped
