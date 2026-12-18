@@ -597,6 +597,8 @@ Settings → API Keys is used too, after `.env`.
 Together has no native web search. When `SPECSTREAM_API_KEY` is set in `.env` or
 Settings -> API Keys, the `web` tool queries SpecStream's Search API
 (`https://api.specstream.ai/v1/web-search`) directly (`AutoCua/universal_tool/web/specstream_search.rs`).
+When only `SOFYA_API_KEY` is set, it queries Sofya's Search API
+(`https://sofya.co/v1/search`) the same way (`AutoCua/universal_tool/web/sofya_search.rs`).
 Otherwise, when an agent calls the `web` tool with `provider="together"`, the
 query is handed to the **browser agent** (`AutoCua/browser`) running **headless on
 the same model**, and its final `done` report comes back as the web result. Expect

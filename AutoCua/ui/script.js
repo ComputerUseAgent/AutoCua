@@ -37,7 +37,8 @@ document.addEventListener('DOMContentLoaded', () => {
         aws: null,
         hcompany: null,
         ollama: null,
-        specstream: null
+        specstream: null,
+        sofya: null
     };
 
 
