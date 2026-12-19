@@ -141,10 +141,10 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("effort", Text("xhigh")),
         ("coder_effort", Text("high")),
     ]),
-    ("gpt-5.4", &[
-        ("api_name", Text("openai/gpt-5.4")),
+    ("gpt-6.3-astra", &[
+        ("api_name", Text("openai/gpt-6.3-astra")),
         ("vision", Flag(true)),
-        ("display_name", Text("GPT-5.4")),
+        ("display_name", Text("GPT-6.3 Astra")),
     ]),
     ("grok-4.7", &[
         ("api_name", Text("xai/grok-4.7")),

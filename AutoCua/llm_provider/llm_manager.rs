@@ -119,8 +119,8 @@ const CLI_FALLBACK_CANDIDATES: [(&str, &[&str]); 10] = [
     ("groq", &["qwen3.8-27b"]),
     // Single entry: the openai table holds one model, so a user already on
     // it has nothing to fall back TO and correctly resolves to None.
-    ("openai", &["gpt-6-astra"]),
-    ("openrouter", &["gemini-3.6-flash", "gpt-6-astra"]),
+    ("openai", &["gpt-6.3-astra"]),
+    ("openrouter", &["gemini-3.6-flash", "gpt-6.3-astra"]),
     ("anthropic", &["claude-haiku-4.5", "claude-sonnet-5"]),
     ("google", &["gemini-3.6-flash", "gemini-4-argon"]),
     ("perplexity", &["gemini-3.6-flash", "kimi-k3"]),

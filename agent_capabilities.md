@@ -645,7 +645,7 @@ after `.env`.
 | `claude-opus-5.5` | `anthropic/claude-opus-5-5` |
 | `gemini-3.6-flash` | `google/gemini-3.6-flash` |
 | `gemini-4-argon` | `vertex/gemini-4-argon` |
-| `gpt-5.4` | `openai/gpt-5.4` |
+| `gpt-6.3-astra` | `openai/gpt-6.3-astra` |
 | `grok-4.7` | `xai/grok-4.7` |
 | `particle-1` | `particle/particle-1` |
 | `minimax-m3.1-flash` | `minimaxi/minimax-m3.1-flash` |
