@@ -2724,10 +2724,29 @@ class UIElementScanner:
                 pass
         return ids
 
+    def _cached_runtime_ids_below(self, element):
+        """RuntimeIds of an element's whole cached subtree, read in-process
+        (no COM round trip)."""
+        ids, todo = set(), [element]
+        while todo:
+            try:
+                kids = todo.pop().GetCachedChildren()
+            except Exception:
+                continue
+            for i in range(kids.Length if kids else 0):
+                try:
+                    kid = kids.GetElement(i)
+                    ids.add(tuple(kid.GetCachedPropertyValue(30000)))
+                except Exception:
+                    continue
+                todo.append(kid)
+        return ids
+
     def _scan_cached_children(self, element, tree_list, depth, clip_stack, allowed_ids=None):
         """Iterate an element's cached children (in-process, no COM calls).
         allowed_ids, when given, restricts the walk to live-confirmed children
-        (see the zero-size-container disambiguation)."""
+        and to children that hold live-confirmed ones further down (see the
+        zero-size-container disambiguation): a branch of ghosts holds none."""
         try:
             children = element.GetCachedChildren()
         except Exception:
@@ -2741,7 +2760,8 @@ class UIElementScanner:
                 continue
             if allowed_ids is not None:
                 try:
-                    if tuple(child.GetCachedPropertyValue(30000)) not in allowed_ids:
+                    if (tuple(child.GetCachedPropertyValue(30000)) not in allowed_ids
+                            and not self._cached_runtime_ids_below(child) & allowed_ids):
                         continue
                 except Exception:
                     pass
@@ -2867,7 +2887,11 @@ class UIElementScanner:
             # its menu items are real and visible. Ground truth is live
             # enumeration itself: ghosts have no live children. One live
             # FindAll(children) on these rare nodes decides, and the walk
-            # then descends only into live-confirmed children.
+            # then descends only into live-confirmed children, or children
+            # that hold live-confirmed ones further down: Chromium through
+            # the MSAA proxy (Norton 360's window) gives as a 0x0 group's
+            # live children the buttons themselves, while the cache keeps
+            # the groups in between (see _scan_cached_children).
             # (depth > 0: never drop the scan root itself.)
             allowed_child_ids = None
             if depth > 0 and node_rect is not None:
