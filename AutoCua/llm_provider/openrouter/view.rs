@@ -128,6 +128,14 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("effort", Text("xhigh")),
         ("coder_effort", Text("high")),
     ]),
+    // Gemini 4 Helium (added 2026-12-19); the router's id has no "4".
+    ("gemini-4-helium", &[
+        ("api_name", Text("google/gemini-helium")),
+        ("vision", Flag(true)),
+        ("display_name", Text("Gemini 4 Helium")),
+        ("effort", Text("low")),
+        ("coder_effort", Text("medium")),
+    ]),
     // OpenAI is GPT-6.3 Astra at `medium`, the same entry the direct openai
     // provider carries, so switching a model between the two providers is a
     // routing change and not a capability change.

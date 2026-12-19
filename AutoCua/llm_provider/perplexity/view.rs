@@ -108,6 +108,14 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("effort", Text("xhigh")),
         ("coder_effort", Text("high")),
     ]),
+    // Gemini 4 Helium (added 2026-12-19); the router's id has no "4".
+    ("gemini-4-helium", &[
+        ("api_name", Text("google/gemini-helium")),
+        ("vision", Flag(true)),
+        ("display_name", Text("Gemini 4 Helium")),
+        ("effort", Text("low")),
+        ("coder_effort", Text("medium")),
+    ]),
     ("gemini-3.6-flash", &[
         ("api_name", Text("google/gemini-3.6-flash")),
         ("vision", Flag(true)),
