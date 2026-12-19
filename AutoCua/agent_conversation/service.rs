@@ -2106,6 +2106,17 @@ impl ConversationService {
         Ok(())
     }
 
+    /// index.json is read, changed and written back by more than one process at a
+    /// time: the app, its AI Browser, and the side panel's task in a process of its
+    /// own. Each read-change-write holds this file's lock, so no process writes its
+    /// copy over another's change. None when it cannot be had: unlocked, as before.
+    fn index_lock(&self, py: Python<'_>) -> Option<File> {
+        let path = fspath(&self.root(py).ok()?.div("index.lock").ok()?).ok()?;
+        let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).ok()?;
+        py.detach(|| file.lock()).ok()?;
+        Some(file)
+    }
+
     /// _touch_index with Rust options.
     #[allow(clippy::too_many_arguments)]
     fn touch<'py>(
@@ -2119,6 +2130,7 @@ impl ConversationService {
         run_pkg: Option<&Bound<'py, PyAny>>,
         agent_mode: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let _index_held = self.index_lock(py);
         let index = self.read_index(py)?;
         let now = now_secs(py)?;
         let existing = index.get_item(session_id.str()?)?;
@@ -2437,6 +2449,7 @@ impl ConversationService {
         if at.exists() {
             py.detach(move || rmtree(&at));
         }
+        let _index_held = self.index_lock(py);
         let index = self.read_index(py)?;
         if index.contains(session_id.str()?)? {
             index.del_item(session_id.str()?)?;
