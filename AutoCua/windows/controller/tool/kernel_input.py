@@ -18,7 +18,11 @@ SCAN_ALT = 0x38
 
 # Windows API
 user32 = ctypes.windll.user32
+user32.OpenInputDesktop.restype = ctypes.c_void_p
+user32.OpenInputDesktop.argtypes = (ctypes.wintypes.DWORD, ctypes.wintypes.BOOL, ctypes.wintypes.DWORD)
+user32.CloseDesktop.argtypes = (ctypes.c_void_p,)
 MAPVK_VK_TO_VSC = 0
+DESKTOP_READOBJECTS = 0x0001
 
 
 # --------------------------------------------------------------------------
@@ -73,6 +77,36 @@ def ensure_attached() -> bool:
 # Kept so existing call sites read naturally; nothing is toggled at runtime.
 def driver_ready() -> bool:
     return ensure_attached()
+
+
+def secure_desktop_up() -> bool:
+    """True while a UAC prompt holds the keyboard.
+
+    The prompt takes the input to Winlogon's secure desktop, which no process of ours can open. The
+    slot probe above reads the key state of OUR desktop, so while this is true it sees nothing and
+    ensure_attached() says no slot - at the one moment kernel input is the only way in. A caller that
+    gates on the probe asks this first (hotkey/service.py). One read: nothing is sent or bound.
+    """
+    handle = user32.OpenInputDesktop(0, False, DESKTOP_READOBJECTS)
+    if not handle:
+        return True
+    user32.CloseDesktop(handle)
+    return False
+
+
+def keyboard_slots() -> list:
+    """The slots to send a keystroke through while the probe cannot see (secure_desktop_up).
+
+    The probed slot once it is known - the driver binds it when it loads at boot and it never moves -
+    else every slot in turn. A send to a slot the driver has not bound goes nowhere and does nothing,
+    which is what the probe itself relies on, so trying them in turn cannot disturb a keyboard. The
+    slot that answered a prompt is NOT remembered: the prompt may have been closed by its user, and a
+    wrong slot would send everything typed later into nothing. Only the probe sets _kb_slot.
+    """
+    with _driver_lock:
+        if _kb_slot is not None:
+            return [_kb_slot]
+    return list(range(10))
 
 
 def keyboard_device(ctx, probe_only: bool = False):

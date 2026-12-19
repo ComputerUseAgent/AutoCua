@@ -185,6 +185,19 @@ def _press_in_parked(hwnd, keys):
                         "which takes clicks and typed text but no key presses. Use what the app shows for it "
                         "instead (a button, a menu item), or change a text with input")
 
+
+def _prompt_answered(seconds: float = 1.2) -> bool:
+    """True once the UAC prompt has let go of the keyboard. It lets go a moment after the keys, so
+    this waits briefly for it; when the keys went nowhere the prompt simply stays and this says so."""
+    from ..tool.kernel_input import secure_desktop_up
+    end = time.time() + seconds
+    while time.time() < end:
+        if not secure_desktop_up():
+            return True
+        time.sleep(0.05)
+    return False
+
+
 # Interception driver constants for UAC handling
 KEY_DOWN = 0
 KEY_UP = 1
@@ -212,8 +225,13 @@ class HotkeyService:
             
             logger.info("UAC - sending Alt+Y via Interception driver")
 
-            from ..tool.kernel_input import ensure_attached
-            if not ensure_attached():
+            from ..tool.kernel_input import ensure_attached, secure_desktop_up, keyboard_slots
+            # The prompt holds the keyboard on the secure desktop, where the driver's own slot probe
+            # (ensure_attached) reads our desktop's key state and so finds nothing. Refuse only when
+            # the probe could see and still found nothing; with a prompt up, send and let the prompt
+            # letting go of the keyboard be the proof.
+            prompt_up = secure_desktop_up()
+            if not prompt_up and not ensure_attached():
                 return {
                     "status": "error",
                     "action": "hotkey",
@@ -231,25 +249,38 @@ class HotkeyService:
                 }
             
             from ..tool.kernel_input import keyboard_device
-            kb = keyboard_device(ctx)
-            
+            # The one known slot, or every slot in turn while the prompt is up and the probe could
+            # not see which it is. The first one that answers the prompt ends it.
+            slots = keyboard_slots() if prompt_up else [keyboard_device(ctx)]
+
             try:
-                ctx.send(kb, KeyStroke(code=SCAN_ALT, flags=KEY_DOWN))
-                time.sleep(0.05)
-                ctx.send(kb, KeyStroke(code=SCAN_Y, flags=KEY_DOWN))
-                time.sleep(0.05)
-                ctx.send(kb, KeyStroke(code=SCAN_Y, flags=KEY_UP))
-                time.sleep(0.05)
-                ctx.send(kb, KeyStroke(code=SCAN_ALT, flags=KEY_UP))
-                time.sleep(0.05)
+                for kb in slots:
+                    try:
+                        ctx.send(kb, KeyStroke(code=SCAN_ALT, flags=KEY_DOWN))
+                        time.sleep(0.05)
+                        ctx.send(kb, KeyStroke(code=SCAN_Y, flags=KEY_DOWN))
+                        time.sleep(0.05)
+                        ctx.send(kb, KeyStroke(code=SCAN_Y, flags=KEY_UP))
+                        time.sleep(0.05)
+                        ctx.send(kb, KeyStroke(code=SCAN_ALT, flags=KEY_UP))
+                        time.sleep(0.05)
+                    finally:
+                        # Every slot is left with nothing held down, bound or not.
+                        ctx.send(kb, KeyStroke(code=SCAN_ALT, flags=KEY_UP))
+                        ctx.send(kb, KeyStroke(code=SCAN_Y, flags=KEY_UP))
+                        ctx.send(kb, KeyStroke(code=SCAN_CTRL, flags=KEY_UP))
+                    if not prompt_up or _prompt_answered():
+                        break
             finally:
-                ctx.send(kb, KeyStroke(code=SCAN_ALT, flags=KEY_UP))
-                ctx.send(kb, KeyStroke(code=SCAN_Y, flags=KEY_UP))
-                ctx.send(kb, KeyStroke(code=SCAN_CTRL, flags=KEY_UP))
                 time.sleep(0.1)
                 del ctx
                 from ..tool.kernel_input import release_when_idle
                 release_when_idle()
+
+            if prompt_up and secure_desktop_up():
+                logger.error("UAC prompt still holds the keyboard after Alt+Y through every slot")
+                return {"status": "error", "action": "hotkey", "shortcut": "alt+y",
+                        "message": "Alt+Y did not reach the UAC prompt: it is still on the screen"}
             
             logger.info("UAC accepted via Interception driver")
             return {"status": "success", "action": "hotkey", "shortcut": "alt+y", "message": "UAC prompt accepted via Interception driver"}
@@ -266,8 +297,13 @@ class HotkeyService:
             
             logger.info("UAC - sending Alt+N via Interception driver")
 
-            from ..tool.kernel_input import ensure_attached
-            if not ensure_attached():
+            from ..tool.kernel_input import ensure_attached, secure_desktop_up, keyboard_slots
+            # The prompt holds the keyboard on the secure desktop, where the driver's own slot probe
+            # (ensure_attached) reads our desktop's key state and so finds nothing. Refuse only when
+            # the probe could see and still found nothing; with a prompt up, send and let the prompt
+            # letting go of the keyboard be the proof.
+            prompt_up = secure_desktop_up()
+            if not prompt_up and not ensure_attached():
                 return {
                     "status": "error",
                     "action": "hotkey",
@@ -285,25 +321,38 @@ class HotkeyService:
                 }
             
             from ..tool.kernel_input import keyboard_device
-            kb = keyboard_device(ctx)
-            
+            # The one known slot, or every slot in turn while the prompt is up and the probe could
+            # not see which it is. The first one that answers the prompt ends it.
+            slots = keyboard_slots() if prompt_up else [keyboard_device(ctx)]
+
             try:
-                ctx.send(kb, KeyStroke(code=SCAN_ALT, flags=KEY_DOWN))
-                time.sleep(0.05)
-                ctx.send(kb, KeyStroke(code=SCAN_N, flags=KEY_DOWN))
-                time.sleep(0.05)
-                ctx.send(kb, KeyStroke(code=SCAN_N, flags=KEY_UP))
-                time.sleep(0.05)
-                ctx.send(kb, KeyStroke(code=SCAN_ALT, flags=KEY_UP))
-                time.sleep(0.05)
+                for kb in slots:
+                    try:
+                        ctx.send(kb, KeyStroke(code=SCAN_ALT, flags=KEY_DOWN))
+                        time.sleep(0.05)
+                        ctx.send(kb, KeyStroke(code=SCAN_N, flags=KEY_DOWN))
+                        time.sleep(0.05)
+                        ctx.send(kb, KeyStroke(code=SCAN_N, flags=KEY_UP))
+                        time.sleep(0.05)
+                        ctx.send(kb, KeyStroke(code=SCAN_ALT, flags=KEY_UP))
+                        time.sleep(0.05)
+                    finally:
+                        # Every slot is left with nothing held down, bound or not.
+                        ctx.send(kb, KeyStroke(code=SCAN_ALT, flags=KEY_UP))
+                        ctx.send(kb, KeyStroke(code=SCAN_N, flags=KEY_UP))
+                        ctx.send(kb, KeyStroke(code=SCAN_CTRL, flags=KEY_UP))
+                    if not prompt_up or _prompt_answered():
+                        break
             finally:
-                ctx.send(kb, KeyStroke(code=SCAN_ALT, flags=KEY_UP))
-                ctx.send(kb, KeyStroke(code=SCAN_N, flags=KEY_UP))
-                ctx.send(kb, KeyStroke(code=SCAN_CTRL, flags=KEY_UP))
                 time.sleep(0.1)
                 del ctx
                 from ..tool.kernel_input import release_when_idle
                 release_when_idle()
+
+            if prompt_up and secure_desktop_up():
+                logger.error("UAC prompt still holds the keyboard after Alt+N through every slot")
+                return {"status": "error", "action": "hotkey", "shortcut": "alt+n",
+                        "message": "Alt+N did not reach the UAC prompt: it is still on the screen"}
             
             logger.info("UAC declined via Interception driver")
             return {"status": "success", "action": "hotkey", "shortcut": "alt+n", "message": "UAC prompt declined via Interception driver"}
