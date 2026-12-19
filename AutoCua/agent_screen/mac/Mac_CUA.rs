@@ -142,7 +142,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -632,8 +632,18 @@ unsafe extern "C" fn interrupted(signal: i32) {
 }
 
 /// --serve: the program that reads the pictures shows them big, as a film (the app's live view).
-/// The pictures are then taken WATCHED_INTERVAL apart, not FRAME_INTERVAL.
+/// The pictures are then taken WATCHED_INTERVAL apart, not only when one is asked for (`ASKED`).
 static WATCHED: AtomicBool = AtomicBool::new(false);
+
+/// --serve: how many pictures were asked for with the order `shot`. While nobody watches, a picture
+/// is taken only then. Each picture has macOS check this program's right to take pictures (tccd,
+/// syspolicyd, trustd and replayd): at four a second that was about 10% of one core, for as long
+/// as the Agent screen was there, between runs too (measured 2026-12-19).
+static ASKED: Mutex<u64> = Mutex::new(0);
+/// Wakes the frame loop when a picture is asked for.
+static ASK: Condvar = Condvar::new();
+/// How long the order `shot` waits for its picture to be taken and sent.
+const SHOT_WAIT: Duration = Duration::from_secs(3);
 
 /// What SIGUSR1 and SIGUSR2 run in this program with --serve: the first says the pictures are
 /// watched as a film, the second that they are not any more. A signal and not an order on stdin:
@@ -3839,23 +3849,31 @@ struct Latest {
     count: u64,
     /// One more with every picture taken, new or not.
     taken: u64,
+    /// The pictures asked for (`ASKED`) before the last try began: that try answered them.
+    answered: u64,
+    /// --serve: the `count` of the last picture sent out.
+    sent: u64,
     /// Why the last try gave no picture. None again once one comes.
     error: Option<String>,
 }
 
 /// Runs on a thread of its own: one picture of the display every
-/// FRAME_INTERVAL, or every WATCHED_INTERVAL while --serve's pictures are
-/// watched as a film (`WATCHED`). A picture that shows the same as the one
-/// before is dropped, so `count` goes up only when something on the display
-/// changed, or its own menu bar did: each picture gets that bar (`MenuBar`).
-/// macOS lets any thread take pictures. The window is the main thread's.
-/// Seen on a display of 1470 by 956 pixels: a picture takes about 14 ms,
-/// nearly all of it waiting for macOS, and the whole loop uses under 1% of
-/// one core, the own bar included (0.55% with nobody watching and nothing
-/// moving, 0.4% without the bar).
-unsafe fn capture_loop(frames: &Frames) {
+/// FRAME_INTERVAL for the viewer and --shot. With --serve (`on_ask`) one at
+/// the start, then one only when it is asked for (the order `shot`), and
+/// every WATCHED_INTERVAL while the pictures are watched as a film
+/// (`WATCHED`). A picture that shows the same as the one before is dropped,
+/// so `count` goes up only when something on the display changed, or its own
+/// menu bar did: each picture gets that bar (`MenuBar`). macOS lets any
+/// thread take pictures. The window is the main thread's. Seen on a display
+/// of 1470 by 956 pixels: a picture takes about 14 ms, nearly all of it
+/// waiting for macOS, and the whole loop uses under 1% of one core, the own
+/// bar included (0.55% with nobody watching and nothing moving, 0.4% without
+/// the bar). macOS's own checks of each picture cost far more than that
+/// (`ASKED`).
+unsafe fn capture_loop(frames: &Frames, on_ask: bool) {
     let mut bar = MenuBar::default();
     while !frames.stop.load(Ordering::SeqCst) {
+        let asked = *ASKED.lock().unwrap(); // the pictures asked for so far: this one answers them
         let pool = objc_autoreleasePoolPush();
         let taken = capture(frames.display).and_then(|picture| {
             let (mut pixels, (width, height)) = (pixels_of(&picture)?, picture.size());
@@ -3875,6 +3893,7 @@ unsafe fn capture_loop(frames: &Frames) {
                 };
                 let mut latest = frames.latest.lock().unwrap();
                 latest.taken += 1;
+                latest.answered = asked;
                 latest.error = None;
                 if new {
                     (latest.width, latest.height) = picture.size();
@@ -3883,10 +3902,24 @@ unsafe fn capture_loop(frames: &Frames) {
                     latest.count += 1;
                 }
             }
-            Err(e) => frames.latest.lock().unwrap().error = Some(e),
+            Err(e) => {
+                let mut latest = frames.latest.lock().unwrap();
+                (latest.answered, latest.error) = (asked, Some(e));
+            }
         }
         objc_autoreleasePoolPop(pool);
-        thread::sleep(if WATCHED.load(Ordering::SeqCst) { WATCHED_INTERVAL } else { FRAME_INTERVAL });
+        if !on_ask {
+            thread::sleep(FRAME_INTERVAL);
+        } else if WATCHED.load(Ordering::SeqCst) {
+            thread::sleep(WATCHED_INTERVAL);
+        } else {
+            // Until a picture is asked for, the film is watched or the program ends. The signal
+            // that sets WATCHED cannot wake this wait: it looks again every WATCHED_INTERVAL.
+            let mut now = ASKED.lock().unwrap();
+            while *now == asked && !WATCHED.load(Ordering::SeqCst) && !frames.stop.load(Ordering::SeqCst) {
+                now = ASK.wait_timeout(now, WATCHED_INTERVAL).unwrap().0;
+            }
+        }
     }
 }
 
@@ -4285,6 +4318,37 @@ fn send(kind: &str, data: &[u8]) -> bool {
     writeln!(out, "{kind} {}", data.len()).is_ok() && out.write_all(data).is_ok() && out.flush().is_ok()
 }
 
+/// The order `shot` of --serve: a picture taken after the order came. Done once
+/// the frame loop has taken one and that picture, or a newer one, has gone out
+/// as "frame": the answer comes after it, so the other program has it then.
+fn shot(frames: &Frames) -> Res<String> {
+    let asked = {
+        let mut asked = ASKED.lock().unwrap();
+        *asked += 1;
+        *asked
+    };
+    ASK.notify_all();
+    let (deadline, mut newest) = (Instant::now() + SHOT_WAIT, None);
+    loop {
+        {
+            let latest = frames.latest.lock().unwrap();
+            if latest.answered >= asked {
+                if let Some(e) = &latest.error {
+                    return Err(format!("no picture: {e}"));
+                }
+                // `count` only goes up: the picture this order's try left, or a newer one
+                if latest.sent >= *newest.get_or_insert(latest.count) {
+                    return Ok("shot".to_string());
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err("no picture came in time".to_string());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// The Agent screen for another program, over this program's own pipes.
 ///
 /// Out on stdout, as messages: "place", once at the start, where the display
@@ -4337,13 +4401,19 @@ fn send(kind: &str, data: &[u8]) -> bool {
 ///   take <window id>     a window of an app of yours comes onto the Agent
 ///                        screen and its app is lent to the agent
 ///                        (`take_window`). Answer: "ok lent" and the lent apps' ids.
+///   shot                 a picture of the Agent screen now: one taken after
+///                        the order came goes out as "frame" before the
+///                        answer. One that shows the same as the frame before
+///                        is not sent again: that frame is it (`shot`).
+///                        Answer: "ok shot".
 ///
 /// The pictures have no mouse in them: the other program draws the agent's
 /// mouse into what it shows (AutoCua/agent_screen/mac/service.py).
 ///
-/// Two signals set how often a picture is taken: SIGUSR1 while the other
-/// program shows them as a film (WATCHED_INTERVAL apart), SIGUSR2 when it does
-/// not any more (FRAME_INTERVAL again). See `watched`.
+/// One picture is taken at the start. After it one only for the order `shot`,
+/// and every WATCHED_INTERVAL while the other program shows them as a film:
+/// SIGUSR1 says it does, SIGUSR2 that it does not any more (see `watched`).
+/// None while nobody needs one (`ASKED`).
 ///
 /// It ends when stdin closes, so when the other program ends, and every app
 /// on the Agent screen ends with it.
@@ -4377,6 +4447,7 @@ unsafe fn serve(frames: &Arc<Frames>) -> Res<()> {
                 if !send("frame", &bmp(width as i32, height as i32, &pixels)) {
                     return;
                 }
+                pictures.latest.lock().unwrap().sent = count; // the order `shot` waits for this
             }
             thread::sleep(Duration::from_millis(30));
         }
@@ -4453,6 +4524,8 @@ unsafe fn serve(frames: &Arc<Frames>) -> Res<()> {
                 Ok(id) => take_window(frames.display, id),
                 Err(_) => Err("the order take takes the id of a window on your screen".to_string()),
             }
+        } else if line.trim() == "shot" {
+            shot(frames)
         } else if line.trim() == "apps" {
             // By id and birth (`alive`): a later process that macOS gave an ended app's id is not one.
             let running: Vec<String> =
@@ -4577,7 +4650,8 @@ unsafe fn go(args: &Args, frames: &Arc<Frames>, before: &Before,
     }
 
     let pictures = frames.clone();
-    *capture_thread = Some(thread::spawn(move || unsafe { capture_loop(&pictures) }));
+    let on_ask = args.serve; // the viewer and --shot take pictures all the time
+    *capture_thread = Some(thread::spawn(move || unsafe { capture_loop(&pictures, on_ask) }));
     if args.serve {
         return serve(frames);
     }
