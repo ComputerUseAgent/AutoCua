@@ -41,7 +41,9 @@
   "ollama": {
     "qwen3.8:27b": ["off", "low", "medium", "xhigh"],
     "qwen3.6:35b-a3b-nvfp4": ["off", "on"],
-    "ornith-1.5:35b": ["off", "on"]
+    "ornith-1.5:35b": ["off", "on"],
+    "qwen4:35b-a3b": ["off", "low", "high", "xhigh"],
+    "qwen4:35b-a3b-dflash2-nvfp4": ["off", "low", "high", "xhigh"]
   },
   "openai": {
     "gpt-6-astra": ["low", "medium", "high", "xhigh", "max"],

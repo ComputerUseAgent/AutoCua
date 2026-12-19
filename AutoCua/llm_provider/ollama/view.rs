@@ -90,6 +90,11 @@ use Value::{Flag, Map, Number, Text};
 //   engine, as fast here as qwen3.6 on MLX. Thinking on or off. 4 s / 6 s a
 //   step; acted on the first step in both modes; both tasks done (33 s,
 //   29 s). Fast and decisive: the one for computer use.
+// - qwen4:35b-a3b and qwen4:35b-a3b-dflash2-nvfp4 (added 2026-12-17, not yet
+//   probed): Qwen4 mixture of experts (qwen4_moe), nvfp4, 36 GB, vision and
+//   tools, a 1M-token window; needs Ollama 0.40.22. Thinking levels false/
+//   off/low/high/xhigh (default high); there is no "medium", so the coder
+//   thinks at "low" (a level the model lacks would think at the default).
 //
 // Left out, from the same probe: qwen3.5:35b-a3b-nvfp4 (as fast, but sent
 // malformed tool calls and failed the coder task), gemma4:26b-nvfp4 (a
@@ -127,6 +132,20 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("display_name", Text("Ornith 1.5 35B-A3B (Ollama)")),
         ("effort", Text("none")),
         ("coder_effort", Text("medium")),
+    ]),
+    ("qwen4:35b-a3b", &[
+        ("api_name", Text("qwen4:35b-a3b")),
+        ("vision", Flag(true)),
+        ("display_name", Text("Qwen4 35B-A3B (Ollama)")),
+        ("effort", Text("none")),
+        ("coder_effort", Text("low")),
+    ]),
+    ("qwen4:35b-a3b-dflash2-nvfp4", &[
+        ("api_name", Text("qwen4:35b-a3b-dflash2-nvfp4")),
+        ("vision", Flag(true)),
+        ("display_name", Text("Qwen4 35B-A3B DFlash2 (Ollama)")),
+        ("effort", Text("none")),
+        ("coder_effort", Text("low")),
     ]),
 ];
 

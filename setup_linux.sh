@@ -27,12 +27,11 @@ set -e
 cd "$(dirname "$0")"
 
 MIN_PYTHON="3.10"
-# Exclusive upper bound. onnxruntime (the OCR runtime the scanner uses)
-# publishes wheels up to CPython 3.14 today; raise this when it moves on.
-MAX_PYTHON="3.15"
-PYTHON_SPEC=">=$MIN_PYTHON,<$MAX_PYTHON"
-# The newest Python in range, named when none is found.
-LAST_PYTHON="3.14"
+# No upper bound: 3.14, 3.15 and anything newer are fine. uv uses the newest
+# distro interpreter that meets the floor.
+PYTHON_SPEC=">=$MIN_PYTHON"
+# Named when none is found. Distros pick the package; this is the version to aim for.
+RECOMMENDED_PYTHON="3.15"
 # uv never downloads a Python here, in any command: the distro's own python3
 # is the one AutoCua runs on (step 2 says what to install when none fits).
 export UV_PYTHON_DOWNLOADS=never
@@ -243,7 +242,7 @@ print_step "STEP 2: Preparing $VENV_DIR/"
 # supported range — a leftover venv built on an unsupported Python would fail
 # in step 3 with an unresolvable dependency tree instead of here.
 if [ -x "$VENV_DIR/bin/python" ]; then
-    if MIN="$MIN_PYTHON" MAX="$MAX_PYTHON" "$VENV_DIR/bin/python" -c 'import os, sys; bound = lambda k: tuple(int(p) for p in os.environ[k].split(".")); sys.exit(0 if bound("MIN") <= sys.version_info[:2] < bound("MAX") else 1)' 2>/dev/null; then
+    if MIN="$MIN_PYTHON" "$VENV_DIR/bin/python" -c 'import os, sys; bound = tuple(int(p) for p in os.environ["MIN"].split(".")); sys.exit(0 if sys.version_info[:2] >= bound else 1)' 2>/dev/null; then
         print_info "$VENV_DIR/ already exists — reusing"
     else
         print_info "$VENV_DIR/ uses an unsupported Python — rebuilding it"
@@ -264,12 +263,13 @@ if [ ! -x "$VENV_DIR/bin/python" ]; then
         printf '%s\n' "$UV_OUT"
         case "$UV_OUT" in
             *"No interpreter found"*|*"No Python interpreter"*)
-                print_error "No Python $MIN_PYTHON to $LAST_PYTHON found on this machine."
+                print_error "No Python $MIN_PYTHON or newer found on this machine."
                 PY3_VER="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)"
                 if [ -n "$PY3_VER" ]; then
                     print_info "This machine's python3 is $PY3_VER."
                 fi
-                print_info  "Install python3 ($MIN_PYTHON to $LAST_PYTHON) from your distro, for example:"
+                print_info  "Recommended: Python $RECOMMENDED_PYTHON. Python $MIN_PYTHON and anything newer work."
+                print_info  "Install python3 from your distro, for example:"
                 printf "    sudo apt install python3      # or dnf, pacman, zypper\n"
                 print_info  "then run this script again. If your distro's python3 is older, a newer"
                 print_info  "distro release is needed. Computer use needs the distro's own Python"

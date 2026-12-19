@@ -91,7 +91,9 @@ fn current_os() -> &'static str {
 /// With a session_id, only that session's subdirectory is wiped — parallel
 /// agents each own scratchpad/{session_id}/ and must not touch each other's.
 /// Without one (single-agent run), the whole scratchpad is cleared exactly as
-/// before, which also garbage-collects stale session subdirs.
+/// before, which also garbage-collects stale session subdirs, except the side
+/// panel's task's folder (scratchpad/chat_<id>/) while that task runs: it has a
+/// lane of its own beside this run (bridge.rs run_on).
 fn cleanup_scratchpad(agent_dir: &PathBuf, session_id: Option<&str>) -> PyResult<()> {
     let mut scratchpad = agent_dir
         .parent()
@@ -103,8 +105,12 @@ fn cleanup_scratchpad(agent_dir: &PathBuf, session_id: Option<&str>) -> PyResult
     if scratchpad.exists() {
         let entries = std::fs::read_dir(&scratchpad)
             .map_err(|e| PyIOError::new_err(format!("{}: {e}", scratchpad.display())))?;
+        let panel_on = session_id.is_none() && crate::browser::bridge::run_on();
         for item in entries.flatten() {
             let path = item.path();
+            if panel_on && path.is_dir() && item.file_name().to_string_lossy().starts_with("chat_") {
+                continue;
+            }
             let res = if path.is_dir() {
                 std::fs::remove_dir_all(&path)
             } else {

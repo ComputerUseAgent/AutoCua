@@ -21,7 +21,47 @@ pip install AutoCua
 
 </td></tr></table>
 
-https://github.com/user-attachments/assets/f02ac3e9-fe6c-42f8-a685-88001d8d178e
+<p>
+<a href="#computer-use-videos"><b>Computer use</b></a> &nbsp;·&nbsp;
+<a href="#browser-videos"><b>Browser</b></a> &nbsp;·&nbsp;
+<a href="#ios-agent-iphone-use"><b>Mobile use</b></a> &nbsp;·&nbsp;
+<a href="#the-agent-team"><b>Coder</b></a>
+</p>
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<a id="computer-use-videos"></a><b>Computer use: full control</b><br>
+Three tasks in one run on your own Mac: a System Settings change, the <i>Doomsday</i> trailer in
+Chrome, and the cheapest London to San Francisco flight on Google Flights.
+</td>
+<td width="50%" valign="top">
+<b>Computer use: Agent screen</b><br>
+The same tasks on the agent's own screen, while yours stays free. To pick the flight, Chrome comes
+to your screen until you press <b>Click when done</b>.
+</td>
+</tr>
+<tr>
+<td width="50%"><video src="https://github.com/user-attachments/assets/2b84548f-43a0-48ac-80db-a25532a76079" controls muted></video></td>
+<td width="50%"><video src="https://github.com/user-attachments/assets/c9ce6e7f-5147-4111-841b-72e308173ed8" controls muted></video></td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a id="browser-videos"></a><b>Browser agent: in the app</b><br>
+One line, <i>make a google sheet report of amd financial of this year 2026</i>: it reads AMD's
+2026 press releases and builds the Google Sheet.
+</td>
+<td width="50%" valign="top">
+<b>AI Browser: in your own Chrome</b><br>
+From the side panel: the cheapest London to Dubai flights, then 8 posts scraped from Reddit's
+home feed.
+</td>
+</tr>
+<tr>
+<td width="50%"><video src="https://github.com/user-attachments/assets/8fe284dc-b55f-427b-80e2-aa8eab3e7426" controls muted></video></td>
+<td width="50%"><video src="https://github.com/user-attachments/assets/e76f2443-6987-4576-bc89-a1b52b55af80" controls muted></video></td>
+</tr>
+</table>
 
 </div>
 
@@ -348,7 +388,7 @@ and Packman have full ones). Without it, recordings are still compressed, on the
 
 Ubuntu and Debian refuse `pip install` into the system Python, so create a virtualenv first,
 inside the folder that holds your `main.py` and `.env` so the agent finds that `.env`. Build it on
-your **distro's own `python3`** (3.10 to 3.14): AutoCua loads the system PyGObject from inside
+your **distro's own `python3`** (3.10 or newer; 3.15 recommended): AutoCua loads the system PyGObject from inside
 the venv only for the same 3.x version, so a venv on another version stops with "cannot import gi".
 
 ```bash
@@ -1270,8 +1310,8 @@ agent: computer use on macOS, Windows and Linux, the iPhone and Android agents, 
 ## Requirements and setup
 
 - **macOS** on Apple Silicon or Intel, **Windows 10 and 11**, or **Linux** (GNOME; tested on Ubuntu with Wayland, X11 not tested yet)
-- **Python 3.10 or newer**, installed by you. From a checkout the setup scripts need 3.10 to 3.13
-  on macOS, 3.11 to 3.13 on Windows and the distro's 3.10 to 3.14 on Linux, and never download one
+- **Python 3.10 or newer**, installed by you. **Recommended: Python 3.15.** From a checkout the setup scripts need 3.10 or newer
+  on macOS, 3.11 or newer on Windows and the distro's 3.10 or newer on Linux, and never download one
 - An **API key** from any supported provider
 - *For the browser and Android agents, the coder, the computer-use agent and the iOS agent from source* (a checkout; the wheels ship them prebuilt): **Rust** and a C toolchain, which the setup scripts install for you
 - *For the browser agent:* **Google Chrome**, installed by you ([google.com/chrome](https://www.google.com/chrome/)); AutoCua never downloads it
@@ -1288,7 +1328,7 @@ python main.py
 
 The script installs [uv](https://astral.sh/uv), creates a virtualenv on the Python already on
 your Mac and installs the platform requirements. It never downloads Python: without Python 3.10
-to 3.13 it opens python.org's download page and stops, so you install one and run it again. It
+or newer it opens python.org's download page and stops. Python 3.15 is recommended; 3.10 and anything newer work. Install one and run it again. It
 then installs a Rust toolchain if you don't have one and precompiles the
 browser agent, so the `"browser"` mode works on the first run instead of stopping with "cargo not
 found". It needs no `sudo` and does not reboot.
@@ -1317,7 +1357,7 @@ python main.py
 
 Setup installs uv and a Rust toolchain with mingw-w64 so you do not need Visual Studio, and
 precompiles the browser agent. It needs no Administrator rights, installs no driver and never
-reboots. It needs Python 3.11 to 3.13 already installed: without one it opens python.org's
+reboots. It needs Python 3.11 or newer already installed (3.15 recommended): without one it opens python.org's
 download page and stops, so you install Python and run it again. At the end it reminds you that
 answering UAC prompts needs the Interception driver, which you add yourself
 ([how](#answering-uac-prompts-on-windows)).
@@ -1334,7 +1374,7 @@ python main.py
 The script installs the distro packages with `sudo` (the AT-SPI and GTK introspection bindings
 the scanner and controller read the desktop through, a C compiler and curl), then
 [uv](https://astral.sh/uv), a virtualenv on your distro's Python and the Linux requirements.
-With no distro Python 3.10 to 3.14 it says which package to install and stops; it never
+With no distro Python 3.10 or newer (3.15 recommended) it says which package to install and stops; it never
 downloads Python. It then installs a Rust toolchain if you don't have one and precompiles the browser agent, so
 the `"browser"` mode works on the first run instead of stopping with "cargo not found". Only the package
 step needs `sudo`; it does not reboot. Debian and Ubuntu use `apt`; Fedora, Arch and openSUSE

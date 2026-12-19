@@ -4,8 +4,8 @@
 # ================================
 # Installs uv (if missing), creates a local .venv/ on a Python already on this
 # Mac, and installs requirements_mac.txt into it. It never downloads Python:
-# with no Python 3.10 to 3.13 installed, it opens python.org's download page
-# and stops, so you install one and run it again.
+# with no Python 3.10 or newer installed, it opens python.org's download page
+# and stops, so you install one (3.15 is recommended) and run it again.
 # Then installs the Rust toolchain (if missing) and builds the browser agent's
 # native extension, so the first "browser" run doesn't stop on a missing cargo.
 # Last, it offers iPhone / iPad control (WebDriverAgent, Xcode's checks), one
@@ -29,13 +29,11 @@ set -e
 cd "$(dirname "$0")"
 
 MIN_PYTHON="3.10"
-# Exclusive upper bound. Some dependencies ship native wheels that lag behind
-# the newest CPython (paddlepaddle, for one, stops at cp313), so a Mac whose
-# newest interpreter is 3.14 must not be used for the venv.
-MAX_PYTHON="3.14"
-PYTHON_SPEC=">=$MIN_PYTHON,<$MAX_PYTHON"
-# The newest Python in range, the one to install when none is found.
-LAST_PYTHON="3.13"
+# No upper bound: 3.14, 3.15 and anything newer are fine. uv uses the newest
+# interpreter already on this Mac that meets the floor.
+PYTHON_SPEC=">=$MIN_PYTHON"
+# What to install when nothing on this Mac is new enough.
+RECOMMENDED_PYTHON="3.15"
 PYTHON_PAGE="https://www.python.org/downloads/macos/"
 # uv never downloads a Python here, in any command: the person installs one
 # from python.org (step 2 opens the page when none fits).
@@ -162,7 +160,7 @@ print_step "STEP 2: Preparing $VENV_DIR/"
 # supported range — a leftover venv built on an unsupported Python would fail
 # in step 3 with an unresolvable dependency tree instead of here.
 if [ -x "$VENV_DIR/bin/python" ]; then
-    if MIN="$MIN_PYTHON" MAX="$MAX_PYTHON" "$VENV_DIR/bin/python" -c 'import os, sys; bound = lambda k: tuple(int(p) for p in os.environ[k].split(".")); sys.exit(0 if bound("MIN") <= sys.version_info[:2] < bound("MAX") else 1)' 2>/dev/null; then
+    if MIN="$MIN_PYTHON" "$VENV_DIR/bin/python" -c 'import os, sys; bound = tuple(int(p) for p in os.environ["MIN"].split(".")); sys.exit(0 if sys.version_info[:2] >= bound else 1)' 2>/dev/null; then
         print_info "$VENV_DIR/ already exists — reusing"
     else
         print_info "$VENV_DIR/ uses an unsupported Python — rebuilding it"
@@ -181,12 +179,13 @@ if [ ! -x "$VENV_DIR/bin/python" ]; then
         printf '%s\n' "$UV_OUT"
         case "$UV_OUT" in
             *"No interpreter found"*|*"No Python interpreter"*)
-                print_error "No Python $MIN_PYTHON to $LAST_PYTHON found on this Mac."
+                print_error "No Python $MIN_PYTHON or newer found on this Mac."
                 print_info  "Opening the download page: $PYTHON_PAGE"
-                print_info  "Install Python $LAST_PYTHON from there (3.14 and newer do not work yet),"
+                print_info  "Recommended: Python $RECOMMENDED_PYTHON."
+                print_info  "Python $MIN_PYTHON and anything newer all work. Install one,"
                 print_info  "then run this script again."
                 open "$PYTHON_PAGE" >/dev/null 2>&1 || true
-                gui_alert "AutoCua needs Python $MIN_PYTHON to $LAST_PYTHON.\n\nDownload page: $PYTHON_PAGE\n\nInstall Python $LAST_PYTHON, then run this script again."
+                gui_alert "AutoCua needs Python $MIN_PYTHON or newer.\n\nRecommended: Python $RECOMMENDED_PYTHON.\n\nDownload page: $PYTHON_PAGE\n\nInstall it, then run this script again."
                 ;;
             *)
                 print_error "Could not create $VENV_DIR/ (uv's message is above)."
