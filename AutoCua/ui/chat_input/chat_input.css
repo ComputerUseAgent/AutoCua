@@ -655,7 +655,14 @@ body.left-bar-animating .chat-container-wrapper {
    over the upper lines and stole the clicks there — you could click/edit the bottom
    couple of lines but the ones above were keyboard-only. So also lift while the
    textarea is focused (i.e. while editing the draft): the box's upper lines then
-   sit above the grid and every visible line is clickable. Focus-out reverts.
+   sit above the grid and every visible line is clickable.
+
+   And while a draft is in it, focused or not: a long draft pushes the strip up
+   into the grid's room too, and a click on the strip's picker takes the focus
+   out of the text box, so on the focus alone the box went back under the grid
+   between the press and the release and the picker never got the click (seen
+   2026-12-19: Full control / Agent screen could not be changed). An empty box
+   out of focus goes back down.
 
    The lift is only safe because of the rule after it: the wrapper is transparent
    and nearly as tall as the window, so lifted it covered the whole grid, the
@@ -664,7 +671,8 @@ body.left-bar-animating .chat-container-wrapper {
    was under it — the "first click does nothing" bug. */
 .chat-container-wrapper:has(.chat-model-dropdown.open),
 .chat-container-wrapper:has(.agent-response-strip.open),   /* the strip, up: its upper row is in the main box's room */
-.chat-container-wrapper:has(.chat-input:focus) {
+.chat-container-wrapper:has(.chat-input:focus),
+.chat-container-wrapper:has(.chat-input:not(:placeholder-shown)) {   /* a draft in it */
     z-index: 40;
 }
 
