@@ -2436,7 +2436,7 @@ def send_shell_status_to_frontend(event, data=None, label=None):
 
 
 def send_flow_to_frontend(event, payload=None):
-    """Drive the bottom 'Tool response' tool-flow chain (window.toolFlow.onFlow)."""
+    """Drive the run's tool line (window.toolFlow.onFlow, ui/container/tool_line/tool_line.js)."""
     global webview_window
     if webview_window:
         try:

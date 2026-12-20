@@ -970,12 +970,29 @@ body.left-bar-animating .chat-container-wrapper {
     animation-play-state: paused;
 }
 
+/* The agent's live text (script.js streamAgentText), on the strip's one
+   line: it comes up whole, and when longer, a line at a time, each next one
+   coming up in the last one's place (the tool line's words,
+   container/tool_line/: .tl-word, .tl-text). Every move at the strip's
+   speed. */
 .agent-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    height: var(--row);
+    line-height: var(--row);
+    overflow: hidden;
     font-weight: 600;
     color: rgba(90, 90, 90, 0.95);
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+}
+.agent-text > .tl-word.tl-in,
+.agent-text > .tl-word.tl-out {
+    animation-duration: var(--strip-speed);
+}
+.agent-text .tl-text {
+    transition-duration: var(--strip-speed);
 }
 
 .chat-input::placeholder {

@@ -5,8 +5,8 @@
    one under the other in the order they start. Each is a copy of the tool
    box (agent.css) with its agent's bot outside its left at its top, the
    place and size of the run's bot (chain_bot.css): the browser's or the
-   phone's screen, then the tool chain (its logos only) and the tracking
-   progress (tracking_progress.css); a coder's box is its box card
+   phone's screen, then the tracking progress (tracking_progress.css), the
+   tool line under them (tool_line.css); a coder's box is its box card
    (cli/cli_container/coder_card.js). A box opens and closes by its slot's
    height and opacity; its bot comes in from its left, as the run's bot does
    (chat_input/mode_bot.js comeIn).
@@ -76,22 +76,24 @@
 }
 
 /* The browser's and the iOS and Android agents' box: like the run's tool box while it
-   runs (agent.css), no line, three tool steps tall: its screen, a gap, the
-   chain's logos, a gap, the tracking progress. */
+   runs (agent.css), no line: its screen, a gap, the tracking progress, and
+   under them, a gap below, its tool line (tool_line.css). */
 .sub-box[data-kind="browser"],
 .sub-box[data-kind="ios"],
 .sub-box[data-kind="android"] {
     border: 1px solid transparent;
     border-radius: var(--glass-radius);
     padding: var(--bl-pad-y) var(--bl-pad-x);
-    min-height: calc(var(--screen-h) + 2 * var(--bl-pad-y) + 2px);
+    min-height: calc(var(--screen-h) + var(--tf-gap) + var(--tf-icon) + 2 * var(--bl-pad-y) + 2px);
     display: grid;
-    grid-template-columns: var(--screen-w) calc(var(--tf-icon) + 4px) minmax(0, 1fr);
+    grid-template-columns: var(--screen-w) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) var(--tf-icon);
     column-gap: var(--bl-pad-x);
+    row-gap: var(--tf-gap);
 }
 /* The screen, at the box's top left (screen.css): the run's own screen's size
-   (the turn's --screen-ar and --screen-w, chat_scroll.css), so its chain and
-   tracking progress line up under the run's (owner, 2026-10-18: a wider
+   (the turn's --screen-ar and --screen-w, chat_scroll.css), so its tool line
+   and tracking progress line up under the run's (owner, 2026-10-18: a wider
    browser window pushed them right; the phone's narrow one pulled them left),
    and its look: the run's screen stage (below). */
 .sub-screen {
@@ -147,13 +149,15 @@
     max-height: 100%;
     border-radius: 8px;
 }
-/* The tool chain (agent.css, globe_shell.css) and the tracking progress
-   (tracking_progress.css), each as tall as the box. */
-.sub-box > .tool-panel {
+/* The tracking progress (tracking_progress.css) right of the screen, as
+   tall as it; the tool line under both. */
+.sub-box > .tracking-panel {
+    grid-row: 1;
     grid-column: 2;
 }
-.sub-box > .tracking-panel {
-    grid-column: 3;
+.sub-box > .tool-line {
+    grid-row: 2;
+    grid-column: 1 / -1;
 }
 
 /* They go where the run's tool box goes: under a full-size stage (Skills). */

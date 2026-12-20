@@ -429,7 +429,7 @@ MIT license. AutoCua does not redistribute them.
 |---|---|
 | **Author** | Jakub Antalik |
 | **Upstream** | thinking-orbs v0.3.2, https://libraries.dev/orbs (https://github.com/Jakubantalik/Libraries.dev) |
-| **How it reaches you** | **Vendored, modified.** Parts of it are ported to plain JavaScript and CSS, committed, and shipped in the wheel. The desktop app's page loads: the orb engine, presets and painter (`AutoCua/ui/thinking_orb/thinking_orb.js`); the text shimmer (`AutoCua/ui/thinking_orb/shimmer.css`); and the "searching" globe and "composing" ribbon orbs (`AutoCua/ui/container/agent/agent.js`, with copies in `AutoCua/ui/cli/cli_container/tool_icons.js`). The "connecting" orb (`AutoCua/browser/connector/glow/glow.js`) is injected by the browser agent into the pages it drives. |
+| **How it reaches you** | **Vendored, modified.** Parts of it are ported to plain JavaScript and CSS, committed, and shipped in the wheel. The desktop app's page loads: the orb engine, presets and painter (`AutoCua/ui/thinking_orb/thinking_orb.js`); the text shimmer (`AutoCua/ui/thinking_orb/shimmer.css`); and the "searching" globe and "composing" ribbon orbs (`AutoCua/ui/container/tool_line/tool_logos.js`, with copies in `AutoCua/ui/cli/cli_container/tool_icons.js`). The "connecting" orb (`AutoCua/browser/connector/glow/glow.js`) is injected by the browser agent into the pages it drives. |
 | **License** | MIT, "Copyright (c) 2026 Jakub Antalik", reproduced below |
 | **Used by** | The desktop app's agent status and tool icons; the browser agent's on-page indicator. |
 

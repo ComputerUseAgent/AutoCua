@@ -1,7 +1,7 @@
 // =====================================================================
 // Shell terminal — while a shell command (or an AppleScript) runs, its lines take
-// the tool chain's place in the agent container; when it is done the chain is
-// back. The screen keeps the screenshot. Self-contained here. Driven by the
+// the tracking progress's place in the agent container; when it is done the
+// tracking progress is back. The screen keeps the screenshot. Self-contained here. Driven by the
 // backend's existing pywebview hooks:
 //     window.shellStart() / window.shellResult() / window.shellEnd()  — shell terminal
 //     window.webSearchStart() / window.webSearchEnd()                 — no-ops, see below
@@ -9,7 +9,7 @@
 // search now just leaves the live screenshot up. The two hooks stay defined (and
 // do nothing) because service.py / script.js / chat_input.js still call them.
 // DOM lives in container/agent/agent.tsx (#shellPanel/#shellTerminalContainer);
-// globe_shell.css lays it over the chain. Elements are resolved lazily (on
+// globe_shell.css lays it over the tracking progress. Elements are resolved lazily (on
 // each event), so this file's load order doesn't matter.
 // =====================================================================
 (function () {
@@ -118,7 +118,7 @@
         overRO.observe(body);
     };
 
-    // Fade the terminal in over the tool chain, and out again (#shellPanel).
+    // Fade the terminal in over the tracking progress, and out again (#shellPanel).
     const setShellPanel = (on) => {
         const p = document.getElementById('shellPanel');
         if (p) p.classList.toggle('is-active', on);

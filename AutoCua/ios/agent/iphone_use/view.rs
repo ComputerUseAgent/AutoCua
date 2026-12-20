@@ -773,8 +773,9 @@ impl AgentResponseFormatter {
     }
 
     /// This turn's tools from the parsed action block, in the order they
-    /// run, for the frontend's tool-flow chain. e.g.
-    ///     [{"name": "left_click", "clicks": 2}, {"name": "input"}, {"name": "web"}]
+    /// run, for the frontend's tool line, each with its whole call (`call`,
+    /// the JSON the line shows beside the tool's logo). e.g.
+    ///     [{"name": "click", "call": {"type": "click", "id": 4}}, {"name": "input", "call": {...}}]
     #[staticmethod]
     fn extract_tools<'py>(normalized_response: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyList>> {
         let py = normalized_response.py();
@@ -806,6 +807,7 @@ impl AgentResponseFormatter {
                 if tool_name.eq("video_player")? && item.contains("value")? {
                     tool.set_item("value", item.call_method1("get", ("value",))?)?;
                 }
+                tool.set_item("call", &item)?;
                 tools.append(tool)?;
             }
             Ok(())

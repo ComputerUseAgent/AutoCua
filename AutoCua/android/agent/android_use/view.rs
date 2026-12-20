@@ -762,8 +762,9 @@ const FIELD_EMOJIS: &[(&str, &str)] = &[
 pub struct AgentResponseFormatter;
 
 /// Pull this turn's tools from the parsed action block, in execution order,
-/// for the frontend tool-flow chain. e.g.
-///     [{"name": "click"}, {"name": "scroll", "direction": "up"}, {"name": "web"}]
+/// for the frontend tool line, each with its whole call (`call`, the JSON the
+/// line shows beside the tool's logo). e.g.
+///     [{"name": "click", "call": {"type": "click", "id": 4}}, {"name": "scroll", "direction": "up", "call": {...}}]
 pub fn extract_tools_impl(normalized_response: &str) -> Vec<Value> {
     let mut tools: Vec<Value> = Vec::new();
     let Ok(Value::Object(data)) = serde_json::from_str::<Value>(normalized_response) else {
@@ -795,6 +796,7 @@ pub fn extract_tools_impl(normalized_response: &str) -> Vec<Value> {
                 tool.insert("value".into(), v.clone());
             }
         }
+        tool.insert("call".into(), item.clone());
         tools.push(Value::Object(tool));
     }
     tools
