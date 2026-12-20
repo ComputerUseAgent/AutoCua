@@ -12,10 +12,10 @@
 //! so nothing done on it can move or take them.
 //!
 //! This file only makes the Agent screen and keeps it: its folder, the key a
-//! program needs to open on it, Xvfb itself and its picture. Not here yet: the
-//! apps on it, its film, and what the controller's tools do on it (the clicks,
-//! typed text, keys, the scan). Where Xvfb comes from, and the yes it is
-//! fetched after, is Python's part (agent_screen/linux/service.py).
+//! program needs to open on it, Xvfb itself, its wallpaper and its picture.
+//! Not here yet: the apps on it, its film, and what the controller's tools do
+//! on it (the clicks, typed text, keys, the scan). Where Xvfb comes from, and
+//! the yes it is fetched after, is Python's part (agent_screen/linux/service.py).
 //!
 //! This file is a part of the app's one Rust module (AutoCua.agent_native, as
 //! AutoCua.agent_native.agent_screen; lib.rs names the file, Linux only), as
@@ -23,30 +23,38 @@
 //! at run time, and the one program started is Xvfb.
 //!
 //! No crates of its own: the Rust standard library, libc for Linux's own
-//! calls, and pyo3 for the functions Python calls
-//! (agent_screen/linux/service.py):
+//! calls, the module's image crate to read the wallpaper's JPEG, and pyo3 for
+//! the functions Python calls (agent_screen/linux/service.py):
 //!     start(xvfb, width, height)
 //!                 make the Agent screen (once), give its display, its key
 //!                 file and its size
+//!     wallpaper(file)
+//!                 show a picture as its wallpaper (with none it is black)
 //!     shot()      one picture of it
+//!     mark()      a number that changes whenever its pixels change
 //!     running()   the key file of the one that is up, or nothing
 //!     stop()      end it and take its folder away
 //! One thread of the app starts Xvfb and stays for as long as it runs (`keep`).
 //! When the app ends, however it ends, Linux ends Xvfb.
 //!
-//! Light. Seen on Ubuntu 26.04 (2026-12-20), at 1920x1080, on mains power (the
-//! times are longer on battery):
-//!   - Up in about 0.1 seconds, and ended in about 0.01.
+//! Light. Seen on Ubuntu 26.04 (2026-12-20), at 1920x1080:
+//!   - Up in about 0.1 seconds, and ended in about 0.01 (on mains power).
 //!   - Xvfb holds 67 MB. Of that, 19 MB are its own alone, 8 of them the
 //!     picture file; the rest is libraries it shares with other programs
 //!     (see `make` for the largest).
+//!   - Its wallpaper: 8 MB more in Xvfb, its one copy of it, and a quarter of
+//!     a second, once, at the start (on battery). This app keeps about 4 MB
+//!     of that work.
 //!   - While nothing changes on it, nothing runs: in 30 seconds neither Xvfb
 //!     nor this app's thread for it was woken once (0 ms of processor), with
 //!     nothing on it and with a window open on it.
-//!   - A picture costs this app 6 ms (4 here, 2 in Python) and Xvfb nothing.
-//!     None is taken but when one is asked for. After its first pictures the
-//!     app keeps about 14 MB: the room they were made in, which the C library
-//!     holds for the next one. It does not grow.
+//!   - A picture costs Xvfb nothing, and this app 9 ms on battery: 5.5 here
+//!     and the rest for Python's image. `mark` costs 2.3 ms. None is taken
+//!     but when one is asked for. After its first pictures the app keeps
+//!     about 14 MB, 6 for the bytes and 8 for Python's image: room the C
+//!     library holds for the next one. It does not grow.
+//!   - The film (service.py) while someone watches a still screen: 4% of one
+//!     core on battery. With nobody watching, nothing runs for it.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -54,6 +62,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -85,6 +94,8 @@ struct Screen {
     display: String,
     /// The file that holds its key.
     key: PathBuf,
+    /// The key itself, for this app's own connection to it (`hand_over`).
+    secret: [u8; 16],
     /// Xvfb's picture file: the screen's pixels as they are now.
     pixels: PathBuf,
     layout: Layout,
@@ -184,9 +195,9 @@ fn make_folder() -> Result<PathBuf, String> {
 /// The file is one entry in the X authority format: five fields, each a
 /// 2-byte length and its bytes, but for the first, a bare number. That one,
 /// 65535, with the two empty fields after it, says "for any display", so the
-/// key needs no display number in it.
-fn write_key(file: &Path) -> Result<(), String> {
-    let written = || -> io::Result<()> {
+/// key needs no display number in it. Gives back the key.
+fn write_key(file: &Path) -> Result<[u8; 16], String> {
+    let written = || -> io::Result<[u8; 16]> {
         let mut key = [0u8; 16];
         File::open("/dev/urandom")?.read_exact(&mut key)?;
         let mut entry = 0xFFFFu16.to_be_bytes().to_vec();
@@ -194,7 +205,8 @@ fn write_key(file: &Path) -> Result<(), String> {
             entry.extend_from_slice(&(part.len() as u16).to_be_bytes());
             entry.extend_from_slice(part);
         }
-        OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?.write_all(&entry)
+        OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?.write_all(&entry)?;
+        Ok(key)
     };
     written().map_err(|why| format!("the Agent screen's key could not be written: {why}"))
 }
@@ -351,7 +363,7 @@ fn free_number() -> Result<u32, String> {
 /// key, then Xvfb.
 fn make(folder: &Path, xvfb: &Path, number: u32, width: u32, height: u32) -> Result<Screen, String> {
     let key = folder.join("key");
-    write_key(&key)?;
+    let secret = write_key(&key)?;
     // What Xvfb says goes to a file, not a pipe: a pipe nobody reads fills up and holds Xvfb.
     let log = File::create(folder.join("log")).map_err(|why| format!("the Agent screen's folder could not be written: {why}"))?;
     let mut ends: [RawFd; 2] = [-1; 2];
@@ -393,7 +405,7 @@ fn make(folder: &Path, xvfb: &Path, number: u32, width: u32, height: u32) -> Res
         .and_then(|_| {
             let pixels = folder.join("Xvfb_screen0"); // Xvfb's own name for the picture file of its screen 0
             let layout = read_layout(&pixels)?;
-            Ok(Screen { folder: folder.to_path_buf(), display: format!(":{number}"), key, pixels, layout, program: program.clone() })
+            Ok(Screen { folder: folder.to_path_buf(), display: format!(":{number}"), key, secret, pixels, layout, program: program.clone() })
         });
     if up.is_err() {
         program.end();
@@ -445,34 +457,241 @@ fn start_screen(xvfb: &Path, width: u32, height: u32) -> Result<Facts, String> {
     }
 }
 
-/// Its picture as it is now: its width, its height and its pixels, top row
-/// first, three bytes each: red, green, blue. They are the pixels Xvfb keeps in
-/// its picture file, so taking one asks Xvfb nothing and is safe from any
-/// thread. The Agent screen's own pointer is not in it (-nocursor; seen
-/// without: the pointer's arrow was in the file at its point).
-fn picture() -> Result<(usize, usize, Vec<u8>), String> {
-    let (pixels, layout, program) = match hold(&SCREEN).as_ref() {
-        Some(up) => (up.pixels.clone(), up.layout, up.program.clone()),
-        None => return Err(NOT_STARTED.to_string()),
-    };
-    if program.has_ended() {
-        return Err(ENDED.to_string());
+/// How many of the picture file's rows are read at once: a part of the file,
+/// so the app never holds all of it (half a megabyte at 1920 wide).
+const ROWS_AT_ONCE: usize = 64;
+
+/// Where the Agent screen that is up keeps its pixels: its picture file, and
+/// their layout in it.
+fn view() -> Result<(PathBuf, Layout), String> {
+    match hold(&SCREEN).as_ref() {
+        Some(up) if !up.program.has_ended() => Ok((up.pixels.clone(), up.layout)),
+        Some(_) => Err(ENDED.to_string()),
+        None => Err(NOT_STARTED.to_string()),
     }
-    let mut rows = vec![0u8; layout.row * layout.height];
-    File::open(&pixels)
-        .and_then(|file| file.read_exact_at(&mut rows, layout.start))
-        .map_err(|_| ENDED.to_string())?;
+}
+
+/// The picture file's rows, top row first, read ROWS_AT_ONCE at a time and
+/// each part handed to `take` with the number of its first row. They are the
+/// pixels Xvfb keeps in its picture file, so reading them asks Xvfb nothing
+/// and is safe from any thread.
+fn read_rows(pixels: &Path, layout: Layout, mut take: impl FnMut(usize, &[u8])) -> Result<(), String> {
+    let file = File::open(pixels).map_err(|_| ENDED.to_string())?;
+    let mut part = vec![0u8; layout.row * ROWS_AT_ONCE.min(layout.height)];
+    let mut first = 0;
+    while first < layout.height {
+        let rows = &mut part[..layout.row * ROWS_AT_ONCE.min(layout.height - first)];
+        file.read_exact_at(rows, layout.start + (first * layout.row) as u64).map_err(|_| ENDED.to_string())?;
+        take(first, rows);
+        first += ROWS_AT_ONCE;
+    }
+    Ok(())
+}
+
+/// Its picture as it is now, written into `picture`: its pixels, top row
+/// first, three bytes each: red, green, blue. The Agent screen's own pointer
+/// is not in it (-nocursor; seen without: the pointer's arrow was in the file
+/// at its point).
+fn fill(pixels: &Path, layout: Layout, picture: &mut [u8]) -> Result<(), String> {
     // Where red, green and blue are among a pixel's four bytes.
     let (red, green, blue) = if layout.blue_first { (2, 1, 0) } else { (1, 2, 3) };
-    let mut picture = vec![0u8; layout.width * layout.height * 3];
-    for (row, line) in rows.chunks_exact(layout.row).zip(picture.chunks_exact_mut(layout.width * 3)) {
-        for (pixel, colour) in row.chunks_exact(4).zip(line.chunks_exact_mut(3)) {
-            colour[0] = pixel[red];
-            colour[1] = pixel[green];
-            colour[2] = pixel[blue];
+    let across = layout.width * 3; // the bytes of one row of the picture
+    read_rows(pixels, layout, |first, rows| {
+        for (row, line) in rows.chunks_exact(layout.row).zip(picture[first * across..].chunks_exact_mut(across)) {
+            for (pixel, colour) in row.chunks_exact(4).zip(line.chunks_exact_mut(3)) {
+                colour[0] = pixel[red];
+                colour[1] = pixel[green];
+                colour[2] = pixel[blue];
+            }
+        }
+    })
+}
+
+/// A number that changes whenever the screen's pixels change: a hash of them
+/// in four lanes, each word mixed in by a step that can be undone, so a change
+/// of one word always changes the number. Nothing is made of the pixels, so it
+/// costs far less than a picture: the film asks it first.
+fn mark_of(pixels: &Path, layout: Layout) -> Result<u64, String> {
+    const MIX: u64 = 0x9E37_79B9_7F4A_7C15; // odd: multiplying by it can be undone
+    let mut lanes = [1u64, 2, 3, 4];
+    read_rows(pixels, layout, |_, rows| {
+        let mut words = rows.chunks_exact(32);
+        for four in &mut words {
+            for (lane, word) in lanes.iter_mut().zip(four.chunks_exact(8)) {
+                *lane = (*lane ^ u64::from_le_bytes(word.try_into().unwrap())).wrapping_mul(MIX);
+            }
+        }
+        for (at, byte) in words.remainder().iter().enumerate() {
+            lanes[at % 4] = (lanes[at % 4] ^ u64::from(*byte)).wrapping_mul(MIX);
+        }
+    })?;
+    Ok(lanes.iter().fold(0, |mark, lane| mark.rotate_left(16) ^ lane))
+}
+
+// ---------------------------------------------------------------- the wallpaper
+
+/// How long Xvfb gets for each part of the wallpaper.
+const X_WAIT: Duration = Duration::from_secs(10);
+
+// The requests the wallpaper takes, by their numbers in X's protocol.
+const CHANGE_WINDOW_ATTRIBUTES: u8 = 2;
+const GET_INPUT_FOCUS: u8 = 43;
+const CREATE_PIXMAP: u8 = 53;
+const FREE_PIXMAP: u8 = 54;
+const CREATE_GC: u8 = 55;
+const FREE_GC: u8 = 60;
+const CLEAR_AREA: u8 = 61;
+const PUT_IMAGE: u8 = 72;
+
+/// The zero bytes that make `length` bytes a whole number of X's 4-byte words.
+fn pad(length: usize) -> usize {
+    (4 - length % 4) % 4
+}
+
+/// One request of X's protocol, its numbers low byte first: its number, its
+/// one-byte field, its length in words, then its other fields.
+fn request(code: u8, detail: u8, fields: &[&[u8]]) -> Vec<u8> {
+    let fields = fields.concat();
+    let mut ask = vec![code, detail];
+    ask.extend_from_slice(&(((4 + fields.len()) / 4) as u16).to_le_bytes());
+    ask.extend_from_slice(&fields);
+    ask
+}
+
+/// The wallpaper's picture from its file (a JPEG), made to cover `width` x
+/// `height` the way a wallpaper is: as large as it must be, its middle kept.
+/// Gives back the picture (red, green and blue a pixel) and where the screen's
+/// part of it starts. Each pixel is the average of the file's pixels under it
+/// (`thumbnail`): a filtered resize first makes a copy of the picture in
+/// floating point, 63 MB for the app's.
+fn fitted(file: &Path, width: usize, height: usize) -> Result<(image::RgbImage, usize, usize), String> {
+    let picture = fs::read(file)
+        .map_err(|why| why.to_string())
+        .and_then(|bytes| image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).map_err(|why| why.to_string()))
+        .map_err(|why| format!("the wallpaper {} could not be read: {why}", file.display()))?
+        .into_rgb8();
+    let (wide, high) = (picture.width() as f64, picture.height() as f64);
+    let scale = f64::max(width as f64 / wide, height as f64 / high);
+    let (wide, high) = (((wide * scale).round() as usize).max(width), ((high * scale).round() as usize).max(height));
+    let covering = image::imageops::thumbnail(&picture, wide as u32, high as u32);
+    Ok((covering, (wide - width) / 2, (high - height) / 2))
+}
+
+/// Hands the wallpaper to the Agent screen's X server, as a program on it
+/// would (`xsetroot` does the same): the screen's part of `picture`, from
+/// `left`, `top`, goes into a pixmap, and the pixmap becomes the background
+/// of the root window, the one under all others. Xvfb keeps it for as long as
+/// it is that background, also once this connection has closed (-noreset
+/// keeps it with no program connected), and paints it wherever no window is,
+/// also where one has just closed.
+fn hand_over(display: &str, secret: &[u8; 16], picture: &image::RgbImage, left: usize, top: usize, width: usize, height: usize) -> Result<(), String> {
+    let lost = |why: io::Error| format!("the Agent screen did not take its wallpaper: {why}");
+    let number = display.trim_start_matches(':').parse::<u32>().map_err(|_| NOT_STARTED.to_string())?;
+    let mut x = UnixStream::connect(socket_of(number)).map_err(lost)?;
+    x.set_read_timeout(Some(X_WAIT)).and_then(|_| x.set_write_timeout(Some(X_WAIT))).map_err(lost)?;
+
+    // Hello: numbers low byte first ('l'), protocol 11.0, and the key (see `write_key`).
+    let mut hello = vec![b'l', 0, 11, 0, 0, 0];
+    hello.extend_from_slice(&(KEY_KIND.len() as u16).to_le_bytes());
+    hello.extend_from_slice(&(secret.len() as u16).to_le_bytes());
+    hello.extend_from_slice(&[0, 0]);
+    hello.extend_from_slice(KEY_KIND);
+    hello.resize(hello.len() + pad(KEY_KIND.len()), 0);
+    hello.extend_from_slice(secret);
+    x.write_all(&hello).map_err(lost)?;
+    let mut head = [0u8; 8];
+    x.read_exact(&mut head).map_err(lost)?;
+    let mut said = vec![0u8; u16::from_le_bytes([head[6], head[7]]) as usize * 4];
+    x.read_exact(&mut said).map_err(lost)?;
+    if head[0] != 1 {
+        let why = said.get(..head[1] as usize).unwrap_or(&said);
+        return Err(format!("the Agent screen did not let its wallpaper in: {}", String::from_utf8_lossy(why).trim()));
+    }
+    // What it said of itself: the number of `size` bytes at `at`, low byte first.
+    let number = |at: usize, size: usize| -> Result<usize, String> {
+        said.get(at..at + size)
+            .map(|bytes| bytes.iter().rev().fold(0, |number, byte| number << 8 | *byte as usize))
+            .ok_or_else(|| "the Agent screen's answer to its wallpaper was cut short".to_string())
+    };
+    // The ids a program gives what it makes: `base` with some of `mask`'s bits.
+    let (base, mask) = (number(4, 4)? as u32, number(8, 4)? as u32);
+    let longest = number(18, 2)? * 4; // the longest request it takes, in bytes
+    let vendor = number(16, 2)?;
+    let low_first = number(22, 1)? == 0; // a pixel's bytes go lowest first
+    // Its picture formats, 8 bytes each (depth, bits a pixel, ...), then its first screen.
+    let formats = 32 + vendor + pad(vendor);
+    let bits = (0..number(21, 1)?).map(|n| formats + n * 8).find(|at| number(*at, 1) == Ok(24)).map(|at| number(at + 1, 1));
+    let screen = formats + number(21, 1)? * 8;
+    let root = number(screen, 4)? as u32;
+    if number(screen + 38, 1)? != 24 || bits != Some(Ok(32)) || mask.count_ones() < 2 {
+        return Err("the Agent screen's pixels are not laid out the way its wallpaper is".to_string());
+    }
+    let pixmap = base | (1u32 << mask.trailing_zeros()) & mask;
+    let gc = base | (2u32 << mask.trailing_zeros()) & mask; // the tool the pixmap is drawn with
+    let (wide, high) = ((width as u16).to_le_bytes(), (height as u16).to_le_bytes());
+    let mut asks = request(CREATE_PIXMAP, 24, &[&pixmap.to_le_bytes(), &root.to_le_bytes(), &wide, &high]);
+    asks.extend(request(CREATE_GC, 0, &[&gc.to_le_bytes(), &pixmap.to_le_bytes(), &0u32.to_le_bytes()]));
+    x.write_all(&asks).map_err(lost)?;
+
+    // The picture, a strip of its rows at a time: as many as the longest request holds.
+    let rows_at_once = longest.saturating_sub(24) / (width * 4);
+    if rows_at_once == 0 {
+        return Err("the Agent screen is too wide for its wallpaper".to_string());
+    }
+    let (pixels, across) = (picture.as_raw(), picture.width() as usize * 3);
+    let mut strip = Vec::with_capacity(24 + rows_at_once * width * 4);
+    for first in (0..height).step_by(rows_at_once) {
+        let rows = rows_at_once.min(height - first);
+        strip.clear();
+        strip.extend_from_slice(&[PUT_IMAGE, 2]); // 2: each pixel whole, as the screen keeps it (ZPixmap)
+        strip.extend_from_slice(&((6 + rows * width) as u16).to_le_bytes());
+        strip.extend_from_slice(&pixmap.to_le_bytes());
+        strip.extend_from_slice(&gc.to_le_bytes());
+        strip.extend_from_slice(&wide);
+        strip.extend_from_slice(&(rows as u16).to_le_bytes());
+        strip.extend_from_slice(&[0, 0]); // its place: x
+        strip.extend_from_slice(&(first as u16).to_le_bytes()); // and y
+        strip.extend_from_slice(&[0, 24, 0, 0]); // no bits left out at the start, depth 24
+        for row in first..first + rows {
+            let start = (top + row) * across + left * 3;
+            for colour in pixels[start..start + width * 3].chunks_exact(3) {
+                let (red, green, blue) = (colour[0], colour[1], colour[2]);
+                strip.extend_from_slice(&if low_first { [blue, green, red, 0] } else { [0, red, green, blue] });
+            }
+        }
+        x.write_all(&strip).map_err(lost)?;
+    }
+
+    // The pixmap becomes the root window's background, which holds it from
+    // then on, so this connection lets go of it and of its drawing tool. The
+    // root window is painted again, and an answer is asked for: once it comes,
+    // Xvfb has done all of it.
+    let mut asks = request(CHANGE_WINDOW_ATTRIBUTES, 0, &[&root.to_le_bytes(), &1u32.to_le_bytes(), &pixmap.to_le_bytes()]);
+    asks.extend(request(FREE_PIXMAP, 0, &[&pixmap.to_le_bytes()]));
+    asks.extend(request(FREE_GC, 0, &[&gc.to_le_bytes()]));
+    asks.extend(request(CLEAR_AREA, 0, &[&root.to_le_bytes(), &[0u8; 8]])); // all of it: from 0, 0, to its edges
+    asks.extend(request(GET_INPUT_FOCUS, 0, &[]));
+    x.write_all(&asks).map_err(lost)?;
+    loop {
+        let mut answer = [0u8; 32];
+        x.read_exact(&mut answer).map_err(lost)?;
+        match answer[0] {
+            0 => return Err(format!("the Agent screen refused its wallpaper: X's error {} on request {}", answer[1], answer[10])),
+            1 => return Ok(()), // the answer asked for
+            _ => {}             // an event: none was asked for
         }
     }
-    Ok((layout.width, layout.height, picture))
+}
+
+/// The Agent screen's own wallpaper, from its file (see `wallpaper`).
+fn show_wallpaper(file: &Path) -> Result<(), String> {
+    let (display, secret, width, height) = match hold(&SCREEN).as_ref() {
+        Some(up) if !up.program.has_ended() => (up.display.clone(), up.secret, up.layout.width, up.layout.height),
+        Some(_) => return Err(ENDED.to_string()),
+        None => return Err(NOT_STARTED.to_string()),
+    };
+    let (picture, left, top) = fitted(file, width, height)?;
+    hand_over(&display, &secret, &picture, left, top, width, height)
 }
 
 // ---------------------------------------------------------------- what Python calls
@@ -496,11 +715,31 @@ fn start(py: Python<'_>, xvfb: PathBuf, width: u32, height: u32) -> PyResult<Bou
 }
 
 #[pyfunction]
+#[doc = "Show a picture (a JPEG file) as the Agent screen's wallpaper: the background of\n\
+its root window, under every window, made to cover the screen. Xvfb keeps it."]
+fn wallpaper(py: Python<'_>, file: PathBuf) -> PyResult<()> {
+    py.detach(move || show_wallpaper(&file)).map_err(failed)
+}
+
+#[pyfunction]
 #[doc = "One picture of the Agent screen: (width, height, pixels), top row first, three\n\
 bytes a pixel: red, green, blue."]
 fn shot(py: Python<'_>) -> PyResult<(usize, usize, Bound<'_, PyBytes>)> {
-    let (width, height, pixels) = py.detach(picture).map_err(failed)?;
-    Ok((width, height, PyBytes::new(py, &pixels)))
+    let (pixels, layout) = py.detach(view).map_err(failed)?;
+    // Written straight into the bytes Python gets, with Python free meanwhile:
+    // nobody else sees them before they are given back.
+    let picture = PyBytes::new_with(py, layout.width * layout.height * 3, |picture| {
+        py.detach(|| fill(&pixels, layout, picture)).map_err(failed)
+    })?;
+    Ok((layout.width, layout.height, picture))
+}
+
+#[pyfunction]
+#[doc = "A number that changes whenever the Agent screen's pixels change (a hash of\n\
+them): far cheaper than a picture, to see whether a new one is worth taking."]
+fn mark(py: Python<'_>) -> PyResult<u64> {
+    let (pixels, layout) = py.detach(view).map_err(failed)?;
+    py.detach(|| mark_of(&pixels, layout)).map_err(failed)
 }
 
 #[pyfunction]
@@ -527,7 +766,9 @@ fn stop(py: Python<'_>) {
 /// Fills the agent_screen part of the module with the functions above.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(start, m)?)?;
+    m.add_function(wrap_pyfunction!(wallpaper, m)?)?;
     m.add_function(wrap_pyfunction!(shot, m)?)?;
+    m.add_function(wrap_pyfunction!(mark, m)?)?;
     m.add_function(wrap_pyfunction!(running, m)?)?;
     m.add_function(wrap_pyfunction!(stop, m)?)?;
     Ok(())
