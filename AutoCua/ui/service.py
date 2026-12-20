@@ -1988,15 +1988,17 @@ def agent_screen_live():
     (DesktopWindow). `edge` is how many pixels the view's longer side can show.
 
     Only while a run has made the Agent screen: asking never makes one. On
-    macOS and Windows; elsewhere the page shows the screen box's own pictures."""
+    macOS, Windows and Linux; elsewhere the page shows the screen box's own pictures."""
     from flask import request, Response
     one = None
-    if IS_MAC or IS_WINDOWS:
+    if IS_MAC or IS_WINDOWS or IS_LINUX:
         try:
             if IS_MAC:
                 from AutoCua.agent_screen.mac.service import running
-            else:
+            elif IS_WINDOWS:
                 from AutoCua.agent_screen.windows.service import running
+            else:
+                from AutoCua.agent_screen.linux.service import running
             one = running()
         except Exception:
             debug_exception("agent screen live")
@@ -2059,14 +2061,16 @@ def agent_screen_made():
     run's bot till then (chat_input.js, mode_bot.js): macOS adding the
     Agent screen's display stopped the whole screen for about 0.3 s
     (measured 2026-12-14), and the bot's flight jumped in that stop. On
-    macOS and Windows."""
+    macOS, Windows and Linux."""
     one = None
-    if IS_MAC or IS_WINDOWS:
+    if IS_MAC or IS_WINDOWS or IS_LINUX:
         try:
             if IS_MAC:
                 from AutoCua.agent_screen.mac.service import running
-            else:
+            elif IS_WINDOWS:
                 from AutoCua.agent_screen.windows.service import running
+            else:
+                from AutoCua.agent_screen.linux.service import running
             end = time.monotonic() + AGENT_SCREEN_MADE_WAIT
             one = running()
             while one is None and time.monotonic() < end:
@@ -2520,15 +2524,16 @@ def _start_agent_run(data, via=None, hooks=None):
         # Agent screen (the chat box's picker, strip_picker.js): Computer use works on
         # a second desktop of its own (AutoCua/agent_screen/windows) or, on a
         # Mac, on a display of its own (AutoCua/agent_screen/mac), so the
-        # user keeps their screen, mouse and keyboard. Linux has none so far:
-        # there the run is refused, never run on the screen.
+        # user keeps their screen, mouse and keyboard. On Linux the screen is
+        # made and shown (AutoCua/agent_screen/linux), but no agent works
+        # there yet: see run_agent.
         agent_screen_asked = (data.get('control') or '').strip().lower() == 'agent_screen'
         agent_screen_run = agent_mode == 'computer' and agent_screen_asked
         # A saved push_screen or app_exchange question's Yes (an approval with no
         # command, so popup.tsx sends its Yes as the task alone): set below, from
         # the chat.
-        if agent_screen_run and not (IS_WINDOWS or IS_MAC):
-            return jsonify({'error': 'Agent screen runs on Windows and macOS only for now. '
+        if agent_screen_run and not (IS_WINDOWS or IS_MAC or IS_LINUX):
+            return jsonify({'error': 'Agent screen runs on Windows, macOS and Linux only. '
                                      'Pick Full control to run on this computer.'}), 400
         # The strip's picker in Browser: Headless runs Chrome with no window;
         # Headful, the default, in a window as always. Every headless run
@@ -2881,6 +2886,23 @@ def _start_agent_run(data, via=None, hooks=None):
                         with _question_lock:
                             if _question is waiting:
                                 _question = None
+
+                # Linux's Agent screen (AutoCua/agent_screen/linux) is made here and
+                # shown in the page (the screen box, then LIVE), but the agent's
+                # tools are not joined to it yet: an agent now would click and type
+                # on the user's own screen. So no agent runs, and the screen stays
+                # on show until Stop.
+                if agent_screen_run and IS_LINUX:
+                    import base64
+                    from AutoCua.agent_screen.linux.service import agent_screen
+                    picture = io.BytesIO()
+                    agent_screen().shot().save(picture, "JPEG", quality=72)
+                    only_if_current(send_image_to_frontend)(base64.b64encode(picture.getvalue()).decode())
+                    text_push("The Agent screen is up: click LIVE to watch it. No agent works on it yet, "
+                              "so nothing happens there. Stop ends this.")
+                    stop_event.wait()
+                    run_outcome = {"status": "incomplete", "message": "Stopped by user"}
+                    return
 
                 # Computer use → Daisy chain (os "daisy", sent the way Mobile use
                 # sends its device): the phone sub-agents are reachable. This PC,
@@ -6271,10 +6293,14 @@ def main():
     # on the user's own desktop, until Explorer starts again (close_folders in
     # agent_screen/windows/Win_CUA.rs). Looked up at closing time: nothing is
     # loaded, and nothing done, when no Agent screen was started.
-    if IS_WINDOWS:
+    # Linux's too: the app leaves through os._exit, which skips the atexit that
+    # takes the screen's folder away (agent_screen/linux/service.py), so its key
+    # and Xvfb's log stayed in the user's runtime folder (seen 2026-12-20).
+    if IS_WINDOWS or IS_LINUX:
         try:
             def _stop_agent_screen():
-                screen = sys.modules.get("AutoCua.agent_screen.windows.service")
+                screen = sys.modules.get("AutoCua.agent_screen.windows.service" if IS_WINDOWS
+                                         else "AutoCua.agent_screen.linux.service")
                 if screen is not None:
                     try:
                         screen.stop()
