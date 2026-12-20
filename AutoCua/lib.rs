@@ -2516,6 +2516,16 @@ pub mod ai_browser {
 #[path = "agent_screen/windows/Win_CUA.rs"]
 pub mod agent_screen;
 
+/// Agent screen on Linux (AutoCua/agent_screen/linux/Linux_CUA.rs): Xvfb, the
+/// X server with no monitor, started and kept, the key a program needs to
+/// open on it and its picture, called from agent_screen/linux/service.py. It
+/// runs inside the app, as the Windows one above does: no program of its own
+/// is built for it. Linux only: the file is Linux's own calls, and the other
+/// systems' builds leave it out.
+#[cfg(target_os = "linux")]
+#[path = "agent_screen/linux/Linux_CUA.rs"]
+pub mod agent_screen;
+
 /// The module: one part per agent, one for the web tool, one for memory
 /// compression and one for the chat memory, each also put in sys.modules
 /// under its full name, so `from AutoCua.agent_native.browser import
@@ -2549,6 +2559,14 @@ fn agent_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     }
     // Agent screen's second desktop, on Windows only (agent_screen above).
     #[cfg(windows)]
+    {
+        let part = PyModule::new(py, "agent_screen")?;
+        agent_screen::register(&part)?;
+        m.add_submodule(&part)?;
+        modules.set_item("AutoCua.agent_native.agent_screen", &part)?;
+    }
+    // Agent screen on Linux (the Linux agent_screen above), on Linux only.
+    #[cfg(target_os = "linux")]
     {
         let part = PyModule::new(py, "agent_screen")?;
         agent_screen::register(&part)?;
