@@ -1764,19 +1764,180 @@ function toolsSettlePage(QUIET, CAP, RING) {
 const TOOLS_ACTION_QUIET_MS = 80;
 const TOOLS_ACTION_SETTLE_CAP_MS = 600;
 
-async function toolsSettle(tabId) {
+async function toolsSettle(tabId, watch) {
   // Through the debugger, as controller/service.rs settle_after_action runs it over CDP:
   // a page that navigates away mid-wait ends the wait at once (its context is gone),
   // where a script injected into it was left waiting out the timer (measured: +1.3 s on
   // every click that loads a page). Any failure is "not settled", as there.
-  const expression = `(${toolsSettlePage.toString()})(${TOOLS_ACTION_QUIET_MS}, ${TOOLS_ACTION_SETTLE_CAP_MS}, ${JSON.stringify(TOOLS_RING_MARK)})`;
+  let expression = `(${toolsSettlePage.toString()})(${TOOLS_ACTION_QUIET_MS}, ${TOOLS_ACTION_SETTLE_CAP_MS}, ${JSON.stringify(TOOLS_RING_MARK)})`;
+  // The watchdog's look at the next action's element rides on the same call, the moment
+  // the page is quiet (controller/view.rs follow): no call of its own.
+  if (watch) expression += `.then(function (v) { var f = null; try { f = ${toolsWatchCall(watch.key, "follow", watch.ids)}; } catch (e) {} return [v, f]; })`;
+  let value = null;
   try {
     const r = await toolsCdp(tabId, "Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true },
       TOOLS_ACTION_SETTLE_CAP_MS + 900);
-    return r && r.result && typeof r.result.value === "string" ? r.result.value : null;
-  } catch (e) {
-    return null;
+    value = r && r.result ? r.result.value : null;
+  } catch (e) {}
+  const pair = watch && Array.isArray(value) ? value : [value, null];
+  const settled = typeof pair[0] === "string" ? pair[0] : null;
+  if (!watch) return { settled };
+  return { settled, watch: { top: pair[1] || null, inner: await toolsFollowFrames(tabId, watch) } };
+}
+
+// ============================================================ the watchdog
+
+/// controller/view.rs WATCH_PAGE, the same function (keep the two alike): the watchdog's
+/// side in the page. It runs in the page's top frame, in the page's own world (through the
+/// debugger, so the settle can read it too), and in another site's frame (executeScript).
+///   "watch"  arg [[id, x, y], ...], points in this frame: notes the element a press there
+///            hits, into open shadow roots and frames of the same site. Another site's
+///            frame there is noted itself, and the point inside it handed back in `deeper`
+///            ([place, [[id, x, y]], n]: n is its place in this run's own frame list).
+///   "frame"  arg [[place, points], ...]: "watch" in the frame at that place only.
+///   "follow" arg [id, ...]: how far each element this frame noted has moved since:
+///            {id: [dx, dy]}, or {id: null} when it is gone or hidden.
+/// A place is the frame's index in its parent's frames at each level ("1.0"), as
+/// toolsFrameFocus counts them. Positions are in this frame's own viewport.
+function toolsWatchPage(key, op, arg) {
+  function origin(f) {
+    var b = f.getBoundingClientRect(), s = f.ownerDocument.defaultView.getComputedStyle(f);
+    return [b.left + f.clientLeft + (parseFloat(s.paddingLeft) || 0), b.top + f.clientTop + (parseFloat(s.paddingTop) || 0)];
   }
+  function where(el) {
+    var b = el.getBoundingClientRect();
+    if (!b.width && !b.height) return null;
+    var x = b.left, y = b.top, w = el.ownerDocument.defaultView, f;
+    for (var k = 0; w && k < 10; k++) {
+      try { f = w.frameElement; } catch (e) { f = null; }
+      if (!f) break;
+      var o = origin(f);
+      x += o[0]; y += o[1];
+      w = f.ownerDocument.defaultView;
+    }
+    return [x, y];
+  }
+  function placeOf(w) {
+    var path = [];
+    try {
+      while (w !== w.parent) {
+        var up = w.parent, i = 0;
+        while (i < up.frames.length && up.frames[i] !== w) i++;
+        path.unshift(i);
+        w = up;
+      }
+    } catch (e) {
+      return null;
+    }
+    return path.join(".");
+  }
+  if (op === "follow") {
+    var m = window[key], out = {};
+    for (var j = 0; j < arg.length; j++) {
+      var e = m && m[arg[j]];
+      if (!e) continue;
+      var now = e[0].isConnected ? where(e[0]) : null;
+      out[arg[j]] = now ? [now[0] - e[1], now[1] - e[2]] : null;
+    }
+    return out;
+  }
+  if (op === "frame") {
+    var me = placeOf(window), mine = [];
+    for (var q = 0; q < arg.length; q++) if (arg[q][0] === me) mine = mine.concat(arg[q][1]);
+    if (!mine.length) return null;
+    arg = mine;
+  }
+  var store = Object.create(null), found = [], deeper = [], frames = [];
+  for (var i = 0; i < arg.length; i++) {
+    var id = String(arg[i][0]), x = arg[i][1], y = arg[i][2], d = document, el = null;
+    for (var depth = 0; depth < 10; depth++) {
+      var hit = d.elementFromPoint(x, y);
+      for (var s = 0; hit && hit.shadowRoot && s < 30; s++) {
+        var inner = hit.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === hit) break;
+        hit = inner;
+      }
+      if (!hit) break;
+      el = hit;
+      if (el.tagName !== "IFRAME" && el.tagName !== "FRAME") break;
+      var o = origin(el), cd = null;
+      try { cd = el.contentDocument; } catch (e2) {}
+      x -= o[0]; y -= o[1];
+      if (cd) { d = cd; continue; }
+      var place = placeOf(el.contentWindow);
+      if (place !== null) { deeper.push([place, [[id, x, y]], frames.length]); frames.push(el); }
+      break;
+    }
+    var p = el && where(el);
+    if (p) { store[id] = [el, p[0], p[1]]; found.push(id); }
+  }
+  Object.defineProperty(window, key, { value: store, configurable: true, writable: true });
+  Object.defineProperty(window, key + "f", { value: frames, configurable: true, writable: true });
+  return { found: found, deeper: deeper };
+}
+
+/// toolsWatchPage as one expression for the debugger's Runtime.evaluate.
+function toolsWatchCall(key, op, arg) {
+  return `(${toolsWatchPage.toString()})(${JSON.stringify(String(key))}, ${JSON.stringify(op)}, ${JSON.stringify(arg)})`;
+}
+
+/// How long another site's frames get to answer the watchdog. A frame that never runs a
+/// script holds the whole call (TOOLS_FRAMES_MS); the watchdog is to cost nothing, so it
+/// waits far less and goes on without that frame.
+const TOOLS_WATCH_FRAMES_MS = 300;
+
+async function toolsWatchFrames(tabId, target, args) {
+  const ran = chrome.scripting.executeScript({
+    target: Object.assign({ tabId }, target), injectImmediately: true, func: toolsWatchPage, args,
+  });
+  const results = await Promise.race([ran.catch(() => null), toolsSleep(TOOLS_WATCH_FRAMES_MS).then(() => null)]);
+  return results || [];
+}
+
+/// controller/view.rs watch(), the extension's way: the page's own run through the
+/// debugger, then the frames of other sites the points fall in, one level at a time.
+/// { found: [id, ...], frames: {id: [frameId, ...]} }, or null when the page could not say.
+async function toolsWatch(tabId, key, points) {
+  let top = null;
+  try {
+    const r = await toolsCdp(tabId, "Runtime.evaluate", { expression: toolsWatchCall(key, "watch", points), returnByValue: true }, 1000);
+    top = r && r.result ? r.result.value : null;
+  } catch (e) {}
+  if (!top || !Array.isArray(top.found)) return null;
+  const frames = {};
+  let jobs = top.deeper || [];
+  for (let level = 0; level < 4 && jobs.length; level++) {
+    const byPlace = {};
+    for (const [place, pts] of jobs) (byPlace[place] = byPlace[place] || []).push(...pts);
+    const results = await toolsWatchFrames(tabId, { allFrames: true }, [String(key), "frame", Object.entries(byPlace)]);
+    jobs = [];
+    for (const r of results) {
+      const v = r && r.result;
+      if (!v || !Array.isArray(v.found)) continue;
+      for (const id of v.found) (frames[id] = frames[id] || []).push(r.frameId);
+      jobs.push(...(v.deeper || []));
+    }
+  }
+  return { found: top.found, frames };
+}
+
+/// The watchdog's look inside the frames of other sites: what each frame named in
+/// watch.frames answers for watch.ids ([{id: [dx, dy]}, ...]).
+async function toolsFollowFrames(tabId, watch) {
+  const frameIds = Array.isArray(watch.frames) ? watch.frames.filter((f) => typeof f === "number") : [];
+  if (!frameIds.length) return [];
+  const results = await toolsWatchFrames(tabId, { frameIds }, [String(watch.key), "follow", watch.ids]);
+  return results.map((r) => r && r.result).filter(Boolean);
+}
+
+/// The watchdog's look with no settle to ride on (the action before it was a wait).
+async function toolsFollow(tabId, watch) {
+  let top = null;
+  try {
+    const r = await toolsCdp(tabId, "Runtime.evaluate", { expression: toolsWatchCall(watch.key, "follow", watch.ids), returnByValue: true }, 1000);
+    top = r && r.result ? r.result.value || null : null;
+  } catch (e) {}
+  return { top, inner: await toolsFollowFrames(tabId, watch) };
 }
 
 // ============================================================ a tab that froze or crashed
@@ -2458,8 +2619,15 @@ async function toolsHandle(msg, line) {
     }
     case "settle": {
       const tab = await toolsTab(msg);
-      return { settled: await toolsSettle(tab.id) };
+      const watch = msg.watch && Array.isArray(msg.watch.ids) ? msg.watch : null;
+      return toolsSettle(tab.id, watch);
     }
+    // The watchdog (controller/view.rs watch, follow): the tab is the one the Rust side
+    // names, asked of nothing else, to cost nothing.
+    case "watch":
+      return { watch: await toolsWatch(typeof msg.tabId === "number" ? msg.tabId : (await toolsTab(msg)).id, msg.key, msg.points || []) };
+    case "follow":
+      return toolsFollow(typeof msg.tabId === "number" ? msg.tabId : (await toolsTab(msg)).id, msg);
     case "cursor":
       return toolsCursor(msg, line);
     case "frame": {

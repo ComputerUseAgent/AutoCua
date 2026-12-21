@@ -303,20 +303,22 @@ class _NotDone(Exception):
     say why, for the model."""
 
 
-def _on_second_desktop(work, limit=30):
+def _on_second_desktop(work, limit=30, parked=False):
     """Run work() on a thread of its own that has joined the agent's desktop, and give back what it gives. A
     window takes messages only from a thread of its own desktop, and the app's own threads are on yours.
     The tools of the Agent screen do their work there this way: the clicks and typed text (this file), the keys
-    (hotkey/service.py) and the scan (AgentScreenScanner in windows/tree/element.py)."""
-    desk = _user32.OpenDesktopW(_AGENT_SCREEN_DESKTOP, 0, False, 0x10000000)
-    if not desk:
+    (hotkey/service.py) and the scan (AgentScreenScanner in windows/tree/element.py). With `parked`, the
+    thread stays on the user's desktop: a Store app kept off the user's screen has its window there (the
+    parked apps of agent_screen/windows/service.py), and is worked in from there, in the same way."""
+    desk = None if parked else _user32.OpenDesktopW(_AGENT_SCREEN_DESKTOP, 0, False, 0x10000000)
+    if not desk and not parked:
         raise _NotDone("the second desktop is not there")
     out = {}
 
     def run():
         try:
             _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))    # counts in real pixels, as the scan does
-            if not _user32.SetThreadDesktop(desk):
+            if desk and not _user32.SetThreadDesktop(desk):
                 raise _NotDone("the second desktop could not be joined: " + ctypes.FormatError(ctypes.get_last_error()))
             out["value"] = work()
         except BaseException as e:
@@ -330,7 +332,8 @@ def _on_second_desktop(work, limit=30):
         raise _NotDone("the app there did not answer in time")           # the thread keeps the desktop's handle
     # Windows closes the handle only once the thread is really gone, which is a moment after join() on
     # a Python before 3.13: so it is tried again for that moment.
-    _agent_screen_wait(0.2, lambda: _user32.CloseDesktop(desk))
+    if desk:
+        _agent_screen_wait(0.2, lambda: _user32.CloseDesktop(desk))
     if "error" in out:
         raise out["error"]
     return out.get("value")
@@ -806,7 +809,7 @@ def _agent_screen_click_menu_item(menu, x, y):
     return "clicked the menu item"
 
 
-def _agent_screen_press_at(top, x, y, right=False, within=None, twice=False):
+def _agent_screen_press_at(top, x, y, right=False, within=None, twice=False, focus=True):
     """A click on WinUI content: the element at the point is pressed through UI Automation, or the first one
     around it that can be (the point is often on the picture inside a button, or on the words inside a menu
     item: neither can be pressed itself). What a click does to it is done by its meaning: it is pressed,
@@ -818,7 +821,9 @@ def _agent_screen_press_at(top, x, y, right=False, within=None, twice=False):
     With the window marked "do not make me the active one" for the time of the press, it took 3 to 19 ms.
     Only that one mark is set, and taken off again.
     A right click asks the element for its menu (UI Automation's ShowContextMenu): the app shows the menu a
-    right click there shows."""
+    right click there shows.
+    Without `focus` (a Store app kept off the user's screen: putting the cursor somewhere takes the user's
+    keyboard for a moment there), the cursor is put for real only in a text box, where typing needs it."""
     import comtypes
     import comtypes.client
     api = comtypes.client.GetModule("UIAutomationCore.dll")
@@ -860,7 +865,8 @@ def _agent_screen_press_at(top, x, y, right=False, within=None, twice=False):
             part.Collapse()
             return "closed"
         if element.CurrentIsKeyboardFocusable:
-            element.SetFocus()
+            if focus or element.CurrentControlType in (50004, 50030):       # an Edit, a Document
+                element.SetFocus()
             return "put the cursor there"
         return None
 
@@ -1042,6 +1048,211 @@ def _agent_screen_click(x, y, clicks=1, right=False):
         takes = _agent_screen_close_pop_ups(target)
         return _agent_screen_click_part(top, target, part, x, y, clicks, takes, right)
     raise _NotDone("there is no window at that place")
+
+
+# ---------------------------------------------------------------------------
+# Agent screen: the tools in a Store app kept off the user's screen (a "parked" app)
+# ---------------------------------------------------------------------------
+# What such an app is, and why it is where it is: agent_screen/windows/service.py. Its window is on the user's
+# desktop, far off every screen, so these run on a thread of that desktop (_on_second_desktop with `parked`),
+# at the window's own place there: a point of the Agent screen's picture is moved back by parked_shift. The app
+# is WinUI content all through, and is pressed through UI Automation as Paint is on the agent's desktop
+# (_agent_screen_press_at). What it does not take is a key: a real press reaches only the window the user's
+# keyboard is in, and a key message posted to it is not read (measured: Enter, Escape, Backspace, Delete and
+# F9, in Calculator and in the Store). Typed characters it does take. What would take the user's keyboard is
+# not done: the cursor is not put in a text box for real, and a right click's menu is not opened.
+
+
+def _agent_screen_parked_uia(work):
+    """work(uia, api) with UI Automation ready on this thread, which is new; what it gives. An element that
+    went away meanwhile is told in words."""
+    import comtypes
+    import comtypes.client
+    api = comtypes.client.GetModule("UIAutomationCore.dll")
+    comtypes.CoInitialize()                         # this thread is new: it has no COM yet
+    try:
+        return work(comtypes.CoCreateInstance(api.CUIAutomation._reg_clsid_, interface=api.IUIAutomation,
+                                              clsctx=comtypes.CLSCTX_INPROC_SERVER), api)
+    except comtypes.COMError as e:
+        raise _NotDone(f"the app did not take it ({e.text or hex(e.hresult & 0xFFFFFFFF)}): look again") from None
+    finally:
+        comtypes.CoUninitialize()
+
+
+def _agent_screen_parked_field(uia, api, at, kinds=(50004, 50003, 50030)):
+    """The text box at a point of a parked app that takes a text as a whole (UI Automation's ValuePattern, not
+    read-only): the element at the point, or one of the three around it. Gives (the element, its pattern), or
+    None when there is none there. `kinds`: an Edit, a ComboBox, a Document."""
+    element, walker = uia.ElementFromPoint(api.tagPOINT(*at)), uia.ControlViewWalker
+    for _ in range(4):
+        if not element:
+            break
+        if element.CurrentControlType in kinds:
+            found = element.GetCurrentPattern(10002)
+            value = found.QueryInterface(api.IUIAutomationValuePattern) if found else None
+            if value is not None and not value.CurrentIsReadOnly:
+                return element, value
+        element = walker.GetParentElement(element)
+    return None
+
+
+def _agent_screen_parked_text(hwnd, text, at, add=False):
+    """Text into a parked app, on a thread of the user's desktop. `at`: where the cursor is, as a point of the
+    app's window, or None. A text box there takes the text through UI Automation, as its whole value or, with
+    `add`, after what it holds: nothing is pressed, so the user's keyboard stays where it is. With no text box
+    there (Calculator has none), each character goes to the app's own window inside the frame as the message
+    a keyboard's typing ends up as, which it reads without being in front (measured). A line end and a Tab
+    are keys: they are left out. Gives what was done."""
+    def work(uia, api):
+        field = _agent_screen_parked_field(uia, api, at) if at else None
+        if field is None:
+            return False
+        _agent_screen_still_wanted()
+        field[1].SetValue(text if not add else (field[1].CurrentValue or "") + text)
+        return True
+
+    if _agent_screen_parked_uia(work):
+        return "set its text"
+    if at and not add:
+        raise _NotDone("that element takes no text as a whole: click it, then type with typewrite")
+    core = _user32.FindWindowExW(hwnd, None, "Windows.UI.Core.CoreWindow", None)
+    if not core:
+        raise _NotDone(f"{_agent_screen_title(hwnd)} takes no typing now")
+    for unit in memoryview(text.encode("utf-16-le")).cast("H"):
+        if unit >= 0x20 and unit != 0x7F:
+            _agent_screen_still_wanted()
+            if not _user32.PostMessageW(core, _WM_CHAR, unit, 1):
+                raise _NotDone(f"{_agent_screen_title(hwnd)} stopped taking the text")
+            time.sleep(0.02)
+    return "typed"
+
+
+def _agent_screen_parked_enter(hwnd, at):
+    """The Enter key in a parked app, on a thread of the user's desktop, done by its meaning where that can be
+    done: in a search box, the box's own Search button is pressed, a part of the box that UI Automation lists
+    in its raw view only (measured in the Store: the search ran). Told in words where it cannot be done."""
+    def work(uia, api):
+        field = _agent_screen_parked_field(uia, api, at) if at else None
+        walker, todo = uia.RawViewWalker, ([(field[0], 0)] if field else [])
+        while todo:
+            element, depth = todo.pop()
+            child = walker.GetFirstChildElement(element)
+            while child:
+                if child.CurrentControlType == 50000 and child.CurrentAutomationId == "QueryButton":
+                    _agent_screen_still_wanted()
+                    child.GetCurrentPattern(10000).QueryInterface(api.IUIAutomationInvokePattern).Invoke()
+                    return True
+                if depth < 2:
+                    todo.append((child, depth + 1))
+                child = walker.GetNextSiblingElement(child)
+        return False
+
+    if not _agent_screen_parked_uia(work):
+        raise _NotDone(f"the Enter key cannot be pressed in {_agent_screen_title(hwnd)} on the Agent screen: it is "
+                       "a Store app there, which takes clicks and typed text but no key presses. Click the "
+                       "button that does it instead (Search, =, OK)")
+    return "pressed its Search button"
+
+
+def _agent_screen_parked_own(uia, api, hwnd, at):
+    """Which of a parked frame's own buttons is at a point of it, by UI Automation's id for it: "Close",
+    "Minimize", "Maximize" or "Restore"; None for anything else. They are in a small window of the frame's
+    own, over the app's content."""
+    bar, box = _user32.FindWindowExW(hwnd, None, "ApplicationFrameTitleBarWindow", None), wintypes.RECT()
+    if not (bar and _user32.GetWindowRect(bar, ctypes.byref(box))
+            and box.left <= at[0] < box.right and box.top <= at[1] < box.bottom):
+        return None
+    element = uia.ElementFromPoint(api.tagPOINT(*at))
+    own = element.CurrentAutomationId if element else None
+    return own if own in ("Close", "Minimize", "Maximize", "Restore") else None
+
+
+def _agent_screen_parked_click(hwnd, x, y, clicks=1, right=False, value=None):
+    """left_click and input in a parked app, at a point of the Agent screen's picture. With `value` (input),
+    the text box there takes the value as a whole, with no click.
+
+    The frame's own buttons are done by their meaning. Close closes the app the Agent screen's way
+    (parked_close: its place on the user's own screen is put back first). Minimize and Maximize are refused:
+    pressed, they would put the app on the user's screen.
+
+    Two things a click does on a screen take the user's keyboard here (measured), so they are not done. The
+    cursor is not put in a text box for real (UI Automation's SetFocus): the click only notes where it is,
+    and typewrite puts the text in by the box's value. The one text box that gets it for real is one that
+    takes no text as a whole: typed characters reach it no other way. And a right click is refused: its
+    menu comes with the keyboard, and closes as soon as that is given back. Should the app have the
+    keyboard after a click all the same, it gives it back at once. With `value`, a line end at its end is
+    the Enter key, as in typewrite. Gives what was done, in a few words."""
+    from ...agent_screen.windows import service as screen
+    app = screen.parked_app(hwnd)
+    if app is None:
+        raise _NotDone("that app has closed: look again")
+    title = _agent_screen_title(hwnd)
+    if right:
+        raise _NotDone(f"a right click cannot be made in {title} on the Agent screen: it is a Store app there, and "
+                       "the menu of a right click closes at once there. Use what the app shows instead (its "
+                       "buttons and its own menus), with left_click")
+    if clicks > 1:
+        raise _NotDone(f"only a single click can be made in {title} on the Agent screen so far: it is a Store app, "
+                       "which is pressed, not clicked")
+    dx, dy = screen.parked_shift(hwnd)
+    at = (x - dx, y - dy)
+
+    def there(uia, api):
+        own = _agent_screen_parked_own(uia, api, hwnd, at)
+        return own, own is None and _agent_screen_parked_field(uia, api, at, (50004, 50030)) is not None
+
+    def click():
+        own, text_box = _agent_screen_parked_uia(there)
+        if own or text_box:
+            return own, "put the cursor there"
+        return None, _agent_screen_press_at(hwnd, at[0], at[1], within=hwnd, focus=False)
+
+    try:
+        if value is not None:
+            body = value.rstrip("\r\n")
+            did = _on_second_desktop(lambda: _agent_screen_parked_text(hwnd, body, at), parked=True)
+            app["cursor"] = at
+            if body != value:
+                try:
+                    _on_second_desktop(lambda: _agent_screen_parked_enter(hwnd, at), parked=True)
+                except _NotDone as e:
+                    raise _NotDone(f"{e}. The text itself was put in: do not put it in again") from None
+        else:
+            own, did = _on_second_desktop(click, parked=True)
+            if own == "Close":
+                screen.parked_close(hwnd)
+                return "closed the app"
+            if own:
+                raise _NotDone(f"{title} fills the Agent screen, and stays as it is there: it is not minimized or "
+                               "made smaller. To work in another app, use switch_app")
+            app["cursor"] = at if did == "put the cursor there" else None
+            time.sleep(0.05)                        # the app shows it a few milliseconds after the call is back
+    finally:
+        screen.parked_hand_back(hwnd)
+    return did
+
+
+def _agent_screen_parked_type(hwnd, text, enter=True):
+    """typewrite in a parked app: the text goes where a click or an input last put the cursor (added to that
+    text box's value), else to the app as typed characters. A line end at its end is the Enter key, done as
+    _agent_screen_parked_enter does it; without `enter` (a piece of a longer text, and not its last) it is
+    no key. Gives the app's title."""
+    from ...agent_screen.windows import service as screen
+    app = screen.parked_app(hwnd)
+    if app is None:
+        raise _NotDone("that app has closed: look again")
+    body = text.rstrip("\r\n") if enter else text
+    try:
+        if body:
+            _on_second_desktop(lambda: _agent_screen_parked_text(hwnd, body, app["cursor"], add=True), parked=True)
+        if body != text:
+            try:
+                _on_second_desktop(lambda: _agent_screen_parked_enter(hwnd, app["cursor"]), parked=True)
+            except _NotDone as e:
+                raise _NotDone(f"{e}. The text before it was typed: do not type it again" if body else str(e)) from None
+    finally:
+        screen.parked_hand_back(hwnd)
+    return _agent_screen_title(hwnd)
 
 
 # ---------------------------------------------------------------------------
@@ -1454,9 +1665,11 @@ def _agent_screen_push_breathe():
         _push_look["glow"] = ()
 
 
-def _agent_screen_push_button(desk, ready, state):
+def _agent_screen_push_button(desk, ready, state, opening=_PUSH_OPENING):
     """push_screen's button, on a thread of its own that has joined the agent's desktop: at the bottom middle
     of the main monitor, above every window, till it is clicked (or Ctrl+Alt+Backspace is pressed there).
+    With no `desk` it is on the user's own desktop, the same button (_agent_screen_push_app), and `opening`
+    is its first line there.
     It has no title and takes no keyboard: the agent's typing goes to the titled app window in front
     (_agent_screen_key_target), and a titled panel of a test, always on top there, took it (measured).
     Its shade (_agent_screen_push_shade) lies under it and goes with it, and so does the visit's glow along
@@ -1464,7 +1677,7 @@ def _agent_screen_push_button(desk, ready, state):
     font, shade, glow = None, None, ()
     try:
         _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))        # counts in real pixels, as the scan does
-        if not _user32.SetThreadDesktop(desk):
+        if desk and not _user32.SetThreadDesktop(desk):
             raise OSError("the second desktop could not be joined: " + ctypes.FormatError(ctypes.get_last_error()))
         scale = _push_look["scale"] = (_user32.GetDpiForSystem() or 96) / 96.0
         _push_look["hot"] = False
@@ -1474,7 +1687,7 @@ def _agent_screen_push_button(desk, ready, state):
                             None, _user32.LoadCursorW(None, 32649), None, None, "AutoCuaPushButton", None)   # a hand
         if not _user32.RegisterClassExW(ctypes.byref(kind)) and ctypes.get_last_error() != 1410:   # 1410: an earlier push made it
             raise OSError("its kind of window was refused: " + ctypes.FormatError(ctypes.get_last_error()))
-        wit, lines = random.sample(_PUSH_WIT, len(_PUSH_WIT)), [_PUSH_OPENING, _PUSH_WAY_BACK]
+        wit, lines = random.sample(_PUSH_WIT, len(_PUSH_WIT)), [opening, _PUSH_WAY_BACK]
         for at in range(0, len(wit), 3):                                         # this visit's lines, in their order
             lines += wit[at:at + 3] + [_PUSH_WAY_BACK]
         words, sizes, screen = wintypes.SIZE(), {}, _user32.GetDC(None)
@@ -1528,14 +1741,33 @@ def _agent_screen_push_button(desk, ready, state):
     _gdi32.DeleteObject(font)
 
 
-def _agent_screen_push():
+def _agent_screen_push_way():
+    """What push_screen's question tells the user will happen on Yes, and the Store app it is about: (the
+    app kept off the user's screen that is in front on the Agent screen, or None; the sentence). Such an
+    app comes to them (_agent_screen_push_app); else their screen goes to the Agent screen."""
+    from ...agent_screen.windows import service as screen
+    app = screen.parked_front()
+    if app:
+        return app, (f"{screen.store_title(app)} comes onto your screen for it: click the white button at the "
+                     "bottom once you are done.")
+    return None, "Take the screen, and click the white button at the bottom there once you are done."
+
+
+def _agent_screen_push(app=None, stop_event=None):
     """push_screen, after the user's Yes: their real screen goes to the agent's desktop, on every monitor, and
     they work there with their own mouse and keyboard. The main monitor's edges glow there as in Full
     control. A white button at the bottom middle of the main monitor, with lines that change, brings their
     own screen back at a click, and so does Ctrl+Alt+Backspace there. It returns once they are back: a
     screen of Windows' own that comes in between (the lock screen, an admin prompt) is waited out. Nothing
     is switched unless the button is on show and the guard is up (_agent_screen_push_guard). Raises
-    _NotDone, with the user's own screen on, when it could not be done."""
+    _NotDone, with the user's own screen on, when it could not be done.
+    `app` (_agent_screen_push_way): the Store app that was in front there when the user was asked. That app
+    goes to them instead, on their own screen (_agent_screen_push_app); `stop_event` ends that visit too."""
+    from ...agent_screen.windows import service as screen
+    if screen.parked_front() != app:
+        raise _NotDone("the app that was in front there when the user was asked is not in front any more")
+    if app:
+        return _agent_screen_push_app(app, stop_event)
     home = _user32.OpenDesktopW("Default", 0, False, 0x0100)                     # the right to switch back to it
     desk = _user32.OpenDesktopW(_AGENT_SCREEN_DESKTOP, 0, False, 0x10000000)
     done_name = f"AutoCuaPushScreen-{os.getpid()}-{time.monotonic_ns()}"
@@ -1578,6 +1810,41 @@ def _agent_screen_push():
             _agent_screen_wait(0.2, lambda: _user32.CloseDesktop(desk))     # closes once the button's thread is gone
         if home and not back:
             logger.error("push_screen: the user's own screen could not be put back")
+
+
+def _agent_screen_push_app(hwnd, stop_event=None):
+    """push_screen, after the user's Yes, while a Store app kept off the user's screen is in front on the
+    Agent screen (agent_screen/windows/service.py): that app is not on the agent's desktop, so the user
+    would not find it there. It comes onto their own screen instead, in front (parked_lend), and they work
+    in it with their own mouse and keyboard. The same white button, at the bottom middle of their main
+    monitor, sends it back to the Agent screen at a click, and so does Ctrl+Alt+Backspace
+    (parked_take_back). The visit is over, too, when they close the app, or press Stop. No screen is
+    switched, so there is nothing to guard. It returns once the app is back. Raises _NotDone, with the app
+    where it was, when it could not be done."""
+    from ...agent_screen.windows import service as screen
+    title = screen.store_title(hwnd) or "The app"
+    ready, state = threading.Event(), {"ok": False, "error": "", "hwnd": None}
+    thread = threading.Thread(target=_agent_screen_push_button, args=(None, ready, state, f"{title} is on your screen"),
+                              name="autocua-push", daemon=True)
+    thread.start()
+    ready.wait(15)
+    try:
+        if not state["ok"]:             # first the way back, then the app: as the screen is switched
+            raise _NotDone("the button that sends the app back could not be shown"
+                           + (f" ({state['error']})" if state["error"] else ""))
+        if not screen.parked_lend(hwnd):
+            raise _NotDone(f"{title} has closed")
+        logger.info(f"push_screen: {title} is on the user's own screen")
+        while thread.is_alive():        # till the user presses the button
+            thread.join(0.1)
+            if not screen.parked_is(hwnd) or (stop_event is not None and stop_event.is_set()):
+                break
+    finally:
+        if thread.is_alive():           # the app closed, Stop, or a fault: the button goes
+            if state["hwnd"]:
+                _user32.PostMessageW(state["hwnd"], _WM_CLOSE, 0, 0)
+            thread.join(5)
+        screen.parked_take_back(hwnd)
 
 
 class ControllerService:
@@ -2704,19 +2971,52 @@ class ControllerService:
     # The Agent screen itself (agent_screen/windows/service.py) only makes that desktop. The clicks and the
     # typed text are this file's own code: the part "Agent screen" above the class.
 
-    def _type_on_agent_screen(self, text):
+    def switch_app(self, app_id):
+        """switch_app: an app of <switch_app> on top, by its id there: on your screen, or on the Agent screen
+        on the agent's own desktop (tool/switch_app/service.rs). A Store app kept off the user's screen is
+        none of that desktop's windows, where the tool looks: the Agent screen itself puts that one in front
+        (parked_show, agent_screen/windows/service.py), with the tool's own reply. After any other app came
+        on top there, the Agent screen shows the desktop's own windows again."""
+        # The tool is Rust, in the extension that is built by the time a tool is called.
+        from AutoCua.agent_native.windows.controller.tool.switch_app.service import switch_app
+        if self.agent_screen:
+            from ...agent_screen.windows import service as screen
+            from ..tree.element import AgentScreenScanner
+            try:
+                parked = AgentScreenScanner._switch_ids.get(int(app_id))
+            except (TypeError, ValueError):
+                parked = None
+            if screen.parked_is(parked):
+                screen.parked_show(parked)
+                title = screen.store_title(parked)
+                logger.info(f"switch_app: [{app_id}] '{title}' is on top")
+                return {"status": "success", "action": "switch_app", "id": app_id, "app": title,
+                        "message": f"'{title}' is on top now."}
+            if screen.parked_left(parked):      # it has closed, though Windows may keep its window
+                return {"status": "error", "action": "switch_app", "id": app_id,
+                        "message": f"App [{app_id}] of <switch_app> has been closed."}
+        result = switch_app(app_id, self.agent_screen)
+        if self.agent_screen and result.get("status") == "success":
+            screen.parked_show(None)
+        return result
+
+    def _type_on_agent_screen(self, text, last=True):
         """Agent screen: type a text into the app in front on the second desktop,
         where its cursor is (_agent_screen_type, above the class). It goes as messages
         to that app: the user's keyboard is not used. A line end is the Enter
         key, a tab the Tab key. AgentScreenError with the reason when it was not
-        done. Gives the app's title."""
-        from ...agent_screen.windows.service import AgentScreenError
+        done. Gives the app's title. `last`: the text is the whole text's last
+        piece (typewrite sends a long one in pieces)."""
+        from ...agent_screen.windows.service import AgentScreenError, parked_front
         try:
+            parked = parked_front()     # a Store app kept off the user's screen is in front there: typed its way
+            if parked:
+                return _agent_screen_parked_type(parked, str(text), enter=last)
             return _on_second_desktop(lambda: _agent_screen_type(str(text)))
         except _NotDone as e:
             raise AgentScreenError(str(e)) from None
 
-    def _click_on_agent_screen(self, index, clicks=1, right=False):
+    def _click_on_agent_screen(self, index, clicks=1, right=False, value=None):
         """Agent screen: a left click on an element of the scan, on the second
         desktop: one click, two (a double click) or three (a triple click),
         or a right click.
@@ -2729,8 +3029,12 @@ class ControllerService:
         First the agent's mouse in the app's live view travels to the point
         and presses there (agent_screen().mouse_to: half a second), and the click
         goes out while it is down; then it comes up again. Full control
-        clicks at once."""
-        from ...agent_screen.windows.service import agent_screen, AgentScreenError
+        clicks at once.
+
+        An element of a Store app kept off the user's screen is pressed in that
+        app (_agent_screen_parked_click); with `value`, input's, its text box
+        takes the value instead of a click."""
+        from ...agent_screen.windows.service import agent_screen, AgentScreenError, parked_front
         action = "right_click" if right else {2: "double_click", 3: "triple_click"}.get(clicks, "click")
         element_info = self.elements_mapping[index]
         rect = element_info['rect']
@@ -2743,7 +3047,11 @@ class ControllerService:
                     if self.stop_event and self.stop_event.is_set():
                         return {"status": "stopped", "action": action, "message": "Stopped by user"}
                     time.sleep(0.02)
-                did = _on_second_desktop(lambda: _agent_screen_click(x, y, clicks, right))
+                parked = element_info.get("parked")
+                if parked != parked_front():        # the element is of the app that was in front at the last look
+                    raise _NotDone("another app has come in front on the Agent screen since the last look: look again")
+                did = (_agent_screen_parked_click(parked, x, y, clicks, right, value)
+                       if parked else _on_second_desktop(lambda: _agent_screen_click(x, y, clicks, right)))
             finally:
                 second_desktop.mouse_up()    # after a failure or a Stop too, or the arrow stays down
             logger.info(f"Agent screen: {action} on element {index} at ({x}, {y}): {did}")
@@ -2766,6 +3074,13 @@ class ControllerService:
         had the focus before, another field or another app."""
         from .hotkey.service import _keys_on_agent_screen, _press_on_agent_screen
         value = "" if value is None else str(value)
+        if self.elements_mapping[index].get("parked"):
+            # A Store app kept off the user's screen takes no keys: its text box takes the value as a whole,
+            # with no click (_agent_screen_parked_click). The agent's mouse goes there in the live view.
+            done = self._click_on_agent_screen(index, value=value)
+            if done.get("status") != "success":
+                return {**done, "action": "input"}
+            return {**done, "action": "input", "value": value, "message": "verify yourself using Raw Vision"}
         clicked = self._click_on_agent_screen(index)
         if clicked.get("status") != "success":
             return {**clicked, "action": "input"}
@@ -2831,7 +3146,7 @@ class ControllerService:
                 if self.stop_event and self.stop_event.is_set():
                     return {"status": "stopped", "action": "typewrite", "message": "Stopped by user"}
                 try:
-                    self._type_on_agent_screen(typed[start:start + 200])
+                    self._type_on_agent_screen(typed[start:start + 200], start + 200 >= len(typed))
                 except AgentScreenError as e:
                     before = f" ({start} characters of the text were typed before that)" if start else ""
                     return {"status": "error", "action": "typewrite", "text": text, "message": f"{e}{before}"}

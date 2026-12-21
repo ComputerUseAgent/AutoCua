@@ -4,7 +4,7 @@
 // from the run's first picture until the run is over. A click on it opens
 // the screen box big, in its own place in the chat: it grows down from where
 // it is, to the frame's bottom at most, and shows that screen as a film.
-// Right of it, in place of the chain and the tracking progress: what is open
+// Right of it, in place of the tool line and the tracking progress: what is open
 // on that screen. Nothing else of the page is covered. Collapse on the film,
 // or a second click on LIVE, closes it again.
 //   window.screenLive(on)   the run started, on the Agent screen or not
@@ -190,8 +190,8 @@
         var wasBox = zone.getBoundingClientRect(), wasPicture = frame.getBoundingClientRect();
         endMoves();
         turn.classList.remove('agent-screen-open');
-        // The chain and the tracking progress were out of the page meanwhile:
-        // they measure themselves again, as after a window resize.
+        // The tracking progress was out of the page meanwhile: it measures
+        // itself again, as after a window resize.
         window.dispatchEvent(new Event('resize'));
         if (how === 'back') move(wasBox, wasPicture, stopFilm);
         else stopFilm();

@@ -61,30 +61,6 @@
             pointer-events: none;
         }
 
-        .stop-circle-1 {
-            width: 42px;
-            height: 42px;
-            border-radius: 50%;
-            position: absolute;
-            background: transparent;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            animation: stop-pulse 4.2s ease-in-out infinite 0.3s;
-            z-index: 1;
-        }
-        .stop-circle-1::before,
-        .stop-circle-1::after {
-            content: "";
-            position: absolute;
-            border-radius: 50%;
-            filter: blur(8px);
-            width: 30%;
-            height: 30%;
-        }
-        .stop-circle-1::before { background: #ff0073; top: 30%; right: 30%; }
-        .stop-circle-1::after { background: #00baff; bottom: 10%; left: 30%; }
-
         .stop-circle-2 {
             width: 32px;
             height: 32px;
@@ -239,15 +215,6 @@
             96.01%, 100%   { transform: scale(0, 0.74); opacity: 0; }
         }
 
-        @keyframes stop-pulse {
-            0%   { transform: scale(0.97); }
-            15%  { transform: scale(1); }
-            30%  { transform: scale(0.98); }
-            45%  { transform: scale(1); }
-            60%  { transform: scale(0.97); }
-            85%  { transform: scale(1); }
-            100% { transform: scale(0.97); }
-        }
         @keyframes stop-pulse2 {
             0%   { transform: scale(1); }
             15%  { transform: scale(1.03); }
@@ -280,7 +247,6 @@
         <!-- Orb that morphs its centre icon: PC <-> Telegram -->
         <div class="stop-agent-button" id="stopAgentBtn" title="PC / Telegram">
             <div class="stop-orb">
-                <div class="stop-circle-1"></div>
                 <div class="stop-circle-2"><div class="stop-bg"></div></div>
 
                 <div class="icon-stage">

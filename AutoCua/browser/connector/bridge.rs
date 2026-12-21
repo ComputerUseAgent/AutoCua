@@ -29,8 +29,9 @@
 //! Stop), which the app answers (`idle_bridge_requests`),
 //! and the Scan button's `save`, so a scan can be saved under debug/ without the
 //! hand test. The extension leaves it out of its runs (background.js). A `chat`
-//! is turned away while a run holds the run lock (`hold_run_lock`): one task at
-//! a time.
+//! is turned away while the side panel's own task holds the run lock
+//! (`hold_run_lock`): one panel task at a time, on a lane of its own beside the
+//! app's runs, their sub-agents and terminal runs, which hold none.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -465,7 +466,8 @@ pub struct Bridge {
     /// in `stash`.
     inbox: VecDeque<Value>,
     /// The run lock (`hold_run_lock`), held for as long as this bridge lives and
-    /// never read: a run's has one, the app's line none.
+    /// never read: the side panel's task's bridge has one (`PANEL_TASK`), every
+    /// other run's and the app's line none.
     _run_lock: Option<File>,
     /// The app's own line (`idle_serve`): the one that takes the side panel's
     /// requests, for the app to answer.
@@ -486,9 +488,9 @@ impl Drop for Bridge {
 
 impl Bridge {
     /// Stage the extension from `src` into `dest`, open the server on a free port
-    /// and write the extension's config.json. Chrome is not started here. The run
-    /// lock is held for as long as the bridge lives: the app's line takes no new task
-    /// from the side panel meanwhile.
+    /// and write the extension's config.json. Chrome is not started here. In the
+    /// side panel's task (`PANEL_TASK`) the run lock is held for as long as the
+    /// bridge lives: the app's line takes no second panel task meanwhile.
     pub fn open(src: &Path, dest: &Path) -> io::Result<Bridge> {
         Self::open_with(src, dest, true)
     }
@@ -496,7 +498,7 @@ impl Bridge {
     /// `open`, holding the run lock or not: the app's line (`idle_serve`) holds none,
     /// and is listed as the app's (`config_entry`).
     fn open_with(src: &Path, dest: &Path, run: bool) -> io::Result<Bridge> {
-        let _run_lock = if run { hold_run_lock() } else { None };
+        let _run_lock = if run && std::env::var_os(PANEL_TASK).is_some() { hold_run_lock() } else { None };
         let staged = stage_bridge::stage(src, dest)?;
         let extension_id = stage_bridge::extension_id(&staged);
         let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -822,9 +824,10 @@ impl Bridge {
             // for the app to save (Insert key) or delete (the bin), and `status` and
             // `stop`, its look at its task and its Stop. Only the app can answer
             // them, so only its line takes them (`idle_bridge_requests`); the
-            // extension sends them to no other. A `chat` while a run holds the run
-            // lock (the app's, the extension's own, or one from a terminal) is turned
-            // away: one task at a time. The rest go through runs or no runs.
+            // extension sends them to no other. A `chat` while the panel's own task
+            // holds the run lock is turned away: one panel task at a time, on a lane
+            // of its own beside the app's runs, which hold none. The rest go through
+            // runs or no runs.
             Some("chat" | "models" | "key" | "status" | "stop") if m.get("id").is_some_and(Value::is_string) => {
                 let chat = m.get("type").and_then(Value::as_str) == Some("chat");
                 if self.idle && !(chat && run_on()) {
@@ -972,10 +975,15 @@ impl Bridge {
 // The run lock, and the app's own line.
 // ---------------------------------------------------------------------------
 
-/// The file every bridge of a run holds a shared lock on while it lives, beside
-/// the staged copy (~/.AutoCua/AutoCuaBridge.lock). How the app's line knows a run
-/// is on (`run_on`), to take no new task from the side panel meanwhile, from any
-/// process, a crashed one included: the system drops its lock with it.
+/// Set in the environment of the side panel's task, which runs in a process of its
+/// own (ui/service.py _ext_session_child): its bridge holds the run lock, the
+/// panel's lane. No other run holds it, so a panel task starts beside any of them.
+pub const PANEL_TASK: &str = "AUTOCUA_PANEL_TASK";
+
+/// The file the side panel's task's bridge holds a shared lock on while it lives,
+/// beside the staged copy (~/.AutoCua/AutoCuaBridge.lock). How the app's line knows
+/// that task is on (`run_on`), to take no second one meanwhile, from any process,
+/// a crashed one included: the system drops its lock with it.
 fn run_lock_file() -> io::Result<File> {
     let dest = stage_bridge::default_dest();
     let dir = dest.parent().map(Path::to_path_buf).unwrap_or_else(|| dest.clone());
@@ -987,8 +995,9 @@ fn run_lock_file() -> io::Result<File> {
         .open(dir.join("AutoCuaBridge.lock"))
 }
 
-/// Hold the run lock, shared with every other run: Some for as long as the file
-/// lives, None when it could not be taken (the app's line then cannot tell it is on).
+/// Hold the run lock (the side panel's task's bridge), shared: Some for as long as
+/// the file lives, None when it could not be taken (the app's line then cannot tell
+/// it is on).
 pub(crate) fn hold_run_lock() -> Option<File> {
     let file = run_lock_file().ok()?;
     for _ in 0..50 {
@@ -1002,8 +1011,10 @@ pub(crate) fn hold_run_lock() -> Option<File> {
     None
 }
 
-/// Whether a run holds the lock: an exclusive try fails while any shared hold lives.
-fn run_on() -> bool {
+/// Whether the side panel's task holds the lock: an exclusive try fails while any
+/// shared hold lives. Also read by a run's scratchpad clean (main_driver
+/// cleanup_scratchpad), which keeps that task's folder meanwhile.
+pub(crate) fn run_on() -> bool {
     let Ok(file) = run_lock_file() else { return false };
     match file.try_lock() {
         Ok(()) => {

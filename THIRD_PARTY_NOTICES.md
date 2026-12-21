@@ -25,8 +25,10 @@ section: cargo fetches the Rust crates from crates.io without asking, pinned by
 developer disk image, on a Mac where Xcode has no copy, comes after the yes
 from the pymobiledevice3 project's unpinned copy on GitHub, not from Apple
 (§17); the setup scripts install uv, Rust and, on Windows, WinLibs GCC without
-asking (§12–§14); and `setup_mac.sh` installs the `xcodeproj` gem within the
-iPhone / iPad step the person said yes to (§19).
+asking (§12–§14); `setup_mac.sh` installs the `xcodeproj` gem within the
+iPhone / iPad step the person said yes to (§19); and on Linux, Xvfb comes
+after the yes from the system's own package archive, checked by apt and not
+pinned by AutoCua (§24).
 
 ---
 
@@ -429,7 +431,7 @@ MIT license. AutoCua does not redistribute them.
 |---|---|
 | **Author** | Jakub Antalik |
 | **Upstream** | thinking-orbs v0.3.2, https://libraries.dev/orbs (https://github.com/Jakubantalik/Libraries.dev) |
-| **How it reaches you** | **Vendored, modified.** Parts of it are ported to plain JavaScript and CSS, committed, and shipped in the wheel. The desktop app's page loads: the orb engine, presets and painter (`AutoCua/ui/thinking_orb/thinking_orb.js`); the text shimmer (`AutoCua/ui/thinking_orb/shimmer.css`); and the "searching" globe and "composing" ribbon orbs (`AutoCua/ui/container/agent/agent.js`, with copies in `AutoCua/ui/cli/cli_container/tool_icons.js`). The "connecting" orb (`AutoCua/browser/connector/glow/glow.js`) is injected by the browser agent into the pages it drives. |
+| **How it reaches you** | **Vendored, modified.** Parts of it are ported to plain JavaScript and CSS, committed, and shipped in the wheel. The desktop app's page loads: the orb engine, presets and painter (`AutoCua/ui/thinking_orb/thinking_orb.js`); the text shimmer (`AutoCua/ui/thinking_orb/shimmer.css`); and the "searching" globe and "composing" ribbon orbs (`AutoCua/ui/container/tool_line/tool_logos.js`, with copies in `AutoCua/ui/cli/cli_container/tool_icons.js`). The "connecting" orb (`AutoCua/browser/connector/glow/glow.js`) is injected by the browser agent into the pages it drives. |
 | **License** | MIT, "Copyright (c) 2026 Jakub Antalik", reproduced below |
 | **Used by** | The desktop app's agent status and tool icons; the browser agent's on-page indicator. |
 
@@ -510,6 +512,22 @@ license.
 GitHub and its logo are trademarks of GitHub, Inc. The Telegram name and logo
 are Telegram's trademarks. Neither company endorses AutoCua. The app names iOS
 and Android in words; it draws neither Apple's logo nor Google's Android robot.
+
+---
+
+## 24. Xvfb, the X server with no monitor: **not redistributed; fetched on Linux after a yes, or the installed one is used**
+
+| | |
+|---|---|
+| **Author** | The X.Org Foundation and the X server's contributors |
+| **Upstream** | https://gitlab.freedesktop.org/xorg/xserver, as the Linux distro packages it (Ubuntu and Debian: the `xvfb` package) |
+| **How it reaches you** | **Not vendored in this repository or in the wheel.** An Xvfb that is installed (on PATH) is used as it is, and nothing is downloaded or asked. Else `AutoCua/agent_screen/linux/service.py` asks on the terminal and, only after the person answers **y**, runs `apt-get download xvfb` as that user (no password) and unpacks the package with `dpkg-deb -x` into `~/.cache/AutoCua/xvfb`: from `python -m AutoCua.agent_screen.linux.service`, or the first time the Linux Agent screen is used from a terminal. With no terminal to ask on (the desktop app), nothing is downloaded and the line names that command. The package comes from the package archive this system's apt is set to use (the question names its host), at that archive's version. apt checks it; AutoCua pins no size or checksum for it. Ubuntu, Debian and the distros made from them only: on another distro nothing is fetched. |
+| **License** | The X server's own terms, MIT-style licenses of several holders, in the package's `usr/share/doc/xvfb/copyright`, which is unpacked with it. |
+| **Used by** | The Linux Agent screen: the screen with no monitor the agent works on. |
+
+Xvfb is the X.Org project's, under its own terms, and is not covered by
+AutoCua's MIT license. AutoCua does not redistribute it: each person's machine
+gets it from its own distro.
 
 ---
 

@@ -292,7 +292,20 @@ pub const ACTION_QUIET_MS: u64 = 80;
 pub const ACTION_SETTLE_CAP_MS: u64 = 600;
 
 pub fn settle_after_action(py: Python<'_>, scanner: &Arc<Mutex<ScannerInner>>) -> Option<String> {
-    let expression = format!(
+    settle_after_action_then(py, scanner, None).0
+}
+
+/// settle_after_action, and in the same call, the moment the page is quiet, one more
+/// look: the watchdog's (controller/view.rs follow), which so costs no call of its own.
+/// `then` is (the expression to run after the wait, for Chrome's CDP; the `watch` the
+/// extension's settle request carries). Returns the page's own account and what the look
+/// answered: None when it was not asked, or the extension is too old to know it.
+pub fn settle_after_action_then(
+    py: Python<'_>,
+    scanner: &Arc<Mutex<ScannerInner>>,
+    then: Option<(String, Value)>,
+) -> (Option<String>, Option<Value>) {
+    let mut expression = format!(
         "new Promise(function (done) {{\
            var QUIET = {q}, CAP = {cap}, t0 = performance.now(), last = t0, timer = null, mo = null, over = false;\
            var layer = document.querySelector('[data-AutoCua=\"overlay\"]');\
@@ -333,29 +346,48 @@ pub fn settle_after_action(py: Python<'_>, scanner: &Arc<Mutex<ScannerInner>>) -
         q = ACTION_QUIET_MS,
         cap = ACTION_SETTLE_CAP_MS
     );
+    let asked = then.is_some();
+    let (look, watch) = then.unzip();
+    if let Some(look) = look {
+        expression = format!(
+            "({expression}).then(function (v) {{ var f = null; try {{ f = {look}; }} catch (e) {{}} return [v, f]; }})"
+        );
+    }
     let timeout = (ACTION_SETTLE_CAP_MS as f64 + 900.0) / 1000.0;
-    scan_op(py, scanner, move |s| {
+    let answer = scan_op(py, scanner, move |s| {
         if s.bridged() {
             // Extension mode: AutoCuaBridge runs the same wait in the page
             // (tools.js settle) and answers the page's own account.
-            let r = s.bridge_call(serde_json::json!({"type": "settle"}))?;
+            let mut req = serde_json::json!({"type": "settle"});
+            if let Some(w) = watch {
+                req["watch"] = w;
+            }
+            let r = s.bridge_call(req)?;
             let value = r.get("settled").cloned().unwrap_or(Value::Null);
-            return Ok(serde_json::json!({"result": {"value": value}}));
+            return Ok((value, r.get("watch").cloned()));
         }
         // This wait reads the socket; the requests it takes off the wire are
         // the scan's to wait for, not the bin's.
         s.keep_action_requests();
-        s.with_tab(|cdp, sess| {
+        let r = s.with_tab(|cdp, sess| {
             cdp.rpc(
                 "Runtime.evaluate",
                 serde_json::json!({"expression": expression, "awaitPromise": true, "returnByValue": true}),
                 Some(sess),
                 timeout,
             )
+        })?;
+        let value = r.get("result").and_then(|v| v.get("value")).cloned().unwrap_or(Value::Null);
+        Ok(match value {
+            Value::Array(pair) if asked => (pair.first().cloned().unwrap_or(Value::Null), pair.get(1).cloned()),
+            other => (other, asked.then_some(Value::Null)),
         })
-    })
-    .ok()
-    .and_then(|r| r.get("result").and_then(|v| v.get("value")).and_then(Value::as_str).map(str::to_string))
+    });
+    match answer {
+        Ok((settled, look)) => (settled.as_str().map(str::to_string), look),
+        // A settle that failed still looked at what it could: nothing.
+        Err(_) => (None, asked.then_some(Value::Null)),
+    }
 }
 
 /// `release_all_inputs()` — kept because the agent loop calls it on every

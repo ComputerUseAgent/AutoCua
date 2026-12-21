@@ -4,7 +4,7 @@ Browser Agent Child Runner
 Subprocess entry for one parallel browser-agent task.
 
 Usage:
-    python -m AutoCua.browser.agent --task "..." --provider openai --model gpt-6-astra
+    python -m AutoCua.browser.agent --task "..." --provider openai --model gpt-6.3-astra
 
 When called from run_parallel_web_agents (agent_launcher.py):
     - The parent pre-launched Chrome; this child attaches to the same port.

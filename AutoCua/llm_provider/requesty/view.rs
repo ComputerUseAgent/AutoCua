@@ -141,10 +141,18 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("effort", Text("xhigh")),
         ("coder_effort", Text("high")),
     ]),
-    ("gpt-5.4", &[
-        ("api_name", Text("openai/gpt-5.4")),
+    // Gemini 4 Helium (added 2026-12-19), no `minimal` here (400); the router's id has no "4".
+    ("gemini-4-helium", &[
+        ("api_name", Text("vertex/gemini-helium")),
         ("vision", Flag(true)),
-        ("display_name", Text("GPT-5.4")),
+        ("display_name", Text("Gemini 4 Helium")),
+        ("effort", Text("low")),
+        ("coder_effort", Text("medium")),
+    ]),
+    ("gpt-6.3-astra", &[
+        ("api_name", Text("openai/gpt-6.3-astra")),
+        ("vision", Flag(true)),
+        ("display_name", Text("GPT-6.3 Astra")),
     ]),
     ("grok-4.7", &[
         ("api_name", Text("xai/grok-4.7")),

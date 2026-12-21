@@ -4,8 +4,8 @@
 // window.trackingProgress { push, start, end }. While the agent runs, each
 // scratchpad entry (fed from window.streamMilestone in script.js) streams in
 // as a circle-bullet line on a connecting line, conveyor-scrolling up as it
-// fills; the content fades out when the run ends. Chain mechanics mirror
-// agent.js. (It used to be the top-right container.)
+// fills; the content fades out when the run ends. Chain mechanics came from
+// the old tool chain. (It used to be the top-right container.)
 // =====================================================================
 (function () {
     'use strict';
@@ -15,8 +15,8 @@
 
     var panelEl = null, flowEl = null, treeEl = null, frontier = -1;
 
-    // The panel lives in the bottom container, which agent.js mounts
-    // after a fetch: look it up the first time it is needed.
+    // The panel lives in the bottom container (agent.tsx): look it up the
+    // first time it is needed.
     function bind() {
         if (treeEl && treeEl.isConnected) return true;
         var panel = document.querySelector('#agentContainer .tracking-panel');
@@ -27,7 +27,7 @@
         return !!treeEl;
     }
 
-    /* ---------------- blazing-fast typewriter (from agent.js) ----------------
+    /* ---------------- blazing-fast typewriter (from the old tool chain) ----------------
        Entries arrive as HTML (ui/markdown.py). Typing markup character by
        character would show raw tags mid-animation, so we type the PLAIN text and
        swap the real markup in on the final tick — the line lands formatted. */

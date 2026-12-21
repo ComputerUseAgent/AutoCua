@@ -655,7 +655,14 @@ body.left-bar-animating .chat-container-wrapper {
    over the upper lines and stole the clicks there — you could click/edit the bottom
    couple of lines but the ones above were keyboard-only. So also lift while the
    textarea is focused (i.e. while editing the draft): the box's upper lines then
-   sit above the grid and every visible line is clickable. Focus-out reverts.
+   sit above the grid and every visible line is clickable.
+
+   And while a draft is in it, focused or not: a long draft pushes the strip up
+   into the grid's room too, and a click on the strip's picker takes the focus
+   out of the text box, so on the focus alone the box went back under the grid
+   between the press and the release and the picker never got the click (seen
+   2026-12-19: Full control / Agent screen could not be changed). An empty box
+   out of focus goes back down.
 
    The lift is only safe because of the rule after it: the wrapper is transparent
    and nearly as tall as the window, so lifted it covered the whole grid, the
@@ -664,7 +671,8 @@ body.left-bar-animating .chat-container-wrapper {
    was under it — the "first click does nothing" bug. */
 .chat-container-wrapper:has(.chat-model-dropdown.open),
 .chat-container-wrapper:has(.agent-response-strip.open),   /* the strip, up: its upper row is in the main box's room */
-.chat-container-wrapper:has(.chat-input:focus) {
+.chat-container-wrapper:has(.chat-input:focus),
+.chat-container-wrapper:has(.chat-input:not(:placeholder-shown)) {   /* a draft in it */
     z-index: 40;
 }
 
@@ -846,10 +854,6 @@ body.left-bar-animating .chat-container-wrapper {
 /* Agent screen is in beta (owner, 2026-12-14): "(Beta)" on the right of its name,
    on every system, a little lighter than the name. */
 .pick-beta { font-weight: 500; opacity: 0.7; }
-/* Linux has no Agent screen yet (strip_picker.js): its row is grey and takes no pick. */
-.pick-option.pick-soon { color: #9ca3af; cursor: default; }
-.pick-option.pick-soon .pick-box-top { fill: #f3f4f6; }
-.pick-option.pick-soon:hover { background-color: transparent; }
 .pick-option[data-value="auto"] { color: #7c3aed; }
 .pick-option[data-value="auto"] .pick-auto-face { fill: #ede9fe; }
 .pick-option[data-value="manual"] { color: #2563eb; }
@@ -962,12 +966,29 @@ body.left-bar-animating .chat-container-wrapper {
     animation-play-state: paused;
 }
 
+/* The agent's live text (script.js streamAgentText), on the strip's one
+   line: it comes up whole, and when longer, a line at a time, each next one
+   coming up in the last one's place (the tool line's words,
+   container/tool_line/: .tl-word, .tl-text). Every move at the strip's
+   speed. */
 .agent-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    height: var(--row);
+    line-height: var(--row);
+    overflow: hidden;
     font-weight: 600;
     color: rgba(90, 90, 90, 0.95);
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+}
+.agent-text > .tl-word.tl-in,
+.agent-text > .tl-word.tl-out {
+    animation-duration: var(--strip-speed);
+}
+.agent-text .tl-text {
+    transition-duration: var(--strip-speed);
 }
 
 .chat-input::placeholder {

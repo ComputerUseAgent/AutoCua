@@ -1,0 +1,140 @@
+/* =====================================================================
+   Tool line: one line at the bottom of the run's tool box (agent.tsx,
+   agent.css) and of each sub-agent box (sub_agents.css), under the screen,
+   in one row (.tl-row): the run's time ("0:42"), the step's logo, its words
+   (owner, 2026-12-20). The browser extension's tool box look
+   (owner, 2026-12-19; sidepanel.html .tool, tool_logo.js STATUS_CSS): a new
+   logo fades in over the last one, new words slide in from below as the
+   last slide up and out, and a shine runs over the words while they are on.
+   Words longer than the line show a line at a time, each next one coming
+   up (.tl-text), as the strip's live text does (chat_input.css .agent-text).
+   tool_line.js puts the classes on; transform and opacity only.
+   ===================================================================== */
+.tool-line {
+    position: relative;
+    height: var(--tf-icon);
+    pointer-events: none;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-weight: 500;
+    font-size: 12.5px;
+    line-height: var(--tf-icon);
+    color: #737373;
+    transition: opacity 0.45s ease;          /* the demo fades out between its loops */
+}
+/* The run's: at its tool box's bottom, under the screen; the box makes the
+   room for it, a gap under the screen (agent.css). */
+.agent-container > .tool-line {
+    position: absolute;
+    left: var(--bl-pad-x);
+    right: var(--bl-pad-x);
+    bottom: var(--bl-pad-y);
+}
+/* The row: the time since the run began, the step's logo, its words. */
+.tl-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    height: var(--tf-icon);
+}
+.tl-time {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* A logo (a canvas, tool_logos.js): a new one fades in over the last as
+   that fades out (.tl-out, 240 ms == tool_line.js FADE_MS). */
+.tl-logo {
+    position: relative;
+    flex: none;
+    width: var(--tf-icon);
+    height: var(--tf-icon);
+}
+.tl-logo > canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    animation: tl-fade-in 0.24s ease both;
+}
+.tl-logo > .tl-out {
+    animation: tl-fade-out 0.24s ease both;
+}
+
+/* The words' box, one line tall: the step's words, cut to it. */
+.tl-say {
+    position: relative;
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    flex: 1;
+    min-width: 0;
+    height: var(--tf-icon);
+    overflow: hidden;
+}
+/* Words in a box one line tall (.tl-say, the strip's .agent-text): new ones
+   come over the last in the same cell (.tl-in, .tl-out, 450 ms ==
+   tool_line.js SLIDE_MS), and the box clips them as they slide. Longer than
+   the line they wrap (.tl-text) and show one line: their text moves up a
+   line at a time (tool_line.js page). */
+.tl-word {
+    grid-area: 1 / 1;
+    justify-self: start;
+    position: relative;
+    max-width: 100%;
+    overflow: hidden;
+    will-change: transform;
+}
+.tl-text {
+    display: block;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    transition: transform 0.45s cubic-bezier(0.3, 0.7, 0.3, 1);
+}
+.tl-word.tl-in {
+    animation: tl-in 0.45s cubic-bezier(0.3, 0.7, 0.3, 1) both;
+}
+.tl-word.tl-out {
+    animation: tl-out 0.45s cubic-bezier(0.3, 0.7, 0.3, 1) both;
+}
+/* The shine: a white band across the words' line, once they are in, again
+   and again for as long as they are on (the extension's runs twice). */
+.tl-shine {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent 15%, #fff 50%, transparent 85%);
+    opacity: 0.75;
+    transform: translateX(-100%);
+    will-change: transform;
+    animation: tl-shine 1s ease-in-out 0.45s infinite both;
+}
+
+@keyframes tl-fade-in { from { opacity: 0; } }
+@keyframes tl-fade-out { to { opacity: 0; } }
+@keyframes tl-in {
+    from { transform: translateY(100%); opacity: 0; }
+    to { transform: none; opacity: 1; }
+}
+@keyframes tl-out {
+    from { transform: none; opacity: 1; }
+    to { transform: translateY(-100%); opacity: 0; }
+}
+@keyframes tl-shine {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(100%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .tl-logo > canvas,
+    .tl-word.tl-in {
+        animation: none;
+    }
+    .tl-text {
+        transition: none;
+    }
+    .tl-logo > .tl-out,
+    .tl-word.tl-out,
+    .tl-shine {
+        display: none;
+    }
+}

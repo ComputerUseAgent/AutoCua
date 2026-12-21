@@ -2724,10 +2724,29 @@ class UIElementScanner:
                 pass
         return ids
 
+    def _cached_runtime_ids_below(self, element):
+        """RuntimeIds of an element's whole cached subtree, read in-process
+        (no COM round trip)."""
+        ids, todo = set(), [element]
+        while todo:
+            try:
+                kids = todo.pop().GetCachedChildren()
+            except Exception:
+                continue
+            for i in range(kids.Length if kids else 0):
+                try:
+                    kid = kids.GetElement(i)
+                    ids.add(tuple(kid.GetCachedPropertyValue(30000)))
+                except Exception:
+                    continue
+                todo.append(kid)
+        return ids
+
     def _scan_cached_children(self, element, tree_list, depth, clip_stack, allowed_ids=None):
         """Iterate an element's cached children (in-process, no COM calls).
         allowed_ids, when given, restricts the walk to live-confirmed children
-        (see the zero-size-container disambiguation)."""
+        and to children that hold live-confirmed ones further down (see the
+        zero-size-container disambiguation): a branch of ghosts holds none."""
         try:
             children = element.GetCachedChildren()
         except Exception:
@@ -2741,7 +2760,8 @@ class UIElementScanner:
                 continue
             if allowed_ids is not None:
                 try:
-                    if tuple(child.GetCachedPropertyValue(30000)) not in allowed_ids:
+                    if (tuple(child.GetCachedPropertyValue(30000)) not in allowed_ids
+                            and not self._cached_runtime_ids_below(child) & allowed_ids):
                         continue
                 except Exception:
                     pass
@@ -2867,7 +2887,11 @@ class UIElementScanner:
             # its menu items are real and visible. Ground truth is live
             # enumeration itself: ghosts have no live children. One live
             # FindAll(children) on these rare nodes decides, and the walk
-            # then descends only into live-confirmed children.
+            # then descends only into live-confirmed children, or children
+            # that hold live-confirmed ones further down: Chromium through
+            # the MSAA proxy (Norton 360's window) gives as a 0x0 group's
+            # live children the buttons themselves, while the cache keeps
+            # the groups in between (see _scan_cached_children).
             # (depth > 0: never drop the scan root itself.)
             allowed_child_ids = None
             if depth > 0 and node_rect is not None:
@@ -3800,7 +3824,7 @@ _AGENT_SCREEN_CLICKABLE = {50000, 50002, 50003, 50004, 50005, 50007, 50011, 5001
 _AGENT_SCREEN_WHOLE_AREAS = {50032, 50033}                # Window, Pane
 
 
-def _scan_agent_screen(seen, scanner):
+def _scan_agent_screen(seen, scanner, parked=None):
     """The scan of the second desktop: {"windows": its windows on show, top first, "elements": what UI
     Automation finds to click or type in there, numbered from 1}, every box [left, top, right, bottom] in
     screen pixels. What a window covers is dropped from the ones below it, and one element is kept per
@@ -3814,17 +3838,24 @@ def _scan_agent_screen(seen, scanner):
     a button cut by a web page's scroll box) has as its box the part that shows, and its visibility says how
     much shows: `scanner`'s own rules, the ones the scan of your screen uses (_clippers_from_stack,
     _compute_visibility). A click goes to the middle of the box: on the full box, it hit the status bar under
-    the row (measured)."""
+    the row (measured).
+
+    With `parked`, a Store app kept off the user's screen (agent_screen/windows/service.py) that the Agent
+    screen shows in front: the scan is of that window alone, read on a thread of the user's desktop, where
+    it is, and every box is moved to where the Agent screen's picture shows it."""
     from ..controller import service as desk
     api = comtypes.client.GetModule("UIAutomationCore.dll")
 
-    def read(uia, cache, windows):
+    def read(uia, cache, windows, shift=None):
         items, places, above = [], set(), []
+        dx, dy = shift or (0, 0)                    # a parked app's boxes are moved by this much
         for hwnd in windows:
             if desk._agent_screen_ask(hwnd, 0, wait=200) is None:
                 continue
             w = wintypes.RECT()
             desk._user32.GetWindowRect(hwnd, ctypes.byref(w))
+            if shift:
+                w = Rect(w.left + dx, w.top + dy, w.right + dx, w.bottom + dy)
             try:
                 # The window's whole tree in one read, walked in the order FindAll gives, so each element knows
                 # the containers around it that can cut it. Its raw view: a browser's scroll box is in no other
@@ -3838,6 +3869,8 @@ def _scan_agent_screen(seen, scanner):
                 try:
                     kind = element.CachedControlType
                     r = element.CachedBoundingRectangle
+                    if shift:
+                        r = Rect(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy)
                     name = element.CachedName or ""
                     control, scrolls = element.CachedIsControlElement, bool(element.GetCachedPropertyValue(30034))
                     kids = element.GetCachedChildren()
@@ -3887,18 +3920,23 @@ def _scan_agent_screen(seen, scanner):
             cache.AddProperty(read_too)
         cache.TreeScope = 7                         # the window's element and everything under it
         cache.TreeFilter = uia.RawViewCondition
-        windows = desk._agent_screen_windows()
-        items = read(uia, cache, windows)
+        shift = None
+        if parked:
+            from ...agent_screen.windows.service import parked_shift
+            shift = parked_shift(parked)
+        windows = [parked] if parked else desk._agent_screen_windows()
+        items = read(uia, cache, windows, shift)
         if any(hwnd not in seen for hwnd in windows):
             for _ in range(3):
                 time.sleep(0.5)
-                again = read(uia, cache, windows)
+                again = read(uia, cache, windows, shift)
                 same, items = len(again) == len(items), again
                 if same:
                     break
         seen.clear()
         seen.update(windows)
-        return {"windows": [{"hwnd": hwnd, "class": desk._agent_screen_class(hwnd), "box": desk._agent_screen_frame(hwnd),
+        return {"windows": [{"hwnd": hwnd, "class": desk._agent_screen_class(hwnd),
+                             "box": [edge + by for edge, by in zip(desk._agent_screen_frame(hwnd), (shift or (0, 0)) * 2)],
                              "title": desk._agent_screen_text(desk._user32.GetWindowTextW, hwnd)} for hwnd in windows],
                 "elements": [dict(item, n=n) for n, item in enumerate(items, 1)]}
 
@@ -3909,7 +3947,7 @@ def _scan_agent_screen(seen, scanner):
         finally:
             comtypes.CoUninitialize()
 
-    return desk._on_second_desktop(work, limit=120)
+    return desk._on_second_desktop(work, limit=120, parked=bool(parked))
 
 
 class AgentScreenScanner(UIElementScanner):
@@ -3921,7 +3959,9 @@ class AgentScreenScanner(UIElementScanner):
 
     The elements are those _scan_agent_screen above finds on the second desktop:
     nothing of your own desktop is asked. An element holds no `element`: a
-    tool acts on it by its place."""
+    tool acts on it by its place. While a Store app kept off the user's screen
+    is in front there (the parked apps of agent_screen/windows/service.py), the
+    scan and the picture are of that app."""
 
     _worked_in = []                 # <switch_app>'s list for the Agent screen, apart from your screen's
     _switch_ids = {}                # and the ids of the last one sent, for switch_app
@@ -3936,7 +3976,11 @@ class AgentScreenScanner(UIElementScanner):
     def scan_elements(self):
         """Read the second desktop: its windows and elements, then its picture."""
         # {"windows": [...], "elements": [...]}, every box [left, top, right, bottom] in screen pixels.
-        found = _scan_agent_screen(self._seen, self)
+        from ...agent_screen.windows.service import parked_all, parked_front, parked_left
+        parked = parked_front()     # a Store app kept off the user's screen is in front there: the scan is of it
+        self._worked_in[:] = [hwnd for hwnd in self._worked_in if not parked_left(hwnd)]    # one that closed: Windows may keep its window
+        self._worked_in.extend([hwnd for hwnd in parked_all() if hwnd not in self._worked_in])  # each of them is one to change to
+        found = _scan_agent_screen(self._seen, self, parked)
         x0, y0 = self.agent_screen.screen["x0"], self.agent_screen.screen["y0"]
         self.top_layer_tree, self.second_layer_tree, self.taskbar_tree = [], [], []
         self.top_layer_info = self.second_layer_info = None
@@ -3970,7 +4014,7 @@ class AgentScreenScanner(UIElementScanner):
             self.elements_mapping[str(element["n"])] = {
                 "element": None, "rect": rect, "visible_rect": rect, "name": element["name"],
                 "aria_role": "", "type": element["kind"], "value": None, "visibility": visibility,
-                "clipped_by": clipped_by}
+                "clipped_by": clipped_by, "parked": parked}
             # The picture starts at (x0, y0) of the screen: the boxes are drawn on it.
             self.elements_to_draw.append({"rect": Rect(left - x0, top_y - y0, right - x0, bottom - y0),
                                           "index": element["n"], "depth": 0, "visibility": visibility,

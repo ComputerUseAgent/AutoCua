@@ -124,8 +124,8 @@ else:
 # =============================================================================
 IS_COMPILED = getattr(sys, 'frozen', False) or '__compiled__' in dir()
 # Any re-exec of AutoCua.exe that must NOT clobber the parent's debug log / wipe
-# the parent's scratchpad (--banner-mode).
-IS_SECONDARY_PROCESS = "--banner-mode" in sys.argv
+# the parent's scratchpad (--banner-mode, and the side panel's task: --panel-task).
+IS_SECONDARY_PROCESS = "--banner-mode" in sys.argv or "--panel-task" in sys.argv
 # Started by the Chromium desktop shell (AutoCua/desktop/main.js): this
 # process is the backend only, and the window belongs to the shell (see
 # DesktopWindow).
@@ -983,6 +983,7 @@ PROVIDER_KEY_MAP = {
     'hcompany': 'HCOMPANY_API_KEY',
     # Web-search key for the `web` tool on providers without native search (not an LLM provider).
     'specstream': 'SPECSTREAM_API_KEY',
+    'sofya': 'SOFYA_API_KEY',
 }
 
 # Providers that run without a key (a model on this machine), so the app
@@ -1988,15 +1989,17 @@ def agent_screen_live():
     (DesktopWindow). `edge` is how many pixels the view's longer side can show.
 
     Only while a run has made the Agent screen: asking never makes one. On
-    macOS and Windows; elsewhere the page shows the screen box's own pictures."""
+    macOS, Windows and Linux; elsewhere the page shows the screen box's own pictures."""
     from flask import request, Response
     one = None
-    if IS_MAC or IS_WINDOWS:
+    if IS_MAC or IS_WINDOWS or IS_LINUX:
         try:
             if IS_MAC:
                 from AutoCua.agent_screen.mac.service import running
-            else:
+            elif IS_WINDOWS:
                 from AutoCua.agent_screen.windows.service import running
+            else:
+                from AutoCua.agent_screen.linux.service import running
             one = running()
         except Exception:
             debug_exception("agent screen live")
@@ -2059,14 +2062,16 @@ def agent_screen_made():
     run's bot till then (chat_input.js, mode_bot.js): macOS adding the
     Agent screen's display stopped the whole screen for about 0.3 s
     (measured 2026-12-14), and the bot's flight jumped in that stop. On
-    macOS and Windows."""
+    macOS, Windows and Linux."""
     one = None
-    if IS_MAC or IS_WINDOWS:
+    if IS_MAC or IS_WINDOWS or IS_LINUX:
         try:
             if IS_MAC:
                 from AutoCua.agent_screen.mac.service import running
-            else:
+            elif IS_WINDOWS:
                 from AutoCua.agent_screen.windows.service import running
+            else:
+                from AutoCua.agent_screen.linux.service import running
             end = time.monotonic() + AGENT_SCREEN_MADE_WAIT
             one = running()
             while one is None and time.monotonic() < end:
@@ -2436,7 +2441,7 @@ def send_shell_status_to_frontend(event, data=None, label=None):
 
 
 def send_flow_to_frontend(event, payload=None):
-    """Drive the bottom 'Tool response' tool-flow chain (window.toolFlow.onFlow)."""
+    """Drive the run's tool line (window.toolFlow.onFlow, ui/container/tool_line/tool_line.js)."""
     global webview_window
     if webview_window:
         try:
@@ -2490,22 +2495,14 @@ def _start_agent_run(data, via=None, hooks=None):
     send it. hooks: {"text", "cli", "done"}, the caller's own callbacks beside
     the page's (the bot's banner, and its reply to the phone: done(outcome,
     chat session id)). Returns the route's response."""
-    global active_agent_stop_event, active_agent_session_id, _latest_run_id, _run_thread, _app_starting
+    global active_agent_stop_event, active_agent_session_id, _latest_run_id, _run_thread
 
-    starting = False
     try:
         hooks = hooks or {}
         if via and _run_thread is not None and _run_thread.is_alive():
             return jsonify({'error': 'AutoCua is busy with another task'}), 409
-        # One task at a time with the extension's chat (_ext_session_run): they
-        # would share Chrome, the screen and the browser agent's files. Counted
-        # as starting (_app_starting) until _run_thread is set, under the lock
-        # the extension's start takes, so neither slips in between.
-        with _ext_lock:
-            if _ext_running():
-                return jsonify({'error': 'A task from the extension is running: try again when it ends'}), 409
-            _app_starting += 1
-            starting = True
+        # A task from the extension's chat runs beside this one, on a lane of its
+        # own (_ext_session_child): its own process, folders and line to Chrome.
         # A question still waiting that the page shows no more (it was
         # reloaded): that run is saved as waiting first, so this task's chat
         # reads it and goes on from there.
@@ -2528,15 +2525,16 @@ def _start_agent_run(data, via=None, hooks=None):
         # Agent screen (the chat box's picker, strip_picker.js): Computer use works on
         # a second desktop of its own (AutoCua/agent_screen/windows) or, on a
         # Mac, on a display of its own (AutoCua/agent_screen/mac), so the
-        # user keeps their screen, mouse and keyboard. Linux has none so far:
-        # there the run is refused, never run on the screen.
+        # user keeps their screen, mouse and keyboard. On Linux the screen is
+        # made and shown (AutoCua/agent_screen/linux), but no agent works
+        # there yet: see run_agent.
         agent_screen_asked = (data.get('control') or '').strip().lower() == 'agent_screen'
         agent_screen_run = agent_mode == 'computer' and agent_screen_asked
         # A saved push_screen or app_exchange question's Yes (an approval with no
         # command, so popup.tsx sends its Yes as the task alone): set below, from
         # the chat.
-        if agent_screen_run and not (IS_WINDOWS or IS_MAC):
-            return jsonify({'error': 'Agent screen runs on Windows and macOS only for now. '
+        if agent_screen_run and not (IS_WINDOWS or IS_MAC or IS_LINUX):
+            return jsonify({'error': 'Agent screen runs on Windows, macOS and Linux only. '
                                      'Pick Full control to run on this computer.'}), 400
         # The strip's picker in Browser: Headless runs Chrome with no window;
         # Headful, the default, in a window as always. Every headless run
@@ -2890,6 +2888,23 @@ def _start_agent_run(data, via=None, hooks=None):
                             if _question is waiting:
                                 _question = None
 
+                # Linux's Agent screen (AutoCua/agent_screen/linux) is made here and
+                # shown in the page (the screen box, then LIVE), but the agent's
+                # tools are not joined to it yet: an agent now would click and type
+                # on the user's own screen. So no agent runs, and the screen stays
+                # on show until Stop.
+                if agent_screen_run and IS_LINUX:
+                    import base64
+                    from AutoCua.agent_screen.linux.service import agent_screen
+                    picture = io.BytesIO()
+                    agent_screen().shot().save(picture, "JPEG", quality=72)
+                    only_if_current(send_image_to_frontend)(base64.b64encode(picture.getvalue()).decode())
+                    text_push("The Agent screen is up: click LIVE to watch it. No agent works on it yet, "
+                              "so nothing happens there. Stop ends this.")
+                    stop_event.wait()
+                    run_outcome = {"status": "incomplete", "message": "Stopped by user"}
+                    return
+
                 # Computer use → Daisy chain (os "daisy", sent the way Mobile use
                 # sends its device): the phone sub-agents are reachable. This PC,
                 # and every Telegram task, lists them offline. Computer use only
@@ -3077,10 +3092,6 @@ def _start_agent_run(data, via=None, hooks=None):
     except Exception as e:
         debug_exception("start_agent API")
         return jsonify({'error': error_text(e)}), 500
-    finally:
-        if starting:
-            with _ext_lock:
-                _app_starting -= 1
 
 
 def start_run_from_telegram(task, provider, model, session_id=None, text_callback=None, cli_callback=None,
@@ -3362,11 +3373,9 @@ _EXT_MODE = "extension"
 _ext_sessions = {}
 _EXT_SESSIONS_KEPT = 10
 _ext_lock = threading.Lock()
-# The extension's task running now, if one is.
+# The extension's task running now, if one is: the thread that looks after its
+# process (_ext_session_child).
 _ext_thread = None
-# The app's tasks between their check for an extension task and their
-# _run_thread (_start_agent_run), under _ext_lock.
-_app_starting = 0
 # The extension's tasks, numbered as they start: a session's task carries its
 # number in its "run" ({seq, running, task, stop, stopped, outcome, tools,
 # tool_n, memory, compressing}), and the panel takes only its own task's
@@ -3396,8 +3405,9 @@ def _run_extension_chat(req, answer) -> None:
     one, on the provider and model picked in the panel (the app's own pick
     when the panel has none) and the speed picked in its strip. Answered with
     the session's id, which the panel's next message sends back, and the
-    task's number, which its `status` answers carry. One task at a time with
-    the app (they would share Chrome): refused while either runs."""
+    task's number, which its `status` answers carry. It runs in a process of
+    its own (_ext_session_child), beside the app's runs and their sub-agents:
+    one panel task at a time, refused while one runs."""
     global _ext_thread, _ext_seq, _ext_current
     rid = req.get("id")
     task = str(req.get("text") or "").strip()
@@ -3409,7 +3419,7 @@ def _run_extension_chat(req, answer) -> None:
         answer(rid, error="pick a provider and a model first")
         return
     with _ext_lock:
-        if _ext_running() or _app_starting or (_run_thread is not None and _run_thread.is_alive()):
+        if _ext_running():
             answer(rid, error="a task is running now: try again when it ends")
             return
         # The chat it goes on in, with the agent's memory and tabs from there,
@@ -3435,12 +3445,11 @@ def _run_extension_chat(req, answer) -> None:
                "turn": len((saved or {}).get("exchanges") or [])}
         _ext_sessions[sid]["run"] = run
         _ext_current = sid
-        _set_thinking(pick['provider'], pick['model'], req.get('thinking'))
         _ext_thread = threading.Thread(
-            target=_ext_session_run, daemon=True,
+            target=_ext_session_child, daemon=True,
             args=(sid, pick['provider'], pick['model'], task,
                   "fast" if req.get("speed") == "fast" else "quality", run,
-                  prior, (saved or {}).get("context_tokens") or 0))
+                  prior, (saved or {}).get("context_tokens") or 0, req.get('thinking')))
         _ext_thread.start()
     answer(rid, result={"status": "started", "session_id": sid, "seq": run["seq"]})
 
@@ -3619,8 +3628,151 @@ def _extension_stop(req):
     return {"status": "stopping"}
 
 
+# What the panel's task process (_run_panel_task) prints for the app: a line
+# with this mark, then the keys of its `run` that changed, in JSON, which the
+# app copies into the task's own `run` for the panel's `status`. Its other
+# lines are the agent's prints, passed on.
+_EXT_MARK = "\x1eAUTOCUA_PANEL_RUN "
+_EXT_STREAMED = ("tools", "tool_n", "memory", "compressing", "outcome")
+
+
+def _ext_session_child(sid, provider, model, task, speed, run, prior, context, thinking) -> None:
+    """The extension's task on a lane of its own, beside the app's runs and
+    their sub-agents: this module again in a process of its own
+    (--panel-task, _run_panel_task), with its own folder
+    (AutoCua_data/browser_agent/extension, the run's conversation and debug
+    folders), its own thinking level and its own line to Chrome, which holds
+    the run lock while it lives (bridge.rs PANEL_TASK). What it reports goes
+    into `run` as it comes; the panel's Stop goes to it on its stdin. The
+    task is over for the panel once the process has ended: its line and the
+    run lock are gone with it, so the panel's next message is taken."""
+    try:
+        folder = data_root() / "browser_agent" / "extension"
+        folder.mkdir(parents=True, exist_ok=True)
+        job = folder / "task.json"
+        job.write_text(json.dumps({"sid": sid, "provider": provider, "model": model,
+                                   "task": task, "speed": speed, "prior": prior,
+                                   "context": context, "thinking": thinking}), encoding="utf-8")
+        # A packaged app has no -m: it is started again with the flag, as --banner-mode is.
+        cmd = [sys.executable] + ([] if IS_COMPILED else ["-m", "AutoCua.ui.service"])
+        env = dict(os.environ, PYTHONUNBUFFERED="1", AUTOCUA_PANEL_TASK="1")
+        # Its folder is outside the repo: the package stays importable.
+        env["PYTHONPATH"] = os.pathsep.join(p for p in (str(_REPO_ROOT), env.get("PYTHONPATH", "")) if p)
+        flags = 0
+        if IS_WINDOWS:
+            import ctypes
+            # An app with no console of its own: no console window comes up
+            # for it (browser_agent's sub-agents have the same rule).
+            if not ctypes.windll.kernel32.GetConsoleWindow():
+                flags = subprocess.CREATE_NO_WINDOW
+        proc = subprocess.Popen(cmd + ["--panel-task", str(job)], cwd=str(folder), env=env,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, creationflags=flags)
+    except Exception as exc:
+        debug_exception("extension task start")
+        run["outcome"] = {"status": "error", "html": md_render(_ext_reply("error", str(exc)))}
+        run["running"] = False
+        return
+
+    def stop_when_asked():
+        # The panel's Stop or New chat (_extension_stop): the task stops as a
+        # run's stop stops it, and is saved.
+        while proc.poll() is None:
+            if run["stop"].wait(0.25):
+                try:
+                    proc.stdin.write(b"stop\n")
+                    proc.stdin.flush()
+                except OSError:
+                    pass
+                return
+
+    drained = threading.Event()
+
+    def read_output():
+        # Read to its end, whatever comes: a pipe left full would hold the task.
+        try:
+            for raw in proc.stdout:
+                line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                at = line.find(_EXT_MARK)
+                if at:
+                    try:
+                        print(line if at < 0 else line[:at], flush=True)
+                    except Exception:
+                        pass
+                if at < 0:
+                    continue
+                try:
+                    news = json.loads(line[at + len(_EXT_MARK):])
+                except ValueError:
+                    continue
+                for key in _EXT_STREAMED:
+                    if key in news:
+                        run[key] = news[key]
+        except Exception:
+            debug_exception("extension task output")
+        finally:
+            drained.set()
+
+    threading.Thread(target=stop_when_asked, daemon=True).start()
+    threading.Thread(target=read_output, daemon=True).start()
+    # The process's end is the task's, not the end of its output: a Chrome it
+    # started keeps the pipe open for as long as Chrome runs (measured
+    # 2026-12-19). Its reply, the last thing it wrote, is read first.
+    proc.wait()
+    until = time.time() + 5
+    while run["outcome"] is None and not drained.is_set() and time.time() < until:
+        time.sleep(0.05)
+    if run["outcome"] is None:
+        run["outcome"] = {"status": "error",
+                          "html": md_render(_ext_reply("error", "the task ended with no answer"))}
+    run["compressing"] = False
+    run["running"] = False
+
+
+def _run_panel_task():
+    """--panel-task JOB: the side panel's task in this process of its own,
+    started by the app (_ext_session_child) with the task in JOB. It runs as
+    it ran in the app's process (_ext_session_run), its `run` passed to the
+    app as it changes (_EXT_MARK lines on stdout); a "stop" on stdin stops
+    it, and so does the app going (stdin closed). Its line to Chrome holds
+    the run lock (AUTOCUA_PANEL_TASK, set by the app)."""
+    job = json.loads(Path(sys.argv[sys.argv.index("--panel-task") + 1]).read_text(encoding="utf-8"))
+    stop = threading.Event()
+
+    def until_stop():
+        try:
+            while True:
+                got = os.read(0, 64)
+                if not got or b"stop" in got:
+                    break
+        except OSError:
+            return
+        stop.set()
+
+    class Run(dict):
+        # Each change of a key the panel reads goes to the app at once, in one
+        # write (prints of the agent's own threads go between whole lines).
+        def __setitem__(self, key, value):
+            super().__setitem__(key, value)
+            if key in _EXT_STREAMED:
+                try:
+                    data = (_EXT_MARK + json.dumps({key: value}) + "\n").encode("utf-8")
+                    while data:
+                        data = data[os.write(1, data):]
+                except (OSError, TypeError, ValueError):
+                    pass
+
+    threading.Thread(target=until_stop, daemon=True).start()
+    _set_thinking(job["provider"], job["model"], job.get("thinking"))
+    run = Run(running=True, task=job["task"], stop=stop, stopped=False, outcome=None,
+              tools=[], tool_n=0, memory=None, compressing=False)
+    _ext_session_run(job["sid"], job["provider"], job["model"], job["task"], job["speed"],
+                     run, job.get("prior"), job.get("context") or 0)
+
+
 def _ext_session_run(sid, provider, model, task, speed, run, prior, context) -> None:
-    """The extension's task: the app's Browser agent, with the tools of the
+    """The extension's task, in its own process (_run_panel_task): the app's
+    Browser agent, with the tools of the
     app's Browser mode (user_choice and ask_user too), in Chrome through the
     extension, and nothing of it in the app window: no chat, no screenshots,
     no tool chain, no window brought up, and the app's Stop and New chat are
@@ -5922,6 +6074,20 @@ def main():
         _run_ai_browser()
         return
 
+    # The side panel's task, started by the app (_ext_session_child): no
+    # window, nothing below. Ended at once when done: its line to Chrome and
+    # the run lock go with the process.
+    if "--panel-task" in sys.argv:
+        try:
+            _run_panel_task()
+        except Exception:
+            debug_exception("panel task")
+        finally:
+            try:
+                sys.stdout.flush()
+            except Exception:
+                pass
+            os._exit(0)
 
     # Before the desktop shell or the window: the Rust agents' builds and adb,
     # in the terminal, where they print and can ask (_prepare_native).
@@ -6128,10 +6294,14 @@ def main():
     # on the user's own desktop, until Explorer starts again (close_folders in
     # agent_screen/windows/Win_CUA.rs). Looked up at closing time: nothing is
     # loaded, and nothing done, when no Agent screen was started.
-    if IS_WINDOWS:
+    # Linux's too: the app leaves through os._exit, which skips the atexit that
+    # takes the screen's folder away (agent_screen/linux/service.py), so its key
+    # and Xvfb's log stayed in the user's runtime folder (seen 2026-12-20).
+    if IS_WINDOWS or IS_LINUX:
         try:
             def _stop_agent_screen():
-                screen = sys.modules.get("AutoCua.agent_screen.windows.service")
+                screen = sys.modules.get("AutoCua.agent_screen.windows.service" if IS_WINDOWS
+                                         else "AutoCua.agent_screen.linux.service")
                 if screen is not None:
                     try:
                         screen.stop()

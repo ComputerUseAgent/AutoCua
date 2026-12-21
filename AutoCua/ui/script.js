@@ -37,7 +37,8 @@ document.addEventListener('DOMContentLoaded', () => {
         aws: null,
         hcompany: null,
         ollama: null,
-        specstream: null
+        specstream: null,
+        sofya: null
     };
 
 
@@ -1006,77 +1007,43 @@ document.addEventListener('DOMContentLoaded', () => {
         if (window.trackingProgress) window.trackingProgress.push(text);
     };
 
-    // Letter-by-letter streaming for agent text in the response strip.
-    // Each char is its own span with an opacity fade so the line types
-    // out smoothly. When a char would overflow the strip's right edge,
-    // we clear and restart with that same char at the left (matches the
-    // Telegram banner's pager behavior, just inside a single-line strip
-    // instead of a pill).
-    let streamingTimeout = null;
-    // Lets the chat-input stop handler (chat_input/chat_input.js) cancel an in-flight
-    // agent-text stream without owning the timer (script.js stays the single owner).
+    // The agent's live text in the strip above the chat box: it comes up
+    // whole, and when longer than the strip a line at a time, each next line
+    // coming up in the last one's place (window.toolWords, the tool line's
+    // words: container/tool_line/tool_line.js), every move at the strip's
+    // speed (chat_input.css .agent-text). It is the strip's only: the tool
+    // line under the screen shows the steps and tools, not this message.
+    //
+    // Its fields ("- <emoji> Thinking: ...", format_response in each agent's
+    // view.rs) run from their label to the next one. A field with nothing in
+    // it, or only "skipped" (a step that did not think), is left out, and
+    // with none left the strip stays empty (owner, 2026-12-20).
+    const LIVE_FIELD = /^- \S+ (?:Thinking|Next Goal|Memory|Action):/;
+    const liveFields = (text) => {
+        const fields = [];
+        String(text == null ? '' : text).split('\n').forEach((line) => {
+            if (LIVE_FIELD.test(line) || !fields.length) fields.push([line]);
+            else fields[fields.length - 1].push(line);
+        });
+        return fields.map((f) => f.join('\n')).filter((f) => {
+            const label = f.match(LIVE_FIELD);
+            const value = (label ? f.slice(label[0].length) : f).trim();
+            return value !== '' && !/^skip(ped)?\.?$/i.test(value);
+        }).join('\n');
+    };
+    // Lets the chat-input stop handler (chat_input/chat_input.js) hold the
+    // live text where it is: no more lines come up.
     window.stopStreaming = () => {
-        if (streamingTimeout) { clearTimeout(streamingTimeout); streamingTimeout = null; }
+        if (window.toolWords) window.toolWords.hold(document.getElementById('agentText'));
     };
     window.streamAgentText = (text) => {
+        const shown = liveFields(text);
         const agentText = document.getElementById('agentText');
         const agentStrip = document.getElementById('agentResponseStrip');
-
         if (!agentText || !agentStrip) return;
-
         agentStrip.classList.add('active');
-
-        if (streamingTimeout) {
-            clearTimeout(streamingTimeout);
-        }
-
-        // Array.from preserves emoji as single tokens.
-        const chars = Array.from(text);
-        let i = 0;
-        const CHAR_DELAY_MS = 0;       // near-instant tick (browser clamps the minimum)
-        const CHARS_PER_TICK = 6;      // append several chars per tick → very fast typing
-        const FADE_MS = 45;
-
-        // Start with a clean strip — previous step's text would otherwise
-        // be measured into the new overflow check.
-        agentText.textContent = '';
-
-        const appendCharFade = (ch) => {
-            const span = document.createElement('span');
-            span.textContent = ch;
-            span.style.opacity = '0';
-            span.style.transition = 'opacity ' + FADE_MS + 'ms ease-out';
-            agentText.appendChild(span);
-            requestAnimationFrame(() => { span.style.opacity = '1'; });
-            return span;
-        };
-
-        // Pump a batch of chars per tick (fast), checking overflow per char so
-        // the strip still wraps to a fresh line at its right edge.
-        const streamChar = () => {
-            let n = 0;
-            while (n < CHARS_PER_TICK && i < chars.length) {
-                appendCharFade(chars[i]);
-
-                // Sync layout read forces reflow → did this char push past the
-                // strip's right edge? If so (and it isn't the only char), clear
-                // the strip and re-place this char at the left of a fresh line.
-                if (agentText.scrollWidth > agentText.clientWidth + 0.5) {
-                    if (agentText.childElementCount === 1) {
-                        i++; n++;                 // single oversized char — accept and move on
-                        continue;
-                    }
-                    agentText.textContent = '';
-                    while (i < chars.length && /\s/.test(chars[i])) i++;  // skip leading whitespace
-                    continue;                     // re-process chars[i] on the fresh line
-                }
-
-                i++; n++;
-            }
-            if (i < chars.length) streamingTimeout = setTimeout(streamChar, CHAR_DELAY_MS);
-        };
-
-        streamChar();
+        if (window.toolWords) window.toolWords.say(agentText, shown);
+        else agentText.textContent = shown;
     };
 
     // Agent completion handler (called from Python when agent finishes naturally)
@@ -1103,11 +1070,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const agentStrip = document.getElementById('agentResponseStrip');
         const chatInput = document.querySelector('.chat-input');
         
-        // Clear any streaming
-        if (streamingTimeout) {
-            clearTimeout(streamingTimeout);
-            streamingTimeout = null;
-        }
+        // The live text holds where it is
+        if (window.stopStreaming) window.stopStreaming();
         
         // Hide Stop Button: let the embedded orb play its pop-vanish, then drop pointer-events.
         if (stopBtnFrame) {

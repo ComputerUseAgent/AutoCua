@@ -61,11 +61,11 @@ _FIRST_PICTURE_WAIT = 5
 # /api/agent_screen/live). Its pictures go out on a request of their own, not on
 # the UI's stream, so they can be bigger and come without a pause: as big as
 # the view can show, between these two edges. While someone watches, the
-# program takes its pictures faster than its quarter second (SIGUSR1 says so,
-# SIGUSR2 takes it back: `WATCHED` in Mac_CUA.rs). The agent's mouse in it
-# glows in a slow pulse, so something new goes out at least _GLOW_STEPS /
-# _GLOW_CYCLE times a second (a watcher who left is only noticed when
-# something is sent).
+# program takes a picture every 40 ms (SIGUSR1 says so, SIGUSR2 takes it back:
+# `WATCHED` in Mac_CUA.rs); else only when one is asked for (picture). The
+# agent's mouse in it glows in a slow pulse, so something new goes out at
+# least _GLOW_STEPS / _GLOW_CYCLE times a second (a watcher who left is only
+# noticed when something is sent).
 _FILM_EDGE = (640, 2560)
 _FILM_QUALITY = 72
 
@@ -800,9 +800,18 @@ class AgentScreen:
         return self._frame
 
     def picture(self, wait=_FIRST_PICTURE_WAIT):
-        """The newest picture of the Agent screen as an image. The first one
-        comes a moment after the display starts: it is waited for, up to
-        `wait` seconds. None when there is still none then."""
+        """A picture of the Agent screen as it is now, as an image: the
+        program takes one when asked (the order `shot`) and sends it before
+        its answer. While nobody watches the film it takes none otherwise:
+        each one has macOS check its right to take pictures, which slowed the
+        whole Mac (`ASKED` in Mac_CUA.rs). When the order fails, the newest
+        picture there is; the first one comes a moment after the display
+        starts and is waited for, up to `wait` seconds. None when there is
+        still none then."""
+        try:
+            self.ask("shot", wait)
+        except AgentScreenError:
+            pass                 # the newest picture there is, below
         late = time.time() + wait
         while self._frame is None and self.alive() and time.time() < late:
             time.sleep(0.05)

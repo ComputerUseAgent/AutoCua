@@ -54,6 +54,10 @@ _AGENT_DIRS = (_PACKAGE / "browser", _PACKAGE / "android", _PACKAGE / "coder",
 # folder: Mac_CUA.rs beside it is not a source of the crate.
 if sys.platform == "win32":
     _AGENT_DIRS += (_PACKAGE / "agent_screen" / "windows",)
+# The Linux Agent screen (agent_screen/linux/Linux_CUA.rs) is named by lib.rs
+# the same way and compiled on Linux only, so it counts on Linux only.
+elif sys.platform.startswith("linux"):
+    _AGENT_DIRS += (_PACKAGE / "agent_screen" / "linux",)
 
 # Two different naming schemes have to line up here, and neither is portable:
 # Python only imports an extension named .pyd on Windows and .so elsewhere,

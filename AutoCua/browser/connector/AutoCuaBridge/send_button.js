@@ -1,9 +1,5 @@
-// The two inline scripts of the desktop app's send orb (AutoCua/ui/chat_input/
+// The inline script of the desktop app's send orb (AutoCua/ui/chat_input/
 // send_button.html), unchanged: an extension page may not run inline scripts.
-
-// The Linux app is WebKitGTK: flag it before first paint for the
-// html.linux rules (macOS and Windows keep the original look).
-if (navigator.userAgent.includes('Linux')) document.documentElement.classList.add('linux');
 
 document.addEventListener('DOMContentLoaded', () => {
     // window.parent === window means the file was opened directly (preview), not
