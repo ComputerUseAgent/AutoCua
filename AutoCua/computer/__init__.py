@@ -131,7 +131,7 @@ def _bind_linux():
                                                MAIN_REASONING_FIELDS, MAIN_NOTES_FIELDS_FAST,
                                                CLAUDE_REASONING_FIELDS, NOTE_TOOLS,
                                                SCREEN_TOOLS)
-    AGENT_SCREEN_TOOLS = ()          # Linux has no Agent screen
+    AGENT_SCREEN_TOOLS = ()          # The Linux Agent screen has no tools of its own
     from ..memory_compression.controller import CompressionController
     _bind_view()
     from .view import (AgentResponseFormatter, decode_step, encode_step,
@@ -139,6 +139,9 @@ def _bind_linux():
                        snapshot_turn, compression_dump, compression_entry,
                        _looks_native, SKIPPED_THINKING, REASONING_RESULT)
     from ..linux.tree.element import UIElementScanner, ELEMENT_CONFIG
+    # AgentScreenScanner is the Agent screen's scanner: init picks it when the run's control is 'agent_screen'.
+    # It makes the screen and scans it: the picture and the element tree the model gets are the Agent screen's.
+    from ..agent_screen.linux.scan import AgentScreenScanner
     from ..linux.controller import ControllerView
     from .skills import DomainKnowledgeService
     from .. import data_extraction
