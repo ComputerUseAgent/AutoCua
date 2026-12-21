@@ -19,7 +19,8 @@ pub fn web_search<'py>(py: Python<'py>, query: &Bound<'py, PyAny>, api_key: &Bou
         let request = kwargs(py, json!({
             "headers": {
                 "Authorization": null,
-                "Content-Type": "application/json"
+                "Content-Type": "application/json",
+                "X-Pplx-Integration": "autocua"
             },
             "json": {
                 "model": "perplexity/sonar",

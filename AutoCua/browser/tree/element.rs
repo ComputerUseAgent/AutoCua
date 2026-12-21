@@ -73,6 +73,10 @@ const SETTLE_QUIET_MS: u64 = 150;
 /// always "whichever comes first, idle or this".
 const SETTLE_CEILING_MS: u64 = 3000;
 
+/// Fast mode's ceiling: a page still fetching after this is read as it is
+/// (owner, 2026-12-21: a fast step must not wait seconds for a page).
+const FAST_SETTLE_CEILING_MS: u64 = 300;
+
 // ============================================================ config
 
 const DEFAULT_CONFIG: &str = r##"{
@@ -419,6 +423,9 @@ struct Scanner<'a> {
     /// sessions; `None` anywhere below means "this tab".
     page: String,
     cfg: Value,
+    /// Fast mode (browser.rs fast_scan): `settle` looks before it waits and
+    /// stops at FAST_SETTLE_CEILING_MS.
+    fast: bool,
 }
 
 /// Turn on the domains a scan reads from.
@@ -504,9 +511,10 @@ fn tally_requests(
 }
 
 /// Read `page` and return everything the caller needs to show a model: the
-/// tree, the geometry behind it, and the screenshot.
-pub fn scan_page(cdp: &mut Cdp, page: &str, cfg: &Value, marks: bool) -> Result<ScanOut, String> {
-    Scanner { cdp, page: page.to_string(), cfg: cfg.clone() }.scan(marks, true)
+/// tree, the geometry behind it, and the screenshot. `fast` (fast mode): a
+/// shorter wait for the page (`settle`).
+pub fn scan_page(cdp: &mut Cdp, page: &str, cfg: &Value, marks: bool, fast: bool) -> Result<ScanOut, String> {
+    Scanner { cdp, page: page.to_string(), cfg: cfg.clone(), fast }.scan(marks, true)
 }
 
 impl<'a> Scanner<'a> {
@@ -540,9 +548,13 @@ impl<'a> Scanner<'a> {
     /// with nothing in it yet.
     ///
     /// Returns how long it waited, so the caller can see the real cost.
+    ///
+    /// Fast mode first reads only what is already on the socket, so a quiet
+    /// page is read at once, and it stops at FAST_SETTLE_CEILING_MS.
     fn settle(&mut self) -> u64 {
         let start = Instant::now();
-        let end = start + Duration::from_millis(SETTLE_CEILING_MS);
+        let ceiling = if self.fast { FAST_SETTLE_CEILING_MS } else { SETTLE_CEILING_MS };
+        let end = start + Duration::from_millis(ceiling);
         let quiet_for = Duration::from_millis(SETTLE_QUIET_MS);
         // Start already "quiet" so a page with nothing happening returns on the
         // first pass instead of serving out the quiet window for no reason.
@@ -573,8 +585,10 @@ impl<'a> Scanner<'a> {
         let mut handed_over: HashSet<String> = inflight.clone();
         let budget = Duration::from_millis(SEED_BUDGET_MS);
 
+        let mut first = true;
         loop {
-            self.cdp.drain_for(60);
+            self.cdp.drain_for(if self.fast && first { 1 } else { 60 });
+            first = false;
             if tally_requests(self.cdp, &page, &mut inflight, false) {
                 last_activity = Instant::now();
             }

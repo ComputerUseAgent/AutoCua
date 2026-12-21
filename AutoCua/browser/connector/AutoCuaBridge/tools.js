@@ -2465,6 +2465,7 @@ function toolsCursorCall(op, x, y, text) {
   const w = window;
   switch (op) {
     case "to": return !!(w.__AutoCuaCursor && w.__AutoCuaCursor(x, y));
+    case "tap": return !!(w.__AutoCuaCursorTap && w.__AutoCuaCursorTap(x, y));
     case "down": w.__AutoCuaCursorDown && w.__AutoCuaCursorDown(); return true;
     case "up": w.__AutoCuaCursorUp && w.__AutoCuaCursorUp(); return true;
     case "place": w.__AutoCuaCursorPlace && w.__AutoCuaCursorPlace(x, y); return true;
@@ -2489,8 +2490,9 @@ async function toolsCursor(msg, line) {
   const x = typeof msg.x === "number" ? Math.round(msg.x * 10) / 10 : null;
   const y = typeof msg.y === "number" ? Math.round(msg.y * 10) / 10 : null;
   const text = typeof msg.text === "string" ? msg.text : "";
-  if (op === "to") {
-    if (typeof msg.tabId !== "number") throw new Error("cursor to: no tab");
+  // `tap` (fast mode): the same, sent without waiting for the answer.
+  if (op === "to" || op === "tap") {
+    if (typeof msg.tabId !== "number") throw new Error(`cursor ${op}: no tab`);
     const moved = await toolsRunInPage(msg.tabId, toolsCursorCall, [op, x, y, text]).catch(() => false);
     return { moved: !!moved };
   }

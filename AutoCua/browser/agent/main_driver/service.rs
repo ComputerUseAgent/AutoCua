@@ -604,7 +604,7 @@ impl AgentService {
                     if tool_calls.is_truthy()? {
                         // A native assistant turn carries its substance in the
                         // tool_calls (the `reasoning` call, or the notes on the
-                        // action calls in fast mode and older saves) — render
+                        // action calls in older saves) — render
                         // it the readable four-block way.
                         let calls: Value = pythonize::depythonize(&tool_calls)?;
                         out.push_str(&view::snapshot_turn(&Self::message_text(&content)?, &calls));
@@ -802,10 +802,11 @@ impl AgentService {
         // Clean up scratchpad for a fresh start
         cleanup_scratchpad(&agent_dir, session_id.as_deref())?;
 
-        // Speed mode: "fast" swaps in fast_system_prompt.md AND the `memory`
-        // notes tool (next_goal alone) for the `reasoning` one. The two halves
-        // move together or not at all: without the fast prompt the WHOLE mode
-        // falls back to quality rather than run that contradiction.
+        // Speed mode: "fast" swaps in fast_system_prompt.md AND drops the
+        // `reasoning` notes tool (fast has no notes tool: a step is its action
+        // calls alone). The two halves move together or not
+        // at all: without the fast prompt the WHOLE mode falls back to quality
+        // rather than run that contradiction.
         let speed_str = match &speed {
             Some(v) if !v.is_none() => v.str()?.extract::<String>()?.to_lowercase(),
             _ => "quality".to_string(),
@@ -907,12 +908,15 @@ impl AgentService {
             scanner
         };
 
-        // Fast mode draws no cursor: the point of the mode is that every tool
-        // fires the moment the previous one has landed, and the cursor's glide
-        // and press were the one thing that paced actions by the clock.
+        // Fast mode's cursor is never waited for: the point of the mode is
+        // that every tool fires the moment the previous one has landed, so the
+        // page plays a quick glide and press on its own while the real action
+        // goes out at once, and there is no bubble (owner, 2026-12-21).
         if speed_final == "fast" {
             if let Ok(mut inner) = scanner.get().inner.lock() {
-                inner.set_cursor_enabled(false);
+                inner.set_cursor_quick(true);
+                // A short wait for the page (owner, 2026-12-21).
+                inner.set_fast_scan(true);
             }
         }
 
@@ -1379,11 +1383,8 @@ impl AgentService {
                 // tool on offer to answer it (controller/dialog).
                 let popup = scanner.dialog_view(py)?;
                 self.llm_manager.get().set_dialog_step(popup.is_some());
-                // Fast mode sends no screenshot: the model works from the
-                // tree alone (fast_system_prompt.md) and every request is
-                // hundreds of KB lighter. The capture itself is unchanged;
-                // only the model stops receiving it.
-                annotated_image_base64 = if self.speed == "fast" { None } else { img };
+                // Both modes send the screenshot (fast mode too, owner 2026-12-21).
+                annotated_image_base64 = img;
                 all_tabs_text = tabs;
 
                 let took = format!(
@@ -1395,8 +1396,6 @@ impl AgentService {
                     println!("Image captured - annotated: {} chars ({took})", b64.len());
                 } else if popup.is_some() {
                     println!("Popup open - shown in place of the scan ({took})");
-                } else if self.speed == "fast" {
-                    println!("Tree only - fast mode sends no screenshot ({took})");
                 } else {
                     println!("NO IMAGE - annotated image is None! ({took})");
                 }
@@ -1676,7 +1675,7 @@ impl AgentService {
         let core = self.llm_manager.get();
         // The screens the last scrape read covered go with this input, once,
         // after the page's own screenshot (run_script window.rs). Fast mode
-        // sends no picture at all.
+        // sends the page's screenshot alone.
         let scrape_shots: Vec<String> = self
             .state
             .lock()
@@ -1739,18 +1738,16 @@ impl AgentService {
         // [{type, ...}] action dicts route_action has always consumed.
         // Where this mode's notes live. Quality: on the `reasoning` tool
         // (thinking optional, memory + next_goal every step), action tools
-        // carry only their own fields. Fast: `memory` alone, on every call,
-        // no `reasoning` tool - unchanged.
+        // carry only their own fields. Fast: no notes tool at all: the
+        // action calls alone.
         // A Claude model in quality mode: `agent_memory`, memory + next_goal
         // every step and no thinking field at all.
         let fast = self.speed == "fast";
         let claude = !fast && self.llm_manager.get().claude;
         // Scraping mode has no notes tool and a short registry of its own.
         let in_scrape_mode = self.state.lock().map(|st| st.scrape_mode).unwrap_or(false);
-        let track_params: &[(String, String)] = if in_scrape_mode {
+        let track_params: &[(String, String)] = if in_scrape_mode || fast {
             &[]
-        } else if fast {
-            crate::browser::tool_registry::service::main_memory_fields_fast()
         } else if claude {
             crate::browser::tool_registry::service::claude_reasoning_fields()
         } else {
@@ -1782,16 +1779,14 @@ impl AgentService {
             .unwrap_or_default();
         let provider_meta: Option<Value> = raw_response.get("provider_meta").cloned();
 
-        // The notes call (`reasoning` in quality mode, `memory` in fast) is
+        // The notes call (`reasoning` in quality mode; none in fast) is
         // the step's notes, not an action: pull it out before routing (the controller has no handler
         // for it) but keep it in `replay_calls`, which is what the assistant
         // turn replays - and what Gemini's thought signature binds to. Each
         // note call is answered with the bare REASONING_RESULT; the snapshot
         // and the compression dump hide it.
-        let notes_tool = if in_scrape_mode {
+        let notes_tool = if in_scrape_mode || fast {
             ""
-        } else if fast {
-            "memory"
         } else if claude {
             "agent_memory"
         } else {
@@ -1883,8 +1878,8 @@ impl AgentService {
                 .map_err(|k| pyo3::exceptions::PyKeyError::new_err(k.to_string()))?;
             let normalized =
                 view::encode_step(&resp_text, &Value::Array(wired), provider_meta.as_ref());
-            // Only the fields this mode carries (fast has next_goal alone,
-            // Claude's `agent_memory` has no thinking).
+            // Only the fields this mode carries (fast has none, Claude's
+            // `agent_memory` has no thinking).
             let mut display = Map::new();
             let mut thinking: Option<String> = None;
             if let Some(t) = track.get("thinking") {

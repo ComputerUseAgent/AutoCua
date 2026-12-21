@@ -154,6 +154,13 @@
     will-change: transform, opacity;
 }
 
+/* Fast mode (glow.js __AutoCuaCursorTap): the same arrow, a quick glide.
+   Nothing waits for it: the real action goes out at once. */
+.AutoCua-cursor.AutoCua-cursor-quick {
+    transition: transform 120ms cubic-bezier(0.22, 0.61, 0.36, 1),
+                opacity 320ms ease !important;
+}
+
 /* Placed, and therefore worth showing. Dropped again by the done tool, which
    is the run ending: the browser stops being driven, so the pointer that says
    it is being driven should stop being there. */
@@ -296,6 +303,7 @@
        about to act is information, not decoration. It just arrives at once
        instead of gliding there. */
     .AutoCua-cursor,
+    .AutoCua-cursor.AutoCua-cursor-quick,
     .AutoCua-cursor-art,
     .AutoCua-bubble {
         transition: none !important;

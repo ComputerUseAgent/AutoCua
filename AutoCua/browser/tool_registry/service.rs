@@ -41,8 +41,8 @@ pub const META_PROVIDERS: [&str; 2] = ["openrouter", "google"];
 // The step's notes ride on a dedicated tool, called FIRST in every step,
 // while the action tools carry only their own fields. Quality mode: the
 // `reasoning` tool, {thinking, memory, next_goal} (thinking optional: a route
-// step omits it). Fast mode: the `memory` tool, {next_goal} alone, whose one
-// string carries the memory and the decision in labeled sections.
+// step omits it). Fast mode has no notes tool: a fast step is its action
+// calls alone.
 // ---------------------------------------------------------------------------
 
 /// The `reasoning` tool's fields (quality mode), in page terms: the verdict
@@ -78,24 +78,13 @@ pub fn claude_reasoning_fields() -> &'static Vec<(String, String)> {
     ])
 }
 
-/// The fast `memory` tool's single field. Its one string carries the verdict,
-/// the context and the targets ("Memory:"), an optional one-line decision
-/// ("Reasoning:"), this step's move and the guard ("Doing: ... If ... → Next:
-/// ..."), the guard being what the next tree must show: fast mode sends
-/// no screenshot, the tree is the whole page.
-pub fn main_memory_fields_fast() -> &'static Vec<(String, String)> {
-    static P: OnceLock<Vec<(String, String)>> = OnceLock::new();
-    P.get_or_init(|| vec![
-        ("next_goal".to_string(), r#"Your one note for this step, in labeled sections (see <next_goal>): "Memory: <verdict on the previous step judged on the CURRENT input (worked / failed / unclear; first step: Task start), key context, Targets: id N (tag/role/visible text) resolved from the CURRENT <element_tree>>. Reasoning: <one line, only when a decision was made>. Doing: <this step> (ToDo: <task_name>). If <the change the next input must show> → Next: <action on a target named by NAME/ROLE | think: <decision>>." Judge on the CURRENT <element_tree> alone (fast mode sends no screenshot) and name what in the tree each verdict rests on. Never name a successor target by [id]: ids are re-assigned every scan. 3-5 tight lines."#.to_string()),
-    ])
-}
+// }
 
 /// Build one canonical tool def — name + parameters + description. All
 /// params are required unless named in `optional`, so the controller always
 /// sees every field of an action (the only optional one today is the
-/// `reasoning` tool's `thinking`, which a route step omits). `track` (fast
-/// mode's per-call `memory`, or the `reasoning` tool's own three fields)
-/// rides ahead of the action fields.
+/// `reasoning` tool's `thinking`, which a route step omits). `track` (the
+/// `reasoning` tool's own three fields) rides ahead of the action fields.
 fn tool(name: &str, params: &[(&str, Value)], description: &str, track: &[(String, String)]) -> Value {
     tool_opt(name, params, description, track, &[])
 }
@@ -139,8 +128,8 @@ fn tool_opt(
 /// only additions are schema-required params the prompt text never named
 /// (click's `times`, input's `enter` false case), appended as extra rules.
 /// Built twice, each with NO per-call params (`track` stays empty) and a
-/// dedicated notes tool in front: quality mode `main_reasoning_tool()`, fast
-/// mode `main_memory_tool_fast()`.
+/// notes tool in front for quality mode (`main_reasoning_tool()`); fast mode
+/// has none.
 fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
     let mut tools: Vec<Value> = Vec::new();
     if let Some(t) = notes {
@@ -421,13 +410,13 @@ pub fn scraping_tools() -> &'static Vec<Value> {
 
 /// The whole schema of scrape mode (`LLMManager::set_scrape_step`): the three
 /// tools above plus scratchpad, update_todo and skills, and nothing else - no
-/// notes tool, no page tool. They come from the fast list on purpose: scrape
-/// mode serves every speed, so its update_todo keeps the earlier wording (see
-/// with_earlier_todo_tools) and the list stays as it was.
+/// notes tool, no page tool. Scrape mode serves every speed, so its
+/// update_todo keeps the earlier wording (see with_earlier_todo_tools) and
+/// the list stays as it was.
 pub fn scrape_mode_tools() -> &'static Vec<Value> {
     static T: OnceLock<Vec<Value>> = OnceLock::new();
     T.get_or_init(|| {
-        let keep: Vec<Value> = main_tools_fast()
+        let keep: Vec<Value> = with_earlier_todo_tools(main_tools(&[], None))
             .iter()
             .filter(|t| matches!(t.get("name").and_then(Value::as_str), Some("scratchpad" | "update_todo" | "skills")))
             .cloned()
@@ -487,19 +476,7 @@ pub fn main_reasoning_tool() -> &'static Value {
              main_reasoning_fields(), REASONING_OPTIONAL))
 }
 
-/// The fast notes tool: `memory`, carrying `next_goal` alone.
-pub fn main_memory_tool_fast() -> &'static Value {
-    static T: OnceLock<Value> = OnceLock::new();
-    T.get_or_init(|| tool("memory", &[],
-             r#"Your one note for this step. Call it FIRST in every step, then the calls that do the work, all in the same turn. The harness does nothing with it (its result is just `ok`), but the call is replayed in <agent_history>, so your future self can read what you knew and planned at every step.
-- One field, `next_goal`, filled every step, in labeled sections (see <next_goal>): "Memory:" (the verdict on the previous step judged on the CURRENT input, the key context, the Targets line resolved from the CURRENT <element_tree>), "Reasoning:" (one line, only when a decision was made), "Doing:" (this step, with its ToDo task), "If <change> → Next: <named action | think: <decision>>".
-- There is no thinking field: the reasoning stays silent (see <silent_reasoning>). No screenshot is sent in this mode: judge on the <element_tree> alone and name what in the tree each verdict rests on.
-- A step may be `memory` alone when you must think before you act (it costs a fresh scan); do not chain several such steps. Not used on the `done` step: `done` is always the only call of its turn.
-- Format: memory {"next_goal": "Memory: ... Targets: ... Doing: ... (ToDo: ...). If ... → Next: ..."}
-- Example:
-  memory {"next_goal": "Memory: worked: amazon.com home page loaded as predicted, the tree shows searchbox 'Search Amazon' with no value; current tab 1. Targets: id 4 (searchbox 'Search Amazon'). Doing: search 'iphone 16 128gb' and submit (ToDo: Find iPhone 16). If the results page lists iPhone 16 products → Next: think: pick the iPhone 16 128GB result."}"#,
-             main_memory_fields_fast()))
-}
+// }
 
 /// Claude's notes tool (quality mode): `agent_memory` {memory, next_goal},
 /// both required: the two fields the browser agent's prompt names in <blocks>.
@@ -520,13 +497,14 @@ pub fn main_tools_quality() -> &'static Vec<Value> {
 
 pub fn main_tools_fast() -> &'static Vec<Value> {
     static T: OnceLock<Vec<Value>> = OnceLock::new();
-    T.get_or_init(|| with_earlier_todo_tools(main_tools(&[], Some(main_memory_tool_fast()))))
+    // No notes tool in front: a fast step is its action calls alone. The ToDo
+    // tools are quality mode's, `rewrite_todo` included: fast_system_prompt.md
+    // describes that ToDo now (owner, 2026-12-21).
+    T.get_or_init(|| main_tools(&[], None))
 }
 
-/// The ToDo tools as they were before `rewrite_todo`, word for word. Fast
-/// mode keeps them, with no `rewrite_todo`, because its own prompt
-/// (fast_system_prompt.md) still describes that ToDo; scrape mode keeps them
-/// too, since it serves every speed.
+/// The ToDo tools as they were before `rewrite_todo`, word for word. Scrape
+/// mode keeps them (its update_todo), since it serves every speed.
 fn with_earlier_todo_tools(tools: Vec<Value>) -> Vec<Value> {
     tools
         .into_iter()
@@ -592,16 +570,15 @@ const USER_TOOLS: [&str; 2] = ["user_choice", "ask_user"];
 
 /// Per-action defaults — guarantees route_action always receives every field
 /// of an action, even one the model left out. The notes tools (`reasoning`
-/// in quality mode, `memory` in fast) are listed so the parser accepts the
-/// call; the service pulls it out before routing, and the mode's name set
-/// decides which of the two is offered.
+/// in quality mode, `agent_memory` on a Claude model) are listed so the
+/// parser accepts the call; the service pulls it out before routing, and the
+/// mode's name set decides which is offered. Fast mode has none.
 pub fn main_action_defaults() -> &'static Value {
     static D: OnceLock<Value> = OnceLock::new();
     D.get_or_init(|| {
         json!({
             "reasoning": {"thinking": "", "memory": "", "next_goal": ""},
             "agent_memory": {"memory": "", "next_goal": ""},
-            "memory": {"next_goal": ""},
             "new_tab": {"value": ""},
             "switch_tab": {"id": 0},
             "close_tab": {"id": 0},
@@ -830,7 +807,7 @@ fn coerce(value: &Value, default: &Value) -> Value {
 /// track): actions for route_action (tracking params STRIPPED), calls echoed
 /// back next request keyed by id, rejects for unknown/empty calls, track =
 /// the tracking params stitched from the step's calls (the `reasoning` call
-/// in quality mode, the first action call in fast mode). `names` is the
+/// in quality mode; none in fast mode). `names` is the
 /// registry this mode sends (main_tool_names / main_tool_names_fast).
 #[allow(clippy::type_complexity)]
 pub fn tool_calls_to_steps(
@@ -1637,7 +1614,8 @@ pub fn _tool_calls_to_steps_debug<'py>(
         pythonize::depythonize(&tool_calls)?
     };
     let fast = speed.as_deref() == Some("fast");
-    let track_params = if fast { main_memory_fields_fast() } else { main_reasoning_fields() };
+    // Fast carries no notes fields: it has no notes tool.
+    let track_params: &[(String, String)] = if fast { &[] } else { main_reasoning_fields() };
     let names = if fast { main_tool_names_fast() } else { main_tool_names() };
     let (actions, calls, rejects, track) = tool_calls_to_steps(&calls_val, track_params, names);
     let track_map: Map<String, Value> =
