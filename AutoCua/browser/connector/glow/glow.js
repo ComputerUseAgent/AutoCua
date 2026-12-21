@@ -71,21 +71,20 @@
     for (var k in attrs) el.setAttribute(k, attrs[k]);
     return el;
   }
-  function gradientStop(offset, color, values) {
-    var stop = svgEl('stop', { offset: offset, 'stop-color': color });
-    stop.appendChild(svgEl('animate', {
-      attributeName: 'stop-color', values: values, dur: '2.4s', repeatCount: 'indefinite'
-    }));
-    return stop;
+  // Still colours, the owner's rule: a gradient whose colours flow repaints
+  // the arrow every frame for the whole run, and the arrow reads the same
+  // without it.
+  function gradientStop(offset, color) {
+    return svgEl('stop', { offset: offset, 'stop-color': color });
   }
   var ARROW = 'M8 4 C5 2 3 3 3 7 L4 24 C4 28 7 28 9 25 L13 20 C14 19 15 18 17 18 L24 18 C28 18 29 15 25 13 Z';
   function cursorSvg() {
     var svg = svgEl('svg', { viewBox: '0 0 32 32' });
     var defs = svgEl('defs', {});
     var grad = svgEl('linearGradient', { id: 'AutoCua-lavender-flow', x1: '0', y1: '0', x2: '1', y2: '1' });
-    grad.appendChild(gradientStop('0', '#b6a3eb', '#b6a3eb;#8f7bc9;#d6ccf5;#b6a3eb'));
-    grad.appendChild(gradientStop('0.5', '#8f7bc9', '#8f7bc9;#d6ccf5;#b6a3eb;#8f7bc9'));
-    grad.appendChild(gradientStop('1', '#d6ccf5', '#d6ccf5;#b6a3eb;#8f7bc9;#d6ccf5'));
+    grad.appendChild(gradientStop('0', '#b6a3eb'));
+    grad.appendChild(gradientStop('0.5', '#8f7bc9'));
+    grad.appendChild(gradientStop('1', '#d6ccf5'));
     defs.appendChild(grad);
     // The tint's soft edge: a 3px blur (4.17 of the 32 units, which are 23px
     // wide). Its region reaches well past the arrow, or the blur is cut square.
@@ -116,13 +115,17 @@
   cursor.className = 'AutoCua-cursor';
   var bubbleEl = document.createElement('div');
   bubbleEl.className = 'AutoCua-bubble';
-  var wordEl = document.createElement('span');
-  wordEl.className = 'AutoCua-bubble-word';
-  // The words sit whole behind a window that opens left to right over them
-  // (sayNext): the bubble widens with it, one glide per word.
+  // A window one line tall, at one of the bubble's five sizes, over two
+  // lines: the one on show, and the next one out of sight below it until it
+  // slides up (sayNext).
   var clipEl = document.createElement('div');
   clipEl.className = 'AutoCua-bubble-clip';
-  clipEl.appendChild(wordEl);
+  var lineEls = [0, 1].map(function () {
+    var el = document.createElement('span');
+    el.className = 'AutoCua-bubble-word';
+    clipEl.appendChild(el);
+    return el;
+  });
   bubbleEl.appendChild(clipEl);
   var art = document.createElement('div');
   art.className = 'AutoCua-cursor-art';
@@ -131,9 +134,7 @@
   cursor.appendChild(art);
   layer.appendChild(cursor);
 
-  var bubble = cursor.querySelector('.AutoCua-bubble');
-  var bubbleWord = cursor.querySelector('.AutoCua-bubble-word');
-  var bubbleClip = clipEl;
+  var bubble = bubbleEl;
 
   // What installStyle added, and whether the overlay was switched off (__AutoCuaGlowOff).
   var styleSheet = null, styleEl = null, off = false;
@@ -165,11 +166,40 @@
   // -- keeping the layer on the page ----------------------------------------
 
   // A page that rebuilds its body (SPA route change, framework hydration) can
-  // take the layer with it; putting it back costs one property read a frame.
-  function tick() {
+  // take the layer with it. The page says so itself: a watch on the layer's
+  // parent and every node above it (their own children only, not the tree
+  // below them) hears the layer go, wherever on the way up it was cut off,
+  // and it is put back on the next frame, as the look every frame this
+  // replaces did, so a page that takes it off again at once is never fought
+  // in a tight loop. Nothing runs while the page is still: that look kept the
+  // page busy about 6 ms a second for the whole run (measured).
+  var keeper = null, putBack = 0, seen = [];
+
+  // Watch the nodes the layer hangs from now (the document and its root too,
+  // before it hangs anywhere); nothing to do when they have not changed.
+  function watchLayer() {
     if (off) return;
-    if (!layer.isConnected) attach();
-    requestAnimationFrame(tick);
+    var now = [document];
+    if (document.documentElement) now.push(document.documentElement);
+    for (var n = layer.parentNode; n && n !== document && n !== document.documentElement; n = n.parentNode) now.push(n);
+    if (keeper && now.length === seen.length && now.every(function (x, i) { return x === seen[i]; })) return;
+    seen = now;
+    try {
+      if (!keeper) keeper = new MutationObserver(layerMoved);
+      keeper.disconnect();
+      now.forEach(function (x) { keeper.observe(x, { childList: true }); });
+    } catch (e) {}
+  }
+
+  function layerMoved() {
+    if (off || putBack) return;
+    if (layer.isConnected) { watchLayer(); return; }   // moved, not taken off
+    putBack = requestAnimationFrame(function () {
+      putBack = 0;
+      if (off) return;
+      attach();
+      watchLayer();
+    });
   }
 
   // -- the agent's cursor ---------------------------------------------------
@@ -196,7 +226,7 @@
   function remember() {
     try {
       window.sessionStorage.setItem(STORE, JSON.stringify({
-        x: lastX, y: lastY, line: bubbleWord.textContent || ''
+        x: lastX, y: lastY, line: line, box: box
       }));
     } catch (e) {}
   }
@@ -294,7 +324,7 @@
 
   // -- what it is thinking --------------------------------------------------
 
-  // A phrase at a time, revealed left to right.
+  // A phrase at a time, in a bubble that keeps its size.
   //
   // These calls do NOT stream: the model's reply lands whole, so there is no
   // token feed to follow. What arrives is a finished block of text and this
@@ -303,72 +333,106 @@
   // couple of seconds, and words that arrive after it are words about
   // something that already happened.
   //
-  // A line (up to WORDS_PER_LINE words) is laid in whole, and the window
-  // over it (the clip) opens across it in one steady sweep, left to right,
-  // at a constant speed per letter: the letters come in as one smooth
-  // motion with a soft edge, and the bubble widens with them. Setting the
-  // text a letter at a time made the bubble jump a few pixels every 26 ms
-  // (measured: 94 jumps in one thought, then a snap back to nothing at every
-  // new line), which is what read as jitter; a glide per word still pulsed.
-  //
-  // A finished line is held long enough to actually be read, then it fades
-  // as the bubble closes, and the next line opens from the left. Five words
-  // that stay put are a phrase, and a phrase is the smallest thing that
-  // carries a thought.
+  // A line (up to WORDS_PER_LINE words that fit) comes in whole: it slides up
+  // from below the window and pushes the line on show up and out, a light band
+  // crosses it twice, quick, and then it stays still, lavender, until it has
+  // been read. The bubble takes the smallest of its five sizes the line fits,
+  // snapped to at once: no glide in between, nothing to draw (the owner's rule:
+  // the old bubble widened with every letter, and its shimmer never stopped).
+  // Five words that stay put are a phrase, and a phrase is the smallest thing
+  // that carries a thought.
   var WORDS_PER_LINE = 5;
-  // px: the widest a line may be. Words that would make it wider wait for the
-  // next line; one word wider than this alone is cut here, fading out under
-  // the window's soft edge.
-  var LINE_MAX = 200;
-  var MS_PER_CHAR = 28;      // the sweep's pace, spaces included
-  var LINE_HOLD_MS = 800;    // how long a finished line stays before it clears
-  var CLEAR_MS = 200;        // the line fading out as the bubble closes
-  // px: the window's soft right edge, which is also the bubble's right
-  // padding (glow.css), so at rest the fade falls where there is no text.
-  var EDGE = 10;
-  var CLOSE = 'cubic-bezier(0.4, 0, 0.2, 1)';
+  // px: the line of each size. The biggest is the most a line may take: words
+  // that would make it wider wait for the next line, and one word wider than
+  // that alone ends in an ellipsis.
+  var BOXES = [40, 80, 120, 160, 200];
+  var LINE_MAX = BOXES[BOXES.length - 1];
+  var MS_PER_CHAR = 28;      // reading time per letter, spaces included
+  var LINE_HOLD_MS = 800;    // and on top of it, for every line
+  var SLIDE_MS = 260;        // a line sliding up into the window
+  var SLIDE = 'transform ' + SLIDE_MS + 'ms cubic-bezier(0.22, 0.61, 0.36, 1)';
 
   var words = [];          // still to say, in order
   var line = '';           // what is on screen right now
+  var box = LINE_MAX;      // the size on show (px of line)
+  var shown = 0;           // which of lineEls is on show
   var wordTimer = null;
+  var sizeTimer = null;    // a smaller size, once the line going out is gone
 
   function stopTimers() {
     if (wordTimer) { clearTimeout(wordTimer); wordTimer = null; }
   }
 
-  // Open (or close) the window to `px` over `ms` with `timing`; 0 is at once.
-  function openTo(px, ms, timing) {
-    if (reduceMotion) ms = 0;
-    bubbleClip.style.setProperty('transition', ms ? 'width ' + ms + 'ms ' + timing : 'none', 'important');
-    bubbleClip.style.setProperty('width', px + 'px', 'important');
-  }
-
-  // The window's width with the whole line in view. offsetWidth, not the
-  // bounding box: the bubble pops in scaled, and the box would be too.
-  function lineWidth() {
-    return Math.min(bubbleWord.offsetWidth, LINE_MAX) + EDGE;
+  // How wide `text` is in the bubble's own font, tried on the line out of
+  // sight below the window. scrollWidth: the line's own box stops at the
+  // window's width.
+  function widthOf(text) {
+    var el = lineEls[1 - shown];
+    el.textContent = text;
+    return el.scrollWidth;
   }
 
   // The next line off the queue: up to WORDS_PER_LINE words, fewer when they
-  // would be wider than LINE_MAX. Tried on the bubble's own text, so the font
-  // is the real one; the text is hidden while this runs, so no try is seen.
+  // would be wider than the biggest size.
   function nextLine() {
     var n = 1;
-    while (n < WORDS_PER_LINE && n < words.length) {
-      bubbleWord.textContent = words.slice(0, n + 1).join(' ');
-      if (bubbleWord.offsetWidth > LINE_MAX) break;
-      n++;
-    }
+    while (n < WORDS_PER_LINE && n < words.length && widthOf(words.slice(0, n + 1).join(' ')) <= LINE_MAX) n++;
     return words.splice(0, n).join(' ');
   }
 
-  // The line shown in full at once (a new document carrying it over).
+  // The smallest size a line `width` px wide fits.
+  function boxFor(width) {
+    for (var i = 0; i < BOXES.length; i++) if (width <= BOXES[i]) return BOXES[i];
+    return LINE_MAX;
+  }
+
+  // The bubble at `px`, at once.
+  function sizeTo(px) {
+    if (sizeTimer) { clearTimeout(sizeTimer); sizeTimer = null; }
+    box = px;
+    clipEl.style.setProperty('width', px + 'px', 'important');
+  }
+
+  // The line on show at its size once the page has a body: one laid before
+  // that measured nothing.
   function fitNow() {
-    if (line) openTo(lineWidth(), 0);
+    if (line) sizeTo(boxFor(lineEls[shown].scrollWidth));
+  }
+
+  // A line to `y` (its own height: 100% below the window, -100% above it).
+  function place(el, y, glide) {
+    el.style.setProperty('transition', glide ? SLIDE : 'none', 'important');
+    el.style.setProperty('transform', 'translateY(' + y + ')', 'important');
+  }
+
+  // `text` on show: 'slide' up from below, pushing the line on show out;
+  // 'pop' in place, with the bubble popping in round it; 'still' in place,
+  // with no band (the same line carried over to a new document, at the size
+  // it had: `px`, as nothing can be measured before the page has a body).
+  function show(text, how, px) {
+    var out = lineEls[shown], into = lineEls[1 - shown];
+    into.textContent = text;
+    into.classList.remove('AutoCua-shine');
+    place(into, '100%', false);
+    // The start committed before the glide is handed back, or the browser
+    // coalesces both and the line jumps; it also restarts the band. The same
+    // read gives the line's width (scrollWidth: its box stops at the window).
+    void into.offsetWidth;
+    var size = px || boxFor(into.scrollWidth);
+    var glide = how === 'slide' && !reduceMotion;
+    if (sizeTimer) { clearTimeout(sizeTimer); sizeTimer = null; }
+    // Bigger at once, so the line comes in whole; smaller once the line going
+    // out is gone, so it is not cut on its way.
+    if (size >= box || !glide) sizeTo(size);
+    else sizeTimer = setTimeout(function () { sizeTo(size); }, SLIDE_MS);
+    place(out, glide ? '-100%' : '100%', glide);
+    place(into, '0', glide);
+    if (how !== 'still') into.classList.add('AutoCua-shine');
+    shown = 1 - shown;
   }
 
   // Stop what is queued. The line on screen stays, so the next thought can
-  // clear it smoothly instead of it vanishing.
+  // push it out instead of it vanishing.
   function bubbleReset() {
     stopTimers();
     words.length = 0;
@@ -376,9 +440,12 @@
 
   function bubbleHide() {
     bubbleReset();
+    if (sizeTimer) { clearTimeout(sizeTimer); sizeTimer = null; }
     line = '';
-    bubbleWord.textContent = '';
-    openTo(0, 0);
+    lineEls.forEach(function (el) {
+      el.textContent = '';
+      el.classList.remove('AutoCua-shine');
+    });
     bubble.classList.remove('AutoCua-bubble-on');
     remember();
   }
@@ -391,25 +458,14 @@
       // exactly the moments it is thinking hardest. Only done clears it.
       return;
     }
-    if (line) {
-      // The line on screen fades as the bubble closes; the next one then
-      // opens from the left.
-      line = '';
-      bubbleWord.style.setProperty('opacity', '0', 'important');
-      openTo(0, CLEAR_MS, CLOSE);
-      wordTimer = setTimeout(sayNext, reduceMotion ? 0 : CLEAR_MS);
-      return;
-    }
+    var first = !line || !bubble.classList.contains('AutoCua-bubble-on');
     line = nextLine();
-    bubbleWord.textContent = line;
-    bubbleWord.style.setProperty('opacity', '1', 'important');
+    show(line, first ? 'pop' : 'slide');
     bubble.classList.add('AutoCua-bubble-on');
-    var ms = line.length * MS_PER_CHAR;
-    openTo(lineWidth(), ms, 'linear');
     remember();                          // so a navigation resumes mid-thought
     // Held, the last line of a thought as much as any: without the hold the
-    // last thing the agent said would clear the moment it was shown.
-    wordTimer = setTimeout(sayNext, ms + LINE_HOLD_MS);
+    // last thing the agent said would be gone the moment it was shown.
+    wordTimer = setTimeout(sayNext, SLIDE_MS + line.length * MS_PER_CHAR + LINE_HOLD_MS);
   }
 
   // Hand the bubble a block of text to work through. Replaces whatever was
@@ -422,7 +478,7 @@
       .split(/\s+/)
       .map(function (w) {
         // Punctuation is noise a word at a time — "PLAN:" and "PLAN" say the
-        // same thing, and the colon only costs a letter of typing time.
+        // same thing.
         return w.replace(/^[^\w'-]+|[^\w'-]+$/g, '');
       })
       .filter(function (w) { return w.length > 0; });
@@ -1201,6 +1257,8 @@
     }
     if (styleEl) styleEl.remove();
     if (mo) mo.disconnect();
+    if (keeper) keeper.disconnect();
+    if (putBack) cancelAnimationFrame(putBack);
     // Where the arrow was goes too: kept, a reload during a later run brought the arrow
     // back in a tab the agent no longer works in (recall, below).
     try { window.sessionStorage.removeItem(STORE); } catch (e) {}
@@ -1216,12 +1274,12 @@
     // slow page is a visible delay.
     try {
       var mo = new MutationObserver(function () {
-        if (attach()) { mo.disconnect(); fitNow(); }
+        if (attach()) { mo.disconnect(); fitNow(); watchLayer(); }
       });
       mo.observe(document.documentElement, { childList: true, subtree: true });
     } catch (e) {}
     document.addEventListener('DOMContentLoaded', function () {
-      attach(); fitNow();
+      attach(); fitNow(); watchLayer();
     }, { once: true });
   }
 
@@ -1237,11 +1295,10 @@
     placeInstant(was.x, was.y);
     if (was.line) {
       line = was.line;
-      bubbleWord.textContent = was.line;
+      show(line, 'still', BOXES.indexOf(was.box) >= 0 ? was.box : LINE_MAX);
       bubble.classList.add('AutoCua-bubble-on');
-      fitNow();
     }
   })();
 
-  requestAnimationFrame(tick);
+  watchLayer();
 })();
