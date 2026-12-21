@@ -409,9 +409,9 @@ impl PerplexityProvider {
             }
         }
 
-        // headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+        // headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json", "X-Pplx-Integration": "autocua"}
         let auth = Fmt::new(py).s("Bearer ").v(&attr(me, "api_key")?)?.done()?;
-        let headers = dict(py, &[("Authorization", &auth), ("Content-Type", &lit(py, "application/json"))])?;
+        let headers = dict(py, &[("Authorization", &auth), ("Content-Type", &lit(py, "application/json")), ("X-Pplx-Integration", &lit(py, "autocua"))])?;
 
         // Output cap. The handoff manager passes 10k (LLMManager.max_tokens);
         // everything else keeps this default.
