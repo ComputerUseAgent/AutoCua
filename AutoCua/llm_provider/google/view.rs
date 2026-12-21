@@ -113,6 +113,16 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("thinking_level", Text("xhigh")),
         ("coder_thinking_level", Text("high")),
     ]),
+    // Gemini 4 Helium (added 2026-12-19): takes minimal/low/medium/high/xhigh
+    // (probed on Google's API).
+    ("gemini-4-helium", &[
+        ("api_name", Text("gemini-4-helium")),
+        ("vision", Flag(true)),
+        ("display_name", Text("Gemini 4 Helium")),
+        ("vertex", Flag(false)),
+        ("thinking_level", Text("medium")),
+        ("coder_thinking_level", Text("medium")),
+    ]),
     ("gemini-3.6-flash", &[
         ("api_name", Text("gemini-3.6-flash")),
         ("vision", Flag(true)),
@@ -160,6 +170,14 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("vertex", Flag(true)),
         ("thinking_level", Text("xhigh")),
         ("coder_thinking_level", Text("high")),
+    ]),
+    ("gemini-4-helium-vertex", &[
+        ("api_name", Text("gemini-4-helium")),
+        ("vision", Flag(true)),
+        ("display_name", Text("Gemini 4 Helium (Vertex)")),
+        ("vertex", Flag(true)),
+        ("thinking_level", Text("medium")),
+        ("coder_thinking_level", Text("medium")),
     ]),
     ("gemini-3.6-flash-vertex", &[
         ("api_name", Text("gemini-3.6-flash")),

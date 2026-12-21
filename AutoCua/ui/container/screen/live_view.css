@@ -89,13 +89,14 @@
     --screen-h: calc(var(--screen-w) / var(--screen-ar, 1.6));
 }
 /* The bottom container reaches the frame's right side then: the film, and
-   the room right of it. The chain and the tracking progress are out of the
-   page meanwhile (live_view.js has them measure themselves again after). */
+   the room right of it. The tool line and the tracking progress are out of
+   the page meanwhile (live_view.js has them measure themselves again after). */
 .chat-turn.live.agent-screen-open > .agent-container:not(.show-reply) {
     margin-right: 0;
 }
 .chat-turn.live.agent-screen-open > .agent-container:not(.show-reply) > .tool-panel,
-.chat-turn.live.agent-screen-open > .agent-container:not(.show-reply) > .tracking-panel {
+.chat-turn.live.agent-screen-open > .agent-container:not(.show-reply) > .tracking-panel,
+.chat-turn.live.agent-screen-open > .agent-container:not(.show-reply) > .tool-line {
     display: none;
 }
 

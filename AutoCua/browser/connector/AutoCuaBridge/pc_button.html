@@ -17,7 +17,6 @@
            default to the original delays, so nothing changes if the script
            does not run. */
         :root {
-            --sync-pulse1: 0.3s;
             --sync-4200: 0s;
             --sync-2500: 0s;
             --sync-4000: 0s;
@@ -26,9 +25,12 @@
             margin: 0;
             min-height: 100vh;
             display: flex;
+            flex-direction: column;
             align-items: center;
             justify-content: center;
             background: transparent;
+            overflow: hidden;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         }
         /* wrapper to give the absolutely-positioned button a frame */
         .button-host {
@@ -36,9 +38,8 @@
             width: 42px;
             height: 42px;
         }
-        /* Standalone preview only (file opened directly, not embedded in an iframe):
-           zoom the orb up so it's big and easy to see/edit. Inside the app it renders
-           at its true 42px size. */
+        /* Standalone preview only: zoom the orb up so it's big and easy to see/edit.
+           Inside the app it renders at its true 42px size. */
         body.preview .button-host {
             transform: scale(6);
             transform-origin: center;
@@ -99,31 +100,6 @@
             pointer-events: none;
         }
 
-        .stop-circle-1 {
-            width: 42px;
-            height: 42px;
-            border-radius: 50%;
-            position: absolute;
-            background: transparent;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            animation: stop-pulse 4.2s ease-in-out infinite;
-            animation-delay: var(--sync-pulse1);
-            z-index: 1;
-        }
-        .stop-circle-1::before,
-        .stop-circle-1::after {
-            content: "";
-            position: absolute;
-            border-radius: 50%;
-            filter: blur(8px);
-            width: 30%;
-            height: 30%;
-        }
-        .stop-circle-1::before { background: #ff0073; top: 30%; right: 30%; }
-        .stop-circle-1::after { background: #00baff; bottom: 10%; left: 30%; }
-
         .stop-circle-2 {
             width: 32px;
             height: 32px;
@@ -156,15 +132,51 @@
             animation: stop-bgRotate 2.5s linear infinite;
             animation-delay: var(--sync-2500);
         }
-        .stop-bg::before {
+
+        /* Static inner highlight stays painted once — never re-rasterized
+           (as faint as the old colour layer drew it: 0.8 at 20%) */
+        .stop-bg::after {
             content: "";
             position: absolute;
             inset: 0;
             border-radius: inherit;
-            animation: stop-bgColor 4s linear infinite;
+            box-shadow: inset 0 0 5px 2px rgba(255,255,255,0.16);
+            pointer-events: none;
+            z-index: 2;
+        }
+
+        /* Compositor-only opacity tint layers replace background-color animation (0 repaints/sec) */
+        .stop-tint {
+            position: absolute;
+            inset: 0;
+            border-radius: inherit;
+            opacity: 0;
+            animation-duration: 4s;
+            animation-timing-function: linear;
+            animation-iteration-count: infinite;
             animation-delay: var(--sync-4000);
-            box-shadow: inset 0 0 5px 2px rgba(255,255,255,0.8);
-            opacity: 0.2;
+        }
+        .stop-tint-1 { background-color: #ff0000; animation-name: stop-tint1; }
+        .stop-tint-2 { background-color: #5eff7e; animation-name: stop-tint2; }
+        .stop-tint-3 { background-color: #2cb5ff; animation-name: stop-tint3; }
+        .stop-tint-4 { background-color: #fc63ff; animation-name: stop-tint4; }
+
+        /* Zero CPU/GPU work while the button is hidden */
+        .stop-agent-button:not(.active) {
+            visibility: hidden;
+        }
+        .stop-agent-button:not(.active) .stop-circle-2,
+        .stop-agent-button:not(.active) .stop-bg,
+        .stop-agent-button:not(.active) .stop-tint {
+            animation: none;
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .stop-circle-2,
+            .stop-bg,
+            .stop-tint {
+                animation: none !important;
+            }
         }
 
         .stop-pc {
@@ -212,8 +224,6 @@
             background: white;
             position: relative;
             top: -2px;
-            animation: stop-blink 4s infinite;
-            animation-delay: var(--sync-4000);
         }
         .stop-base {
             width: 32px;
@@ -224,21 +234,13 @@
 
         /* Linux (WebKitGTK, html.linux set in the head script), usually at
            100% scale: the monitor is laid out at 2x and scale(0.5)d, so a
-           3-px eye is 1.5 screen pixels, and each blinking eye is its own
-           layer that WebKitGTK snaps to whole pixels on its own — measured:
-           left eye 2 px wide, right eye 1 px. 4 px wide and 1 px higher puts
-           both eyes on whole pixels, 2x3 each, mirror-identical. */
+           3-px eye is 1.5 screen pixels, which WebKitGTK snapped unevenly
+           (measured while the eyes blinked: left eye 2 px wide, right eye
+           1 px). 4 px wide and 1 px higher puts both eyes on whole pixels,
+           2x3 each, mirror-identical. The eyes are still now (owner,
+           2026-12-20: no blink). */
         html.linux .stop-eye { width: 4px; top: -3px; }
 
-        @keyframes stop-pulse {
-            0%   { transform: scale(0.97); }
-            15%  { transform: scale(1); }
-            30%  { transform: scale(0.98); }
-            45%  { transform: scale(1); }
-            60%  { transform: scale(0.97); }
-            85%  { transform: scale(1); }
-            100% { transform: scale(0.97); }
-        }
         @keyframes stop-pulse2 {
             0%   { transform: scale(1); }
             15%  { transform: scale(1.03); }
@@ -254,15 +256,21 @@
             40%  { transform: rotate(180deg) scale(0.95,1); }
             60%, 100% { transform: rotate(360deg); }
         }
-        @keyframes stop-bgColor {
-            20% { background-color: red; }
-            40% { background-color: #5eff7e; }
-            60% { background-color: #2cb5ff; }
-            80% { background-color: #fc63ff; }
+        @keyframes stop-tint1 {
+            0%, 40%, 100% { opacity: 0; }
+            20%           { opacity: 0.2; }
         }
-        @keyframes stop-blink {
-            0%, 85%, 100% { transform: scaleY(1); }
-            92% { transform: scaleY(0.1); }
+        @keyframes stop-tint2 {
+            0%, 20%, 60%, 100% { opacity: 0; }
+            40%                { opacity: 0.2; }
+        }
+        @keyframes stop-tint3 {
+            0%, 40%, 80%, 100% { opacity: 0; }
+            60%                { opacity: 0.2; }
+        }
+        @keyframes stop-tint4 {
+            0%, 60%, 100% { opacity: 0; }
+            80%           { opacity: 0.2; }
         }
     </style>
 </head>
@@ -271,8 +279,14 @@
         <!-- Stop Agent Orb Button (Hidden by default) -->
         <div class="stop-agent-button" id="stopAgentBtn" title="Stop Agent">
             <div class="stop-orb">
-                <div class="stop-circle-1"></div>
-                <div class="stop-circle-2"><div class="stop-bg"></div></div>
+                <div class="stop-circle-2">
+                    <div class="stop-bg">
+                        <div class="stop-tint stop-tint-1"></div>
+                        <div class="stop-tint stop-tint-2"></div>
+                        <div class="stop-tint stop-tint-3"></div>
+                        <div class="stop-tint stop-tint-4"></div>
+                    </div>
+                </div>
                 <div class="stop-pc">
                     <div class="stop-monitor"><div class="stop-screen"><div class="stop-eye"></div><div class="stop-eye"></div></div></div>
                     <div class="stop-base"></div>

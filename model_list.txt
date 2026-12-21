@@ -26,9 +26,9 @@ model name                thinking  coder     vision
 gemini-3.6-flash          minimal   low       yes
 gemini-3.8-flash          low       medium    yes
 gemini-4-argon            low       medium    yes
-gpt-6-astra               medium    high      yes
+gpt-6.3-astra             medium    high      yes
 gpt-6-luna                low       medium    yes
-gpt-6-sol                 low       medium    yes
+gpt-6.2-sol               low       medium    yes
 gpt-6.1-terra             low       medium    yes
 claude-opus-5             medium    high      yes
 claude-sonnet-5           low       medium    yes
@@ -59,7 +59,9 @@ provider="openai"
 --------------------------------------------------------------
 model name                thinking  coder     vision
 --------------------------------------------------------------
-gpt-6-astra               medium    high      yes
+gpt-6.3-astra             medium    high      yes
+gpt-6.2-sol               low       medium    yes
+gpt-6.1-terra             low       medium    yes
 
 
 --------------------------------------------------------------
@@ -130,7 +132,7 @@ claude-opus-5             medium    high      yes
 claude-opus-5.5           medium    high      yes
 gemini-3.6-flash          default   default   yes
 gemini-4-argon            low       medium    yes
-gpt-5.4                   default   default   yes
+gpt-6.3-astra             default   default   yes
 grok-4.7                  low       medium    yes
 particle-1                low       medium    yes
 minimax-m3.1-flash        low       medium    yes

@@ -18,6 +18,7 @@
 //! per-call when len(results) == len(calls), so every action must contribute
 //! exactly one result, failures included.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use pyo3::prelude::*;
@@ -27,7 +28,7 @@ use super::service::{ActErr, ControllerService};
 use super::{
     click, dialog, done, input, keyboard, run_script, scratchpad, scroll, skills, tab, todo_tracker, vault, wait,
 };
-use crate::browser::connector::{truthy, web_store_url, BrowserScanner, ScannerInner, WEB_STORE_BLOCKED};
+use crate::browser::connector::{truthy, web_store_url, BrowserScanner, Cdp, ScannerInner, WEB_STORE_BLOCKED};
 use crate::browser::agent::main_driver::view::py_str_of;
 
 /// The page actions a popup (a JavaScript alert, confirm or prompt) holding the
@@ -39,6 +40,223 @@ const HELD_BY_POPUP: [&str; 9] =
 /// The page actions refused on a tab that is on the Chrome Web Store (see `one`); the
 /// tab tools are how it is left.
 const ON_THE_PAGE: [&str; 6] = ["click", "hold_click", "input", "vault", "keyboard", "scroll"];
+
+/// The watchdog (`ControllerView::watch`): a move smaller than this is rounding,
+/// not a move (CSS px).
+const MOVED_PX: f64 = 1.5;
+
+/// The page's name for the watchdog's notes, made once per run: no page can look
+/// for a fixed one.
+fn watch_key() -> &'static str {
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        format!("_{:x}", t ^ ((std::process::id() as u128) << 64))
+    })
+}
+
+/// tools.js toolsWatchPage, the same function (keep the two alike): the watchdog's side in
+/// the page, for Chrome's CDP. What it does is said there.
+const WATCH_PAGE: &str = r#"function toolsWatchPage(key, op, arg) {
+  function origin(f) {
+    var b = f.getBoundingClientRect(), s = f.ownerDocument.defaultView.getComputedStyle(f);
+    return [b.left + f.clientLeft + (parseFloat(s.paddingLeft) || 0), b.top + f.clientTop + (parseFloat(s.paddingTop) || 0)];
+  }
+  function where(el) {
+    var b = el.getBoundingClientRect();
+    if (!b.width && !b.height) return null;
+    var x = b.left, y = b.top, w = el.ownerDocument.defaultView, f;
+    for (var k = 0; w && k < 10; k++) {
+      try { f = w.frameElement; } catch (e) { f = null; }
+      if (!f) break;
+      var o = origin(f);
+      x += o[0]; y += o[1];
+      w = f.ownerDocument.defaultView;
+    }
+    return [x, y];
+  }
+  function placeOf(w) {
+    var path = [];
+    try {
+      while (w !== w.parent) {
+        var up = w.parent, i = 0;
+        while (i < up.frames.length && up.frames[i] !== w) i++;
+        path.unshift(i);
+        w = up;
+      }
+    } catch (e) {
+      return null;
+    }
+    return path.join(".");
+  }
+  if (op === "follow") {
+    var m = window[key], out = {};
+    for (var j = 0; j < arg.length; j++) {
+      var e = m && m[arg[j]];
+      if (!e) continue;
+      var now = e[0].isConnected ? where(e[0]) : null;
+      out[arg[j]] = now ? [now[0] - e[1], now[1] - e[2]] : null;
+    }
+    return out;
+  }
+  if (op === "frame") {
+    var me = placeOf(window), mine = [];
+    for (var q = 0; q < arg.length; q++) if (arg[q][0] === me) mine = mine.concat(arg[q][1]);
+    if (!mine.length) return null;
+    arg = mine;
+  }
+  var store = Object.create(null), found = [], deeper = [], frames = [];
+  for (var i = 0; i < arg.length; i++) {
+    var id = String(arg[i][0]), x = arg[i][1], y = arg[i][2], d = document, el = null;
+    for (var depth = 0; depth < 10; depth++) {
+      var hit = d.elementFromPoint(x, y);
+      for (var s = 0; hit && hit.shadowRoot && s < 30; s++) {
+        var inner = hit.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === hit) break;
+        hit = inner;
+      }
+      if (!hit) break;
+      el = hit;
+      if (el.tagName !== "IFRAME" && el.tagName !== "FRAME") break;
+      var o = origin(el), cd = null;
+      try { cd = el.contentDocument; } catch (e2) {}
+      x -= o[0]; y -= o[1];
+      if (cd) { d = cd; continue; }
+      var place = placeOf(el.contentWindow);
+      if (place !== null) { deeper.push([place, [[id, x, y]], frames.length]); frames.push(el); }
+      break;
+    }
+    var p = el && where(el);
+    if (p) { store[id] = [el, p[0], p[1]]; found.push(id); }
+  }
+  Object.defineProperty(window, key, { value: store, configurable: true, writable: true });
+  Object.defineProperty(window, key + "f", { value: frames, configurable: true, writable: true });
+  return { found: found, deeper: deeper };
+}"#;
+
+/// WATCH_PAGE as one expression: `op` with `arg`, under this run's key.
+fn watch_call(op: &str, arg: &Value) -> String {
+    format!("({WATCH_PAGE})({}, {}, {arg})", json!(watch_key()), json!(op))
+}
+
+/// What `watch` noted for a batch.
+#[derive(Default)]
+struct Watched {
+    /// The scan's box of each id it watches.
+    boxes: Map<String, Value>,
+    /// Where an id's element was also noted, inside a frame of another site (one entry
+    /// a level), in extension mode: the frame's id.
+    frames: HashMap<String, Vec<i64>>,
+    /// The same over CDP: the session, and the world of its own, the look runs in.
+    worlds: HashMap<String, Vec<(String, Option<i64>)>>,
+    /// The sessions `watch` opened (frames in another process), let go when the batch ends.
+    opened: Vec<String>,
+}
+
+/// One run of WATCH_PAGE over CDP, in a session (in a world of its own when `world`).
+fn page_run(cdp: &mut Cdp, sess: &str, world: Option<i64>, op: &str, arg: &Value) -> Option<Value> {
+    let mut params = json!({"expression": watch_call(op, arg), "returnByValue": true});
+    if let Some(id) = world {
+        params["contextId"] = json!(id);
+    }
+    let r = cdp.rpc("Runtime.evaluate", params, Some(sess), 1.0).ok()?;
+    r.get("result")?.get("value").cloned()
+}
+
+/// Over CDP, the way into the frame of another site that WATCH_PAGE's frame list holds
+/// at `n`: (session, world). A frame in another process is a target with a session of
+/// its own; one in the same process gets a world of its own in it.
+fn frame_way(
+    cdp: &mut Cdp,
+    sess: &str,
+    world: Option<i64>,
+    n: i64,
+    opened: &mut Vec<String>,
+) -> Option<(String, Option<i64>)> {
+    let list = json!(format!("{}f", watch_key()));
+    let mut params = json!({"expression": format!("window[{list}][{n}]")});
+    if let Some(id) = world {
+        params["contextId"] = json!(id);
+    }
+    let r = cdp.rpc("Runtime.evaluate", params, Some(sess), 1.0).ok()?;
+    let object = r.get("result")?.get("objectId")?.as_str()?.to_string();
+    let node = cdp.rpc("DOM.describeNode", json!({"objectId": object}), Some(sess), 1.0).ok();
+    let _ = cdp.send("Runtime.releaseObject", json!({"objectId": object}), Some(sess));
+    let frame = node?.get("node")?.get("frameId")?.as_str()?.to_string();
+    if let Ok(a) = cdp.rpc("Target.attachToTarget", json!({"targetId": frame, "flatten": true}), None, 1.0) {
+        let s = a.get("sessionId")?.as_str()?.to_string();
+        opened.push(s.clone());
+        return Some((s, None));
+    }
+    let made = cdp
+        .rpc("Page.createIsolatedWorld", json!({"frameId": frame, "worldName": watch_key()}), Some(sess), 1.0)
+        .ok()?;
+    Some((sess.to_string(), Some(made.get("executionContextId")?.as_i64()?)))
+}
+
+/// watch() over CDP: the page's top frame, then each frame of another site a point falls
+/// in, one level at a time. The ids noted in the top frame, or None when it could not say.
+fn watch_over_cdp(cdp: &mut Cdp, top: &str, points: &Value, w: &mut Watched) -> Option<Vec<String>> {
+    let first = page_run(cdp, top, None, "watch", points)?;
+    let found: Vec<String> =
+        first.get("found")?.as_array()?.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    // The frames to go into: the way into the level above, and what it handed back.
+    let mut jobs = vec![((top.to_string(), None), first.get("deeper").cloned().unwrap_or(Value::Null))];
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for ((sess, world), deeper) in jobs {
+            // One frame, one run: the points of one place go in together.
+            let mut places: Vec<(String, Vec<Value>, i64)> = Vec::new();
+            for d in deeper.as_array().into_iter().flatten() {
+                let (Some(place), Some(pts), Some(n)) =
+                    (d.get(0).and_then(Value::as_str), d.get(1).and_then(Value::as_array), d.get(2).and_then(Value::as_i64))
+                else {
+                    continue;
+                };
+                match places.iter_mut().find(|p| p.0 == place) {
+                    Some(p) => p.1.extend(pts.iter().cloned()),
+                    None => places.push((place.to_string(), pts.clone(), n)),
+                }
+            }
+            for (_, pts, n) in places {
+                let Some(way) = frame_way(cdp, &sess, world, n, &mut w.opened) else {
+                    continue;
+                };
+                let Some(v) = page_run(cdp, &way.0, way.1, "watch", &Value::Array(pts)) else {
+                    continue;
+                };
+                for id in v.get("found").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                    w.worlds.entry(id.to_string()).or_default().push(way.clone());
+                }
+                next.push((way, v.get("deeper").cloned().unwrap_or(Value::Null)));
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        jobs = next;
+    }
+    Some(found)
+}
+
+/// The id a page action acts on, when `watch` noted it.
+fn watched_id(action: &Value, w: &Watched) -> Option<String> {
+    let kind = action.get("type").map(py_str_of).unwrap_or_default();
+    let id = action.get("id").and_then(|v| super::service::py_int_value(v).ok())?.to_string();
+    (ON_THE_PAGE.contains(&kind.trim()) && w.boxes.contains_key(&id)).then_some(id)
+}
+
+/// The watchdog's look at `next`'s element, for the settle before it to carry: (for
+/// Chrome's CDP, for the extension). None when nothing is watched there.
+fn look_for(next: &Value, w: &Watched) -> Option<(String, Value)> {
+    let id = watched_id(next, w)?;
+    let ids = json!([id]);
+    let frames = w.frames.get(&id).cloned().unwrap_or_default();
+    Some((watch_call("follow", &ids), json!({"key": watch_key(), "ids": ids, "frames": frames})))
+}
 
 /// Routes one step's actions against the live browser.
 pub struct ControllerView {
@@ -128,20 +346,23 @@ impl ControllerView {
     /// clicked "Done. Search for one-way flights…" on a spot that was the
     /// map by then. An idle page answers in about a tenth of a second; the
     /// scan itself is untouched.
-    fn settle_after(&self, py: Python<'_>, result: &Value) {
+    ///
+    /// `look`: the watchdog's look at the next action's element, which rides on the
+    /// same call to the page (see `follow`); what it found comes back.
+    fn settle_after(&self, py: Python<'_>, result: &Value, look: Option<(String, Value)>) -> Option<Value> {
         let ok = result.get("status").and_then(Value::as_str) == Some("success");
         let tool = result.get("tool").and_then(Value::as_str).unwrap_or("");
         if !ok
             || !matches!(tool, "click" | "hold_click" | "input" | "vault" | "keyboard" | "scroll" | "run_script" | "dialog")
         {
-            return;
+            return None;
         }
         // Nothing reads the page after a Stop, so waiting on it only delays
         // the stop — by up to the cap on a page that never goes quiet.
         if self.stopped(py).unwrap_or(false) {
-            return;
+            return None;
         }
-        super::service::settle_after_action(py, &self.scanner);
+        super::service::settle_after_action_then(py, &self.scanner, look).1
     }
 
     // ----------------------------------------------------------------- routing
@@ -161,11 +382,16 @@ impl ControllerView {
             let (result, opened) = self.one(py, &actions[0])?;
             // A page frozen by the popup this action opened has nothing to settle.
             if !opened {
-                self.settle_after(py, &result);
+                self.settle_after(py, &result, None);
             }
             return Ok(result);
         }
 
+        // The watchdog (`watch`, `follow`): each later action of the batch acts on its
+        // element where that element is when its turn comes.
+        let watched = self.watch(py, &actions);
+        // What the last settle's look found for the next action's element.
+        let mut rode: Option<Value> = None;
         let mut results: Vec<Value> = Vec::new();
         let mut failed_at: Option<usize> = None;
         // The action that opened a popup: the page is frozen behind it, so the rest
@@ -211,6 +437,9 @@ impl ControllerView {
                 }));
                 continue;
             }
+            if n > 1 {
+                self.follow(py, action, &watched, rode.take());
+            }
             let (result, opened) = self.one(py, action)?;
             let ok_so_far = result.get("status").and_then(Value::as_str) == Some("success");
             let tool = result.get("tool").and_then(Value::as_str).unwrap_or("").to_string();
@@ -233,8 +462,10 @@ impl ControllerView {
             } else if !opened {
                 // Every page action is followed by a settle, the LAST one of
                 // the batch included: whatever comes next — the next action,
-                // or the scan — assumes the page has taken this one.
-                self.settle_after(py, &result);
+                // or the scan — assumes the page has taken this one. The
+                // watchdog's look at the next action's element rides on it.
+                let look = actions.get(n).and_then(|next| look_for(next, &watched));
+                rode = self.settle_after(py, &result, look);
             }
             // A batch is a chain: each action assumes the page the previous
             // one left behind. Running on past a failure acts on a page that
@@ -250,6 +481,20 @@ impl ControllerView {
             }
         }
 
+        // The sessions the watchdog opened into frames of other sites, let go.
+        if !watched.opened.is_empty() {
+            let opened = watched.opened.clone();
+            super::service::scan_op(py, &self.scanner, move |s| {
+                s.with_tab(|cdp, _| {
+                    for sess in &opened {
+                        let _ = cdp.send("Target.detachFromTarget", json!({"sessionId": sess}), None);
+                    }
+                    Ok(())
+                })
+            })
+            .ok();
+        }
+
         // "stopped" has to surface on the envelope too — the loop checks the
         // top-level status to decide whether the run was interrupted.
         let status = if results
@@ -263,6 +508,120 @@ impl ControllerView {
             "success"
         };
         Ok(json!({"status": status, "action": "multiple", "results": results}))
+    }
+
+    // --------------------------------------------------------------- watchdog
+
+    /// The watchdog, before a batch's first action, while the page is still the one
+    /// the scan saw: notes, in the page, the element at each later action's target
+    /// (what a press there hits), inside frames too. An earlier action of the batch can
+    /// move the elements the later ones act on (a field that grows, an error line that
+    /// comes in above a button); `follow` then finds that same element again. One quick
+    /// read of the page, no wait (one more a level for a frame of another site).
+    fn watch(&self, py: Python<'_>, actions: &[Value]) -> Watched {
+        let elements = self.state.lock().unwrap().elements.clone();
+        let mut w = Watched::default();
+        let mut points = Vec::new();
+        for action in actions.iter().skip(1) {
+            let kind = action.get("type").map(py_str_of).unwrap_or_default();
+            let Some(id) = action.get("id").and_then(|v| super::service::py_int_value(v).ok()) else {
+                continue;
+            };
+            let Some(rect) = elements.get(&id.to_string()).and_then(|e| e.get("rect")) else {
+                continue;
+            };
+            let r: Vec<f64> = rect.as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
+            if ON_THE_PAGE.contains(&kind.trim()) && r.len() == 4 {
+                points.push(json!([id.to_string(), r[0] + r[2] / 2.0, r[1] + r[3] / 2.0]));
+                w.boxes.insert(id.to_string(), rect.clone());
+            }
+        }
+        if w.boxes.is_empty() {
+            return w;
+        }
+        let points = Value::Array(points);
+        let noted = super::service::scan_op(py, &self.scanner, |s| {
+            let mut deep = Watched::default();
+            if s.bridged() {
+                let r = s.bridge_call(json!({"type": "watch", "key": watch_key(), "points": points}))?;
+                let v = r.get("watch").cloned().unwrap_or(Value::Null);
+                for (id, list) in v.get("frames").and_then(Value::as_object).into_iter().flatten() {
+                    deep.frames.insert(id.clone(), list.as_array().into_iter().flatten().filter_map(Value::as_i64).collect());
+                }
+                let found = v
+                    .get("found")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>());
+                return Ok((found, deep));
+            }
+            let found = s.with_tab(|cdp, sess| Ok(watch_over_cdp(cdp, sess, &points, &mut deep)))?;
+            Ok((found, deep))
+        });
+        match noted {
+            Ok((Some(found), deep)) => {
+                w.boxes.retain(|id, _| found.contains(id));
+                Watched { boxes: w.boxes, ..deep }
+            }
+            _ => Watched::default(),
+        }
+    }
+
+    /// The watchdog, right before a later action of the batch: where the element
+    /// `watch` noted for its target is now (`rode`: what the last action's settle
+    /// already found, the same look on the same call; else it looks now). Moved: the
+    /// target's box in the ids the action is handed moves by as far (the scan's box
+    /// plus the move), so the press lands on that same element. Not moved, or nothing
+    /// it can tell (gone from the page, another page now): the scan's box.
+    fn follow(&self, py: Python<'_>, action: &Value, w: &Watched, rode: Option<Value>) {
+        let Some(id) = watched_id(action, w) else {
+            return;
+        };
+        let scan: Vec<f64> = w.boxes[&id].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
+        let ids = json!([id]);
+        let frames = w.frames.get(&id).cloned().unwrap_or_default();
+        let worlds = w.worlds.get(&id).cloned().unwrap_or_default();
+        // Each frame of another site it is in has its own share of the move.
+        let levels = frames.len() + worlds.len();
+        let answer = super::service::scan_op(py, &self.scanner, |s| {
+            if s.bridged() {
+                let r = match rode {
+                    Some(r) => r,
+                    None => s.bridge_call(json!({"type": "follow", "key": watch_key(), "ids": ids, "frames": frames}))?,
+                };
+                let inner = r.get("inner").and_then(Value::as_array).cloned().unwrap_or_default();
+                return Ok((r.get("top").cloned().unwrap_or(Value::Null), inner));
+            }
+            Ok(s.with_tab(|cdp, sess| {
+                let top = match rode {
+                    Some(v) => v,
+                    None => page_run(cdp, sess, None, "follow", &ids).unwrap_or(Value::Null),
+                };
+                let inner = worlds.iter().map(|(ws, wc)| page_run(cdp, ws, *wc, "follow", &ids).unwrap_or(Value::Null));
+                Ok((top, inner.collect::<Vec<_>>()))
+            })?)
+        });
+        let part = |v: &Value| -> Option<(f64, f64)> {
+            let a = v.get(&id)?.as_array()?;
+            Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?))
+        };
+        let moved = answer
+            .ok()
+            .and_then(|(top, inner)| {
+                let (mut dx, mut dy) = part(&top)?;
+                let mut seen = 0;
+                for v in inner.iter().filter(|v| v.get(&id).is_some()) {
+                    let (x, y) = part(v)?;
+                    dx += x;
+                    dy += y;
+                    seen += 1;
+                }
+                (seen == levels).then_some((dx, dy))
+            })
+            .filter(|(dx, dy)| dx.abs() > MOVED_PX || dy.abs() > MOVED_PX)
+            .unwrap_or((0.0, 0.0));
+        if let Some(e) = self.state.lock().unwrap().elements.get_mut(&id).and_then(Value::as_object_mut) {
+            e.insert("rect".into(), json!([scan[0] + moved.0, scan[1] + moved.1, scan[2], scan[3]]));
+        }
     }
 
     /// Run the tool, then tell the truth about what else happened.

@@ -83,10 +83,12 @@ def _restore_pasteboard(pb, saved):
         pass
 
 
-# ---- Writing into a text field: input, and typewrite where a text field has
-# the cursor, on your screen and on the Agent screen alike (_write_text). The
-# text goes in by the first of three ways the field takes, each checked by
-# reading the field back through Accessibility (_took):
+# ---- Writing into a text field: typewrite where a text field has the
+# cursor, on your screen and on the Agent screen alike (_write_text). input,
+# on both screens, is one paste over the field's text, nothing else
+# (ControllerService.input, _input_on_agent_screen). The text goes in by the
+# first of three ways the field takes, each checked by reading the field back
+# through Accessibility (_took):
 #   1. inserted through Accessibility: no clipboard and no key at all;
 #   2. pasted (_paste_text): your clipboard is saved, holds the text for about
 #      a second and is put back (on the Agent screen about two: the app turns
@@ -96,8 +98,7 @@ def _restore_pasteboard(pb, saved):
 #      to paste from;
 #   3. typed, key by key.
 # The same order in every app, on both screens. A field with no text to read
-# back is pasted, as every input was before. input first empties the field,
-# also when it reads empty (_empty_field), and then puts the text in.
+# back is pasted.
 
 def _ax_text(element):
     """The text in the field `element`, or None when it shows none."""
@@ -1517,11 +1518,13 @@ class ControllerService:
     def _input_on_agent_screen(self, index, element_info, value):
         """input on the Agent screen, done as on your screen: the element is
         clicked (_click_on_agent_screen: the agent's mouse goes there first),
-        emptied, and the value is written into it by the first way the field
-        takes (_write_text): inserted through Accessibility, else
-        pasted with the app's own Paste menu item, else typed with keys handed
-        to the app alone. Your mouse and keyboard are not used, and your
-        clipboard only for a paste, saved and put back.
+        all its text is selected through Accessibility, and the value is
+        pasted over it once with the app's own Paste menu item (a Cmd+V would
+        not reach an app that is not in front). Nothing is read back and
+        written again another way (see ControllerService.input). An empty
+        value deletes the selection with the Delete key handed to the app.
+        Your mouse and keyboard are not used, and your clipboard only for the
+        paste, saved and put back.
 
         Nothing is written unless the click put the cursor in the element:
         the app's focused element must hold the point clicked. Otherwise the
@@ -1541,14 +1544,38 @@ class ControllerService:
             return {"status": "error", "action": "input", "index": index,
                     "message": f"the click did not put the cursor in element {index}: nothing was deleted or typed"}
         value = "" if value is None else str(value)
+        pid = found[1]
         try:
-            how = self._write_text(focused, value, whole=True, pid=found[1])
+            self._select_all(focused, pid)
         except RuntimeError as e:
             return {"status": "error", "action": "input", "index": index, "message": f"element {index}: {e}"}
-        if how == "stopped":
+        if self.stop_event and self.stop_event.is_set():
             return {"status": "stopped", "action": "input", "index": index, "message": "Stopped by user"}
+        if value:
+            item = _menu_item(pid, "V")
+            if item is None:
+                return {"status": "error", "action": "input", "index": index,
+                        "message": f"element {index}: the app has no Paste menu item: nothing was written. Use typewrite."}
+            pressed = []
+
+            def press():
+                # The app turns its Paste item on about a second after the
+                # text is on the clipboard (measured in TextEdit); pressed
+                # while it reads off, it pastes nothing.
+                if _menu_item_on(item, _MENU_REFRESH):
+                    pressed.append(AXUIElementPerformAction(item, "AXPress") == 0)
+            try:
+                self._paste_text(value, press)
+            except _ClipboardUnavailable as e:
+                return {"status": "error", "action": "input", "index": index,
+                        "message": f"the clipboard is not available ({e}): nothing was written. Use typewrite."}
+            if not any(pressed):
+                return {"status": "error", "action": "input", "index": index,
+                        "message": f"element {index}: the app's Paste menu item stayed off: nothing was pasted. Use typewrite."}
+        else:
+            _agent_screen_press(pid, _KEY_DELETE, "\x7f")
         time.sleep(0.22)
-        logger.info(f"Agent screen: input of {len(value)} characters into element {index}, {how}")
+        logger.info(f"Agent screen: input of {len(value)} characters into element {index}, pasted")
         return {"status": "success", "action": "input", "index": index, "value": value,
                 "element_name": element_info.get('name', 'Unknown'),
                 "message": "verify yourself using Raw Vision"}
@@ -1644,6 +1671,9 @@ class ControllerService:
     def _get_click_coords_for_element(self, element_info):
         """The element's geometric center. That is the click point.
 
+        The rect is where the element is now (_live_rects): the scan's, moved
+        with the element when an action since the scan moved it.
+
         Deliberately simple, and deliberately pure arithmetic on the rect the
         scanner already resolved - no screen sampling. The previous version
         grabbed the element's pixels and clicked the "ink centroid" instead.
@@ -1669,15 +1699,40 @@ class ControllerService:
         cannot catch this). The click then goes to the largest child instead,
         the title, which is still inside the box the model was shown.
         """
+        rect, visible_rect = self._live_rects(element_info)
         visibility = element_info.get('visibility', 'full')
         if visibility.startswith('partial'):
-            rect = element_info.get('visible_rect') or element_info['rect']
-        else:
-            rect = element_info['rect']
+            rect = visible_rect
 
         if element_info.get('type') in _EDITABLE_TYPES:
             return self._rect_center(rect)
         return self._point_on_content(element_info.get('ax_element'), rect)
+
+    @staticmethod
+    def _live_rects(element_info):
+        """The element's rect and visible rect where it is NOW. The scan gave
+        them where it was then, and an action before this one, in the same
+        turn, can have moved it (Gmail's To turns an address into a chip, its
+        row grows, and Subject moves down). Its Accessibility frame, which is
+        what the scan's rect was made of, is read again, and the visible rect
+        moves with it. An element with no Accessibility handle (an OCR line),
+        or one that no longer gives a frame, keeps the scan's rects."""
+        rect = element_info['rect']
+        visible = element_info.get('visible_rect') or rect
+        ax_el = element_info.get('ax_element')
+        frame = get_frame(ax_el) if ax_el is not None else None
+        if not frame or frame["width"] <= 0 or frame["height"] <= 0:
+            return rect, visible
+        now = Rect(int(frame["x"]), int(frame["y"]),
+                   int(frame["x"] + frame["width"]), int(frame["y"] + frame["height"]))
+        dx, dy = now.left - rect.left, now.top - rect.top
+        moved = Rect(max(now.left, visible.left + dx), max(now.top, visible.top + dy),
+                     min(now.right, visible.right + dx), min(now.bottom, visible.bottom + dy))
+        if moved.right <= moved.left or moved.bottom <= moved.top:
+            moved = now
+        if (dx, dy) != (0, 0):
+            logger.info(f"Element '{element_info.get('name', '')}' moved by ({dx}, {dy}) since the scan")
+        return now, moved
 
     @staticmethod
     def _rect_center(rect):
@@ -1992,26 +2047,29 @@ class ControllerService:
             self._note_click(index, click_x, click_y)
             time.sleep(0.1)
 
-            # The field is emptied and the value written into it by the first
-            # way it takes (_write_text): inserted through Accessibility, else
-            # pasted, else typed. The field is the one with the cursor, when it
-            # holds the point clicked; else it is not known, and the text the
-            # cursor is in is emptied with Cmd+A and Delete and the value pasted.
+            # One way only: all the field's text is selected and the value
+            # pasted over it through the clipboard, once. Nothing is read back
+            # and written again another way: a field may take the text and
+            # empty itself (Gmail's To turns an address into a chip), which a
+            # second way would write in again. The field is the one with the
+            # cursor when it holds the point clicked: its text is selected
+            # through Accessibility; else with Cmd+A. An empty value deletes
+            # the selection. Typing key by key is `typewrite`.
             value = "" if value is None else str(value)
             if self.stop_event and self.stop_event.is_set():
                 return {"status": "stopped", "action": "input", "message": "Stopped by user"}
             focused = _focused()
-            how = self._write_text(focused if _holds(focused, click_x, click_y) else None, value, whole=True)
-            if how == "stopped":
-                return {"status": "stopped", "action": "input", "message": "Stopped by user"}
+            self._select_all(focused if _holds(focused, click_x, click_y) else None, None)
+            if value:
+                try:
+                    self._paste_text(value)
+                except _ClipboardUnavailable as e:
+                    return {"status": "error", "action": "input", "index": index,
+                            "message": f"the clipboard is not available ({e}): nothing was written. Use typewrite."}
+            else:
+                pyautogui.press('backspace')
 
-            logger.info(f"{how.capitalize()} '{value}' into element {index}")
-
-            # An insertion or a paste has already landed and settled (_took,
-            # and _paste_text waits 0.8 s before giving the clipboard back);
-            # only keystrokes need the per-character settle (20 ms/char, min 0.5 s).
-            wait_time = max(0.5, len(value) * 0.02) if how == "typed" else 0
-            time.sleep(wait_time)
+            logger.info(f"Pasted '{value}' into element {index}")
 
             return {
                 "status": "success",

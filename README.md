@@ -1259,7 +1259,7 @@ Swap the model by editing two strings. Nothing else changes.
 run_agent(..., provider="anthropic",  model="claude-sonnet-5")
 run_agent(..., provider="openrouter", model="gemini-3.8-flash")
 run_agent(..., provider="google",     model="gemini-4-argon")
-run_agent(..., provider="openai",     model="gpt-6-astra")
+run_agent(..., provider="openai",     model="gpt-6.3-astra")
 ```
 
 Twelve providers, all supported on every surface.

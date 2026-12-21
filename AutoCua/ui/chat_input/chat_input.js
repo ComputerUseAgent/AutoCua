@@ -492,7 +492,7 @@
             chatInput.disabled = false;
             chatInput.classList.remove('agent-active');   // CSS: box unlocked + orbs crossfade back
 
-            // Bring the grey send orb back (resumes its iconFlip); drop the stop orb's
+            // Bring the grey send orb back (its clicks on again); drop the stop orb's
             // pointer-events (it plays its own pop-vanish when agentComplete posts pcbtn:vanish).
             if (sendBtnFrame) sendBtnFrame.contentWindow.postMessage('sendbtn:show', '*');
             if (stopBtnFrame) stopBtnFrame.classList.remove('active');

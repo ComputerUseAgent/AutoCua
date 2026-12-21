@@ -4,14 +4,15 @@
    smaller than the message box above. It takes the whole container
    while .show-reply is on, and the container grows with it: a long reply
    never scrolls inside its box, the chat scrolls (chat_scroll.css). The
-   tool chain and tracking progress come back on the next run. Markdown
+   tool line and tracking progress come back on the next run. Markdown
    styles come from the shared .md rules (notes_stage/notes_stage.css).
    ===================================================================== */
 .reply-panel {
     display: none;
 }
 .agent-container.show-reply > .tool-panel,
-.agent-container.show-reply > .tracking-panel {
+.agent-container.show-reply > .tracking-panel,
+.agent-container.show-reply > .tool-line {
     display: none;
 }
 /* A bot beside the AI's final message: the run's own (data-bot, below), or
@@ -119,9 +120,9 @@
 /* =====================================================================
    Waiting for the user's reply (ask_user: chat_input.js puts .ask-wait on
    the live turn while the chat box is open for the answer). The screen and
-   the tool chain go, and the bottom container is a bubble beside the run's
+   the tool line go, and the bottom container is a bubble beside the run's
    bot, in the reply's place and look: "Waiting for reply" and three dots
-   that swell one after another, breathing. The chain comes back once the
+   that swell one after another, breathing. The line comes back once the
    answer is sent. The chat goes down to it (chat_scroll.js keepAsk).
    ===================================================================== */
 .wait-panel {

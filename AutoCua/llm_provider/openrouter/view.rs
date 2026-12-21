@@ -128,16 +128,24 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("effort", Text("xhigh")),
         ("coder_effort", Text("high")),
     ]),
-    // OpenAI is GPT-6 Astra at `medium`, the same entry the direct openai
+    // Gemini 4 Helium (added 2026-12-19); the router's id has no "4".
+    ("gemini-4-helium", &[
+        ("api_name", Text("google/gemini-helium")),
+        ("vision", Flag(true)),
+        ("display_name", Text("Gemini 4 Helium")),
+        ("effort", Text("low")),
+        ("coder_effort", Text("medium")),
+    ]),
+    // OpenAI is GPT-6.3 Astra at `medium`, the same entry the direct openai
     // provider carries, so switching a model between the two providers is a
     // routing change and not a capability change.
-    ("gpt-6-astra", &[
-        ("api_name", Text("openai/gpt-6-astra")),
+    ("gpt-6.3-astra", &[
+        ("api_name", Text("openai/gpt-6.3-astra")),
         // Batches only on the Responses endpoint with async tools; the
         // provider routes it there (see ../responses.py).
         ("async_tools", Flag(true)),
         ("vision", Flag(true)),
-        ("display_name", Text("GPT-6 Astra")),
+        ("display_name", Text("GPT-6.3 Astra")),
         // Astra publishes low/medium/high/xhigh/max and rejects `none` and
         // `minimal`; one entry, at `medium`.
         ("effort", Text("medium")),
@@ -158,12 +166,13 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("coder_effort", Text("medium")),
         ("coder_max_tokens", Number(16000)),
     ]),
-    ("gpt-6-sol", &[
-        ("api_name", Text("openai/gpt-6-sol")),
+    ("gpt-6.2-sol", &[
+        ("api_name", Text("openai/gpt-6.2-sol")),
         ("async_tools", Flag(true)),
         ("vision", Flag(true)),
-        ("display_name", Text("GPT-6 Sol")),
-        // Accepts every level from none to max; `low` matches the table.
+        ("display_name", Text("GPT-6.2 Sol")),
+        // Accepts low to max (refuses none and minimal); `low` matches the
+        // table. Replaced GPT-6 Sol 2026-12-19, as 6.3 Astra did 6 Astra.
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
         ("coder_max_tokens", Number(16000)),

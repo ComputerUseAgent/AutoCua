@@ -762,6 +762,8 @@ pub fn extract_tools_impl(normalized_response: &str) -> Vec<Value> {
         if let Some(t) = obj.get("script_type") {
             tool.insert("script_type".into(), t.clone());
         }
+        // The whole call: the tool line shows its JSON beside the tool's logo.
+        tool.insert("call".into(), item.clone());
         tools.push(Value::Object(tool));
     }
     tools

@@ -1,44 +1,41 @@
 /* =====================================================================
    Shell terminal — while a shell command (or an AppleScript) runs, its lines
-   take the tool chain's place in the agent container (agent.tsx
-   #shellPanel, paired with globe_shell.js); when it is done the chain is
-   back. The screen container keeps the screenshot. (The file stays in the
-   screen folder, where the terminal used to show.)
+   take the tracking progress's place in the agent container (agent.tsx
+   #shellPanel, paired with globe_shell.js); when it is done the tracking
+   progress is back. The screen container keeps the screenshot. (The file
+   stays in the screen folder, where the terminal used to show.)
    Coder-card style: a TRANSPARENT `>` command line that streams + shimmers
    with a dot loader while it runs, then an L-connector down to the output
    line that comes back. Mirrors the cc-* visuals in
    cli/cli_container/coder_card.css (shimmer, orbiting loader), scoped sh-*.
    ===================================================================== */
 
-/* The tool panel's flow area is shared: the chain and the terminal sit in
-   the same cell under the "Tool response" label, one faded out. (As specific
-   as agent.css's .bl-panel flex column, which loads after this file.) */
+/* The terminal sits in the tool panel under its hidden "Tool response"
+   label. (As specific as agent.css's .bl-panel flex column, which loads
+   after this file.) */
 .bl-panel.tool-panel {
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
 }
-.tool-panel > .tool-flow,
 .tool-panel > .sh-panel {
     grid-row: 2;
     grid-column: 1;
 }
-.tool-panel:has(> .sh-panel.is-active) > .tool-flow { opacity: 0; }
-/* The chain's column is only its logos wide (agent.css): while it runs, the
-   terminal takes the tracking progress's room too, the tracking fading out
-   meanwhile; nothing moves. */
+/* The tool panel and the tracking progress share the box's one cell, right
+   of the screen (agent.css): while the terminal runs, the tracking fades
+   out; nothing moves. */
 .agent-container > .tool-panel { grid-row: 1; grid-column: 1; }
 .agent-container > .tracking-panel {
     grid-row: 1;
-    grid-column: 2;
+    grid-column: 1;
     transition: opacity 0.4s ease;
 }
-.agent-container:has(> .tool-panel > .sh-panel.is-active) > .tool-panel { grid-column: 1 / -1; }
 .agent-container:has(> .tool-panel > .sh-panel.is-active) > .tracking-panel { opacity: 0; }
 
 .sh-panel {
     min-height: 0;
     /* Sized by its cell, never by its lines: a long command must not make the
-       agent container (and so the live turn) taller, like the chain can't. */
+       agent container (and so the live turn) taller. */
     contain: size;
     display: flex;
     padding-top: clamp(8px, 1vw, 12px);

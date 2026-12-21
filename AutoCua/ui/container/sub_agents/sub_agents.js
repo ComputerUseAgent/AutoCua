@@ -2,7 +2,7 @@
 // The sub-agents' boxes (sub_agents.css). In Computer use every sub-agent
 // the run starts gets its own box in the live turn, under the run's tool
 // box, one under the other in the order they start: the browser agent's and
-// the iOS agent's (their screen, tool chain and tracking progress, fed by the
+// the iOS agent's (their screen, tool line and tracking progress, fed by the
 // backend's sub_* events, ui/service.py) and a coder's (its box card, made by
 // cli/cli_stage.js). Each has its agent's bot outside its left at its top,
 // and that comes in from its left as the run's bot does (mode_bot.js comeIn). A
@@ -11,7 +11,7 @@
 // box opening or closing at the chat's end takes the chat along
 // (chat_scroll.js follow). The live turn is never archived with them.
 //   window.subAgents.start(id, kind, task)      a browser ('browser'), iOS ('ios') or Android ('android') agent started
-//   window.subAgents.flow(id, event, payload)    its tool chain's events (agent.js createToolFlow)
+//   window.subAgents.flow(id, event, payload)    its tool line's events (tool_line.js createToolFlow)
 //   window.subAgents.frame(id, b64)              its screen, a JPEG (base64)
 //   window.subAgents.note(id, html)              a scratchpad line for its tracking progress
 //   window.subAgents.end(id, status)             it is done or stopped: its box closes
@@ -26,7 +26,7 @@
     'use strict';
 
     var BOTS = { browser: 'webuse', ios: 'mobileuse', android: 'mobileuse', coder: 'coderuse' };   // ui/bots/<bot>*.webp
-    var FLOWS = { browser: 'browser', ios: 'mobile', android: 'mobile' };    // their chain's click and scroll logos
+    var FLOWS = { browser: 'browser', ios: 'mobile', android: 'mobile' };    // their tool line's click and scroll logos
     var MOVE_MS = 350;            // a box opens or closes (sub_agents.css .sub-slot)
     var TYPE_MS = 5;              // the tracking progress's typing (tracking_progress.js)
     var CHARS_PER_TICK = 2;
@@ -139,7 +139,7 @@
         follow();
     }
 
-    // Off the page, its timers stopped, its chain and card disposed: once.
+    // Off the page, its timers stopped, its tool line and card disposed: once.
     function drop(b) {
         if (b.gone) return;
         b.gone = true;
@@ -261,9 +261,9 @@
             parts.innerHTML =
                 '<div class="sub-screen"><canvas class="sub-bg" width="448" height="252" aria-hidden="true"></canvas>' +
                 '<div class="sub-shot"><img class="sub-frame" alt=""></div></div>' +
-                '<div class="bl-panel tool-panel"><div class="tool-flow" aria-hidden="true"><div class="tool-flow-tree"></div></div></div>' +
                 '<div class="bl-panel tracking-panel"><div class="scratchpad-label">tracking progress</div>' +
-                '<div class="br-flow" aria-hidden="true"><div class="br-tree"></div></div></div>';
+                '<div class="br-flow" aria-hidden="true"><div class="br-tree"></div></div></div>' +
+                '<div class="bl-panel tool-line" aria-hidden="true"></div>';
             while (parts.firstChild) b.el.appendChild(parts.firstChild);
             b.screen = b.el.querySelector('.sub-screen');
             b.img = b.screen.querySelector('.sub-frame');
@@ -274,8 +274,8 @@
             b.trackFlow = b.track.querySelector('.br-flow');
             b.tree = b.track.querySelector('.br-tree');
             open(b);
-            // Its own chain, in the shapes of its agent's tools (agent.js).
-            if (window.createToolFlow) b.flow = window.createToolFlow(b.el.querySelector('.tool-panel'), { kind: FLOWS[kind] });
+            // Its own tool line, in the shapes of its agent's tools (tool_line.js).
+            if (window.createToolFlow) b.flow = window.createToolFlow(b.el.querySelector('.tool-line'), { kind: FLOWS[kind] });
         },
         flow: function (id, event, payload) {
             var b = boxes.get('b' + id);
