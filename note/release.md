@@ -76,7 +76,8 @@ that machine (`git rev-parse --show-toplevel` shows where).
 ## Step 0: before the Mac starts (once per version)
 
 - Everything meant for this release is merged into `main` by PR: the release builds `main`
-  only. Checked 2026-12-16: `sandbox_creation` held 13 commits that `main` does not.
+  only. Checked 2026-12-21: `main` held everything up to 68e626a; the extension window change
+  (650e9b1) and the 4.1.0 version change were not in `main` yet.
 - `exclude` in `pyproject.toml` has `AutoCua/agent_screen/windows/**/*.rs` and
   `AutoCua/agent_screen/linux/**/*.rs`, not `AutoCua/agent_screen/**/*.rs`: the Mac's Agent
   screen sources must ship (see "What a release is"). Every line stops on it too, but only
@@ -98,12 +99,12 @@ that machine (`git rev-parse --show-toplevel` shows where).
   file still describes two modules). That time, check that section 2 of the new file lists
   85 crates for Windows, 81 for Linux and 82 for macOS, the counts §9 of
   `THIRD_PARTY_NOTICES.md` gives; if they differ, fix §9's table to match before committing. Checked on 2026-10-30 for the 0.1.6 tree: up to date.
-  Since 3.2.0 (checked 2026-12-16) `AutoCua/Cargo.lock`, `AutoCua/Cargo.toml` and
-  `rust-toolchain.toml` are unchanged (no new crate, same toolchain), so the file should still
-  say "up to date"; run the check anyway.
-- Pre-flight on Windows and Linux, before the Mac uploads anything. Since 3.2.0 much of the
-  Rust changed (the Windows Agent screen and `switch_app`, the Mac tools, the AI Browser app), and
-  each side is built day to day only on its own machine. A build
+  Since 4.0.0 (checked 2026-12-21) `AutoCua/Cargo.lock`, `AutoCua/Cargo.toml` and
+  `rust-toolchain.toml` are unchanged again (no new crate, same toolchain), so the file should
+  still say "up to date"; run the check anyway.
+- Pre-flight on Windows and Linux, before the Mac uploads anything. Since 4.0.0 Rust changed
+  again (the Linux Agent screen, built into the Linux wheel only; the Sofya web search; the
+  browser fast mode), and each side is built day to day only on its own machine. A build
   that fails on Windows or Linux after the Mac wheel is up leaves that version half released,
   so build and check both wheels first. These lines are the release lines without the tag,
   the PyPI checks and the upload: they pull `main`, build the wheel exactly as the release
@@ -119,39 +120,37 @@ that machine (`git rev-parse --show-toplevel` shows where).
   ```
   Expect `Windows pre-flight OK` and `Linux pre-flight OK`. (The Mac line itself builds before
   it tags or uploads, so the Mac needs no pre-flight; a dry run of its build and checks passed
-  on 2026-11-15 for d2ca1e3: 72 s, the import check including `llm_provider` passed.)
+  on 2026-11-15 for d2ca1e3: 72 s, the import check including `llm_provider` passed; another
+  on 2026-12-21 for the 4.1.0 tree: 78 s, every check passed.)
 - The old tag `v1.0.0` (2026-10-09, not in `main`'s history) exists on GitHub. Do not release
   version 1.0.0 without first moving or deleting it, or the Mac line stops with `tag v1.0.0
   points at another commit`.
 - On all three machines `main` sits on `origin/main` with a clean tree.
 
-### What is new since 3.2.0 (checked 2026-12-16)
+### What is new since 4.0.0 (checked 2026-12-21)
 
-`git diff --name-status v3.2.0` gave 45 added, 21 deleted, 3 renamed and 114 changed files.
+`git diff --name-status v4.0.0` gave 7 added, 1 renamed and 81 changed files, none deleted.
 What that means for the wheels (paths under `AutoCua/`):
 
-- Ship in every wheel, nothing to do: `agent_screen/mac/service.py`,
-  `agent_screen/windows/service.py`, `ai_browser/__init__.py`, `icon.png`, `icon_mac.png`,
-  `browser/connector/AutoCuaBridge/` (`memory_bar.js`, `pc_button.html`, `pc_button.js`,
-  `run_glow.css`, `run_glow.js`, `tab_wave.js`, `tool_icons.js`, `tool_logo.js`, `wave_lib.js`),
-  `llm_provider/thinking.json`, `logo/agent_screen_wallpaper.jpg`, `logo/browser.png`,
-  `logo/browseragent.png`, `ui/ai_browser/` (`ai_browser.css`, `ai_browser.tsx`, `icon.webp`),
-  `ui/chat_input/popup/` (`popup.css`, `popup.tsx`), `ui/chat_input/strip_picker.js`,
-  `ui/container/ask/` (`ask.css`, `ask.tsx`), `ui/intro_animation.mp4` (3.1 MB),
-  `ui/left_bar/logo.webp`. None of them is caught by `exclude` or `.gitignore`.
-- Ship on purpose as sources: `agent_screen/mac/Mac_CUA.rs` and `agent_screen/mac/done_bar.rs`
-  (built on the user's Mac, see "What a release is").
-- Compiled into `agent_native`, their `.rs` kept out by `exclude`:
-  `agent_screen/windows/Win_CUA.rs`, `ai_browser/` (`linux.rs`, `mac.rs`, `service.rs`,
-  `windows.rs`), `mac/controller/hotkey/service.rs`, `mac/controller/tool/` (`ios_agent.rs`,
-  `ios_agent_child.rs`, `screenshot.rs`, `shell.rs`, `switch_app.rs`),
-  `windows/controller/tool/switch_app/service.rs`.
-- Kept out: `agent_screen/windows/test.py` (`AutoCua/**/test.py`).
-- Outside the package, never in a wheel: `assets/benchmarks/*.svg`, `handoff_mac_linux.txt` and
-  `note/fixes/*.md` (repo root).
-- No new Python dependency: every import in the changed files is in `pyproject.toml` already
-  (`psutil` is used only by Windows code, where it is a dependency).
+- Ship in every wheel, nothing to do: `agent_screen/linux/scan.py`,
+  `agent_screen/linux/service.py`, `ui/container/tool_line/` (`tool_line.css`, `tool_line.js`,
+  `tool_line.tsx`, `tool_logos.js`). `tool_logos.js` is the old `ui/container/agent/agent.js`,
+  moved, so `agent.js` is no longer in the wheel. None of them is caught by `exclude` or
+  `.gitignore`.
+- Compiled into `agent_native`, their `.rs` kept out by `exclude` (the sdist keeps them):
+  `agent_screen/linux/Linux_CUA.rs` (Linux only, its own `exclude` line) and
+  `universal_tool/web/sofya_search.rs`. Every libc call in `Linux_CUA.rs` (`getpid`, `setsid`,
+  `read`, `prctl`, `poll`, `pipe2`, `mkdtemp`, `kill`, `getppid`, `fcntl`, `_exit`, `waitid`)
+  is in glibc 2.17, which the Linux wheel is built against.
+- The Linux Agent screen's Xvfb is downloaded (after a yes) into `~/.cache/AutoCua/xvfb`,
+  outside the package, so a checkout that used it leaves nothing in `AutoCua/` for a wheel.
+- `ui/index.js`, the committed UI bundle, matches its `.tsx` sources (rebuilt into a scratch
+  folder: byte for byte the same).
+- No new Python dependency: the new imports are Pillow, and comtypes in Windows code, both in
+  `pyproject.toml` already. Every `.py` compiles on Python 3.10.
 - `AutoCua/Cargo.lock`, `AutoCua/Cargo.toml` and `rust-toolchain.toml` are unchanged: no new crate.
+- Mac dry run of the 4.1.0 tree: the wheel holds exactly the tracked files under `AutoCua/`
+  minus `exclude`, which is 4.0.0's wheel plus the six files above, without `agent.js`.
 
 ## 1. Mac: the macOS wheel, first
 
@@ -404,4 +403,5 @@ cd $env:TEMP; uv venv -q autocua-verify; $V=(Select-String -Path D:\AutoCua\pypr
 | 3.0.0 | up | up | up | 2026-11-15, tag on 285ddce: first with `llm_provider` (the LLM manager and all twelve providers) in Rust |
 | 3.1.0 | up | up | up | 2026-11-27, tag on 4d15045: first with the Agent screen's code (then `AutoCua/CUA_Sandbox`) |
 | 3.2.0 | up | up | up | 2026-12-02, tag on a780736 |
-| next | | | | bump `pyproject.toml` first (3.2.0 is taken) and merge `sandbox_creation` into `main` (Step 0). First with the AI Browser app (`ai_browser`) and the Agent screen under its new name (`agent_screen`), and the first whose wheels carry the Mac's Agent screen sources (`exclude` fixed 2026-12-16, checked by every line). Run the Windows and Linux pre-flight before the Mac |
+| 4.0.0 | up | up | up | 2026-12-16, tag on e03845e: first with the AI Browser app (`ai_browser`) and the Agent screen under its new name (`agent_screen`), and the first whose wheels carry the Mac's Agent screen sources |
+| next | | | | `pyproject.toml` says 4.1.0 (4.0.0 is taken). First with the Linux Agent screen (`agent_screen/linux`, in the Linux wheel's `agent_native`). Merge the extension window change and the version change into `main` first (Step 0), and run the Windows and Linux pre-flight before the Mac |
