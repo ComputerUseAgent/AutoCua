@@ -733,6 +733,23 @@ impl Bridge {
         }
     }
 
+    /// One request sent, its answer not waited for: `stash` drops the answer when a
+    /// later read meets it (an answer has no `type`). Not connected: nothing sent,
+    /// and no wait for the extension either.
+    pub fn send(&mut self, mut payload: Value) -> SResult<()> {
+        if !self.connected() {
+            return Ok(());
+        }
+        self.next_id += 1;
+        payload["id"] = json!(self.next_id);
+        let kind = payload.get("type").and_then(Value::as_str).unwrap_or("request").to_string();
+        let ws = self.conn.as_mut().expect("connected above");
+        if ws.send(Message::Text(payload.to_string())).is_err() {
+            return Err(self.lost(&kind));
+        }
+        Ok(())
+    }
+
     /// Read what the extension sent on its own for up to `wait`, asking it nothing:
     /// notices and its own requests. Ctrl-C ends the read.
     pub fn poll(&mut self, wait: Duration) -> SResult<()> {

@@ -304,10 +304,39 @@
     // applies. Reveal without a glide if this document has never placed it.
     var fresh = !cursor.classList.contains('AutoCua-cursor-live');
     dismissed = false;
+    cursor.classList.remove('AutoCua-cursor-quick');   // fast mode's glide, from a tap
     if (fresh) {
       placeInstant(x, y);
     } else {
       setPos(x, y);
+    }
+    return true;
+  };
+
+  // Fast mode (browser.rs cursor_to, cursor_quick): the same arrow, sent to a
+  // point with a quick glide and a quick press when it lands, both played here.
+  // The controller sends this and goes straight on to the real action, waiting
+  // for none of it. TAP_GLIDE_MS is the glide in glow.css .AutoCua-cursor-quick.
+  var TAP_GLIDE_MS = 120, TAP_PRESS_MS = 160, tapAnim = null;
+  window.__AutoCuaCursorTap = function (x, y) {
+    var fresh = !cursor.classList.contains('AutoCua-cursor-live');
+    dismissed = false;
+    cursor.classList.add('AutoCua-cursor-quick');
+    if (fresh) {
+      placeInstant(x, y);
+    } else {
+      setPos(x, y);
+    }
+    if (tapAnim) tapAnim.cancel();
+    try {
+      tapAnim = art.animate(
+        reduceMotion
+          ? [{ transform: 'scale(0.75)' }, { transform: 'scale(0.75)' }]
+          : [{ transform: 'scale(1)' }, { transform: 'scale(0.75)', offset: 0.4 }, { transform: 'scale(1)' }],
+        { duration: TAP_PRESS_MS, delay: fresh || reduceMotion ? 0 : TAP_GLIDE_MS, easing: 'ease-out' }
+      );
+    } catch (e) {
+      tapAnim = null;
     }
     return true;
   };

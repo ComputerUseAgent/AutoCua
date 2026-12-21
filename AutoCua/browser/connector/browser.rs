@@ -2479,6 +2479,9 @@ pub struct ScannerInner {
     prepared: HashSet<String>,
     /// Whether scans come back with numbered marks painted on.
     marks: bool,
+    /// Fast mode (`set_fast_scan`): scans wait less for the page (element.rs
+    /// and element.js settle).
+    fast_scan: bool,
     /// Scans so far, for DEBUG's per-scan folders.
     scan_count: usize,
     pub tree_text: String,
@@ -2509,10 +2512,16 @@ pub struct ScannerInner {
     /// cannot live in the page — this is the only side that outlives a
     /// document, and `cursor_sync` replays it into whatever is on screen now.
     last_cursor: Option<(f64, f64)>,
-    /// False in fast mode: no cursor is drawn, placed or spoken for, and
-    /// `cursor_to` answers false so every tool skips its animation waits
-    /// and the batch runs at the page's own pace (see controller settle).
+    /// False: no cursor is drawn, placed or spoken for, and `cursor_to`
+    /// answers false so every tool skips its animation waits and the batch
+    /// runs at the page's own pace (see controller settle).
     cursor_enabled: bool,
+    /// Fast mode (`set_cursor_quick`): the cursor is drawn, but nothing waits
+    /// for it. `cursor_to` sends the page one tap (glow.js __AutoCuaCursorTap:
+    /// a quick glide and press the page plays itself) and answers false, so
+    /// the real action goes out at once; the cursor calls over the bridge are
+    /// not waited for either; no bubble (`cursor_say`).
+    cursor_quick: bool,
     /// The tab wearing scraping mode's look (glow.css "scraping mode"): set
     /// when `scrape` starts reading it, None once the mode is over. Held here
     /// for the reason `last_cursor` is: a document that loads during the mode
@@ -2616,11 +2625,13 @@ impl ScannerInner {
             glow_js: connector_dir.join("glow").join("glow.js"),
             last_cursor: None,
             cursor_enabled: true,
+            cursor_quick: false,
             scrape_tab: None,
             cfg: element::load_config(&cfg_path.display().to_string()),
             cfg_path,
             prepared: HashSet::new(),
             marks: true,
+            fast_scan: false,
             scan_count: 0,
             tree_text: String::new(),
             dialog_shown: None,
@@ -2727,7 +2738,22 @@ impl ScannerInner {
                 req["only"] = Value::Bool(true);
             }
         }
+        // Fast mode waits for no cursor call (`cursor_quick`).
+        if self.cursor_quick {
+            return self.bridge_send(req).map(|_| Value::Null);
+        }
         self.bridge_request(req)
+    }
+
+    /// A request sent without waiting for its answer (Bridge::send).
+    fn bridge_send(&mut self, req: Value) -> SResult<()> {
+        let Some(bridge) = self.bridge.clone() else {
+            return Err(ScanErr::s("not in extension mode"));
+        };
+        let mut b = bridge
+            .lock()
+            .map_err(|_| ScanErr::s("bridge state poisoned by an earlier panic"))?;
+        b.send(req)
     }
 
     /// A request that names no tab (tabs, new_tab, the cursor broadcasts, glow,
@@ -2892,6 +2918,7 @@ impl ScannerInner {
     fn bridge_scan(&mut self) -> SResult<element::ScanOut> {
         let r = self.bridge_call(json!({
             "type": "scan", "overlay": self.cfg.clone(), "marks": self.marks, "screenshot": true,
+            "fast": self.fast_scan,
         }))?;
         // A popup holds the tab (it opened just before or during the read): scan_core
         // shows it in place of the page.
@@ -3677,11 +3704,11 @@ impl ScannerInner {
         // standing part of the overlay, like the edge glow, and the model
         // reads the page from the element tree and its marks either way.
 
-        let (marks, cfg) = (self.marks, self.cfg.clone());
+        let (marks, cfg, fast) = (self.marks, self.cfg.clone(), self.fast_scan);
         let mut out = if self.bridged() {
             self.bridge_scan()?
         } else {
-            self.on_page(|cdp, sess| element::scan_page(cdp, sess, &cfg, marks))?
+            self.on_page(|cdp, sess| element::scan_page(cdp, sess, &cfg, marks, fast))?
         };
         if web_store_url(&out.url) {
             web_store_scan(&mut out);
@@ -4263,6 +4290,25 @@ impl ScannerInner {
         // BELONGS, and the next document to ask should be told that, not the
         // stale position of the last page that happened to answer.
         self.last_cursor = Some((cx, cy));
+        if self.cursor_quick {
+            // Fast mode: the page plays the whole move (glide and press), sent
+            // without waiting; false, so the caller waits for none of it.
+            if let Ok(tid) = self.current_target_id() {
+                if self.bridged() {
+                    let tab = Self::bridge_tab_id(&tid);
+                    let _ = self.bridge_send(json!({"type": "cursor", "op": "tap", "x": cx, "y": cy, "tabId": tab}));
+                } else if let Ok(sess) = self.cdp.attach(&tid) {
+                    let _ = self.cdp.send(
+                        "Runtime.evaluate",
+                        json!({"expression": format!(
+                            "window.__AutoCuaCursorTap && window.__AutoCuaCursorTap({cx:.1},{cy:.1})"),
+                            "returnByValue": true}),
+                        Some(&sess),
+                    );
+                }
+            }
+            return false;
+        }
         if self.bridged() {
             return self
                 .bridge_call(json!({"type": "cursor", "op": "to", "x": cx, "y": cy}))
@@ -4334,7 +4380,8 @@ impl ScannerInner {
     /// raw would break the call on an apostrophe and would be an injection
     /// hole on anything worse.
     pub fn cursor_say(&mut self, text: &str) {
-        if !self.cursor_enabled {
+        // Fast mode's cursor has no bubble (owner, 2026-12-21).
+        if !self.cursor_enabled || self.cursor_quick {
             return;
         }
         if self.bridged() {
@@ -4386,8 +4433,18 @@ impl ScannerInner {
         }
     }
 
-    /// Fast mode switches the cursor off (see `cursor_enabled`). Switching
-    /// it off mid-run takes an arrow already on screen down first.
+    /// Fast mode's scans (see `fast_scan`).
+    pub fn set_fast_scan(&mut self, on: bool) {
+        self.fast_scan = on;
+    }
+
+    /// Fast mode's cursor (see `cursor_quick`).
+    pub fn set_cursor_quick(&mut self, on: bool) {
+        self.cursor_quick = on;
+    }
+
+    /// Switch the cursor off (see `cursor_enabled`). Switching it off
+    /// mid-run takes an arrow already on screen down first.
     pub fn set_cursor_enabled(&mut self, on: bool) {
         if !on && self.cursor_enabled {
             self.cursor_hide();
@@ -5529,6 +5586,22 @@ impl BrowserScanner {
     fn set_cursor(&self, py: Python<'_>, enabled: bool) -> PyResult<()> {
         self.locked(py, move |s| {
             s.set_cursor_enabled(enabled);
+            Ok(())
+        })
+    }
+
+    /// Fast mode's scans on or off: no picture, a shorter wait for the page.
+    fn set_fast_scan(&self, py: Python<'_>, enabled: bool) -> PyResult<()> {
+        self.locked(py, move |s| {
+            s.set_fast_scan(enabled);
+            Ok(())
+        })
+    }
+
+    /// Fast mode's cursor: drawn, never waited for (ScannerInner::cursor_quick).
+    fn set_cursor_quick(&self, py: Python<'_>, enabled: bool) -> PyResult<()> {
+        self.locked(py, move |s| {
+            s.set_cursor_quick(enabled);
             Ok(())
         })
     }

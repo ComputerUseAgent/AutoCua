@@ -75,6 +75,9 @@ const ELEMENT_DEFAULT_CONFIG = {
 // element.rs settle(): how long the page must be free of network activity, and the cap.
 const ELEMENT_SETTLE_QUIET_MS = 150;
 const ELEMENT_SETTLE_CEILING_MS = 3000;
+// Fast mode's cap (element.rs FAST_SETTLE_CEILING_MS): a page still fetching after this
+// is read as it is (owner, 2026-12-21: a fast step must not wait seconds for a page).
+const ELEMENT_FAST_SETTLE_CEILING_MS = 300;
 // Requests already open when a scan starts are waited on for this long at most, and
 // these kinds never (element.rs SEED_BUDGET_MS and NEVER_WAIT_FOR).
 const ELEMENT_SEED_BUDGET_MS = 1500;
@@ -190,12 +193,15 @@ function elementTrackRequests() {
 }
 
 // Block until the page stops fetching, or the ceiling runs out. Starts already
-// "quiet", so a page with nothing happening returns on the first look.
-async function elementSettle(tabId) {
+// "quiet", so a page with nothing happening returns on the first look. `fast` (fast
+// mode): that first look comes before any sleep, and the cap is
+// ELEMENT_FAST_SETTLE_CEILING_MS.
+async function elementSettle(tabId, fast = false) {
   const start = performance.now();
+  const ceiling = fast ? ELEMENT_FAST_SETTLE_CEILING_MS : ELEMENT_SETTLE_CEILING_MS;
   const handedOver = new Set(elementInflight.get(tabId)?.keys() || []);
-  for (;;) {
-    await new Promise((r) => setTimeout(r, 60));
+  for (let first = true; ; first = false) {
+    if (!(fast && first)) await new Promise((r) => setTimeout(r, 60));
     const elapsed = performance.now() - start;
     let busy = false;
     for (const [id, type] of elementInflight.get(tabId) || []) {
@@ -205,7 +211,7 @@ async function elementSettle(tabId) {
     }
     const last = Math.max(elementLastActivity.get(tabId) ?? -Infinity, start - ELEMENT_SETTLE_QUIET_MS);
     if (!busy && performance.now() - last >= ELEMENT_SETTLE_QUIET_MS) break;
-    if (elapsed >= ELEMENT_SETTLE_CEILING_MS) break;
+    if (elapsed >= ceiling) break;
   }
   return Math.round(performance.now() - start);
 }
@@ -1372,7 +1378,7 @@ async function elementScan(tab, opts = {}) {
   };
   const t0 = performance.now();
   at("the page to settle");
-  const settled = await elementSettle(tab.id);
+  const settled = await elementSettle(tab.id, opts.fast === true);
   const base = elementMerge(structuredClone(ELEMENT_DEFAULT_CONFIG), opts.overlay || {});
   const cfg = elementConfigFor(base, tab.url || "");
   const a = performance.now();
