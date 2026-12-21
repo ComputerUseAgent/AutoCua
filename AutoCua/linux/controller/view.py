@@ -14,7 +14,7 @@ from pathlib import Path
 from .service import ControllerService
 from .task_tracker.service import TaskTrackerService
 from .scratchpad.service import ScratchpadService
-from .tool import open_app, ShellService, AppScriptService
+from .tool import ShellService, AgentScreenShell
 from .hotkey.service import HotkeyService
 from AutoCua.universal_tool.web import WebService
 from .tool.screenshot import ScreenshotService
@@ -110,7 +110,8 @@ class ControllerView:
         self.scratchpad_service = ScratchpadService()
         self.hotkey_service = HotkeyService(stop_event=stop_event)
         self.shell_service = ShellService()
-        self.app_script_service = AppScriptService()
+        self._full_shell = self.shell_service.sandbox   # what runs its commands on your screen (see `control`)
+        self._control = 'full'                           # The Agent screen or your own: the main driver sets `control`
         self.screenshot_service = ScreenshotService(self.controller_service, sandbox_workspace=str(self.shell_service.sandbox.sandbox_root))
         self.provider = provider
         self.model = model
@@ -143,6 +144,21 @@ class ControllerView:
         self.daisy_chain = False      # Daisy chain mode: the phone sub-agent is reachable; set by the main driver (off = This PC)
         self.speed = None             # The main agent's speed, so a browser agent runs the same way
         self.scan_on = True           # The `scan` tool's switch; the main driver reads it each step
+
+    @property
+    def control(self):
+        """Where the agent works: 'agent_screen' (the Agent screen, a display of
+        its own, agent_screen/linux/service.py) or 'full' (the person's own
+        screen, the default). The main driver sets it. On the Agent screen the
+        shell tool runs its commands through AgentScreenShell (tool/shell.rs),
+        so an app a command starts opens there."""
+        return self._control
+
+    @control.setter
+    def control(self, value):
+        self._control = 'agent_screen' if value == 'agent_screen' else 'full'
+        self.shell_service.sandbox = (AgentScreenShell(self._full_shell) if self._control == 'agent_screen'
+                                      else self._full_shell)
 
     def _web_loading_animation(self):
         """Display animated loading indicator for web search.
@@ -692,26 +708,6 @@ class ControllerView:
                     if result.get("status") == "error":
                         return result
 
-                elif action_type == "open_app":
-                    app_name = action_item.get("value")
-                    logger.info(f"Opening application: {app_name}")
-                    
-                    success = open_app(app_name)
-                    
-                    if success:
-                        logger.info(f"Successfully opened {app_name}")
-                        result = {"status": "success", "action": "tool", "tool": "open_app", "app": app_name}
-                        results.append(result)
-                    else:
-                        logger.error(f"Failed to open {app_name}")
-                        return {
-                            "status": "error",
-                            "action": "tool",
-                            "tool": "open_app",
-                            "app": app_name,
-                            "message": "No application found. Verify by typing the application name in the taskbar search. If still not visible then download it or find an alternative."
-                        }
-                
                 elif action_type == "wait":
                     wait_time = float(action_item.get("value", "1"))
                     logger.info(f"Waiting for {wait_time} seconds...")
@@ -1191,31 +1187,6 @@ class ControllerView:
                             "message": "Could not add scratchpad entry"
                         }
                         
-                elif action_type == "app_script":
-                    app_name = action_item.get("app", "")
-                    script_value = action_item.get("value", "")
-                    logger.info(f"Executing app script on {app_name}: {script_value[:80]}")
-
-                    # Signal frontend: terminal card appears with "App script" label
-                    if self.shell_callback:
-                        display_cmd = f"{app_name}: {script_value[:80]}" if app_name else script_value[:80]
-                        self.shell_callback("start", display_cmd, "App script")
-
-                    result = self.app_script_service.execute(app_name, script_value)
-
-                    # Signal frontend: show success/fail result
-                    if self.shell_callback:
-                        as_status = result.get("status", "error")
-                        as_output = result.get("output", result.get("message", ""))
-                        self.shell_callback("result", {"status": as_status, "output": as_output or ""})
-                        time.sleep(2)
-                        self.shell_callback("end")
-                        time.sleep(0.7)
-
-                    results.append(result)
-                    if result.get("status") == "error":
-                        return result
-
                 elif action_type == "done":
                     summary = action_item.get("value")
                     
