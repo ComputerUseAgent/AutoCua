@@ -1009,18 +1009,16 @@ async function toolsHistory(tabId, delta) {
 /// (single_tab) never puts it on show: two tabs, and an empty page to look at (measured
 /// on Windows, Chrome 157, which stayed running with no window after its last one was
 /// closed, so closing the window between two runs was enough).
-async function toolsWindow(url, full) {
+async function toolsWindow(url) {
   for (let i = 0; i < 12; i++) {
     const all = await chrome.windows.getAll({ windowTypes: ["normal"] }).catch(() => []);
     const front = all.find((w) => w.focused) || all[0];
     if (front) {
-      await toolsNotWholeScreen(front, full);
       return { id: front.id, tab: null };
     }
     await toolsSleep(250);
   }
   const made = await chrome.windows.create({ url: url || "about:blank", focused: true, type: "normal" });
-  await toolsNotWholeScreen(made, full);
   return { id: made.id, tab: (made.tabs || [])[0] || null };
 }
 
@@ -1029,69 +1027,9 @@ async function toolsWindowId() {
   return (await toolsWindow()).id;
 }
 
-/// The browser the agent works in is a window, never the whole screen (the owner,
-/// 2026-10-20: "should not be like full screen, more like this size"). Chrome brings a
-/// window back the way it last was, so one left maximised or in full screen came back
-/// covering everything: that one goes back to a normal window, at its own normal size
-/// (the person's), or at TOOLS_WINDOW_SHARE of the screen, centred, when that is the
-/// whole screen too. A window the person sized is left as it is. Once per worker, so a
-/// person who maximises it during a run keeps it. Best-effort: it never fails a tool.
-///
-/// `full` is the run's own word (run_agent(fullscreen=True): browser.rs `fullscreen`, on
-/// every new_tab and on the tab put on show). It asks the other way: the system's own
-/// full screen, on whatever display the window is on, so no size is named. The window
-/// has it for as long as that run is on: nothing here places it meanwhile (the cover, an
-/// agent beside it without the flag), and it goes back to a window when the last agent
-/// lets go (toolsWindowBack), so the next run, and Chrome's next start, find a window.
-const TOOLS_WINDOW_SHARE = { width: 0.76, height: 0.96 };
-let toolsWindowPlaced = false;
-let toolsWindowFull = null; // the id of the window a run put in full screen
-async function toolsNotWholeScreen(win, full) {
-  if (full === true && win) {
-    toolsWindowFull = win.id;
-    if (win.state !== "fullscreen") await chrome.windows.update(win.id, { state: "fullscreen" }).catch(() => {});
-    return;
-  }
-  if (toolsWindowFull !== null) return;
-  if (toolsWindowPlaced || !win) return;
-  toolsWindowPlaced = true;
-  if (win.state !== "maximized" && win.state !== "fullscreen") return;
-  try {
-    // a maximised (or full-screen) window is the size of the screen
-    const whole = win.width * win.height;
-    await chrome.windows.update(win.id, { state: "normal" });
-    // leaving full screen is animated (macOS): sized once it is out
-    let now = null;
-    for (let i = 0; i < 40; i++) {
-      now = await chrome.windows.get(win.id).catch(() => null);
-      if (!now || now.state === "normal") break;
-      await toolsSleep(50);
-    }
-    if (!now || now.state !== "normal") return;
-    // By area: full screen also covers the menu bar, so a window that fills only the
-    // rest of the screen is still the whole screen.
-    if (now.width * now.height < whole * 0.85) return;   // its own normal size
-    // its normal size is the whole screen too: TOOLS_WINDOW_SHARE of that, centred
-    const width = Math.round(now.width * TOOLS_WINDOW_SHARE.width);
-    const height = Math.round(now.height * TOOLS_WINDOW_SHARE.height);
-    await chrome.windows.update(win.id, {
-      left: now.left + Math.round((now.width - width) / 2),
-      top: now.top + Math.round((now.height - height) / 2),
-      width,
-      height,
-    });
-  } catch (_) {
-    // a window that cannot be sized is still a window to work in
-  }
-}
-
-/// toolsLetGo, the last agent to go: the window a run put in full screen is a window again.
-async function toolsWindowBack() {
-  const id = toolsWindowFull;
-  if (id === null) return;
-  toolsWindowFull = null;
-  await chrome.windows.update(id, { state: "normal" }).catch(() => {});
-}
+/// The window stays the way the person has it: nothing here sizes, moves, maximises,
+/// restores or puts it in full screen (owner, 2026-12-21). browser.rs still sends
+/// `fullscreen` (run_agent(fullscreen=True)) on new_tab and activate; it is not read here.
 
 /// The agent's tabs in a tab group of their own, purple and named "AutoCua", one in each
 /// window, so the person sees which tabs the agent works in and leaves them be (owner,
@@ -1572,8 +1510,8 @@ async function toolsIncludeWave(tabId, pic) {
 /// browser.rs open_tab_impl(): a tab in the background, so the browser stays where the
 /// person left it. The caller shows it (activate) and navigates it. In a browser with no
 /// window, the tab is the one its new window comes with (toolsWindow).
-async function toolsNewTab(url, line, full) {
-  const win = await toolsWindow(url, full);
+async function toolsNewTab(url, line) {
+  const win = await toolsWindow(url);
   const tab = win.tab || await chrome.tabs.create({
     url: url || "about:blank", active: false, windowId: win.id, index: await toolsGroupEnd(win.id),
   });
@@ -1588,14 +1526,9 @@ async function toolsNewTab(url, line, full) {
 /// forward; the debugger goes on it now, so dialogs are heard from the start. Not while
 /// the person works in a tab of their own there (toolsPersonElsewhere): the tab stays
 /// behind and is the agent's all the same.
-async function toolsActivate(tabId, waitLoad, line, full) {
+async function toolsActivate(tabId, waitLoad, line) {
   const was = await chrome.tabs.get(tabId);
   const tab = (await toolsPersonElsewhere(was)) ? was : await chrome.tabs.update(tabId, { active: true });
-  // run_agent(fullscreen=True): a blank tab taken over never passed new_tab, so the tab
-  // put on show asks too (toolsNotWholeScreen). Without the flag nothing is asked here.
-  if (full === true) {
-    await toolsNotWholeScreen(await chrome.windows.get(tab.windowId).catch(() => null), true);
-  }
   toolsOurs.set(tabId, line || toolsOurs.get(tabId) || null);
   if (toolsGiven === tabId) toolsGiven = null; // taken (toolsInclude)
   toolsGroup(tabId);
@@ -2372,7 +2305,6 @@ async function toolsLetGo(line, last = true) {
   try {
     await toolsLetGoNow(line, last);
   } finally {
-    if (last) await toolsWindowBack();
     for (const [id, l] of [...toolsOurs]) {
       if (l === line || last) toolsOurs.delete(id);
     }
@@ -2594,10 +2526,10 @@ async function toolsHandle(msg, line) {
       return { status: (await chrome.tabs.get(tab.id)).status };
     }
     case "new_tab":
-      return toolsNewTab(msg.url ? String(msg.url) : "", line, msg.fullscreen);
+      return toolsNewTab(msg.url ? String(msg.url) : "", line);
     case "activate": {
       const tab = await toolsTab(msg);
-      return toolsActivate(tab.id, !!msg.wait_load, line, msg.fullscreen);
+      return toolsActivate(tab.id, !!msg.wait_load, line);
     }
     case "close_tab": {
       const tab = await toolsTab(msg);
