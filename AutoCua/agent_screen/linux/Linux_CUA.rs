@@ -12,10 +12,11 @@
 //! so nothing done on it can move or take them.
 //!
 //! This file only makes the Agent screen and keeps it: its folder, the key a
-//! program needs to open on it, Xvfb itself, its wallpaper and its picture.
-//! Not here yet: the apps on it, its film, and what the controller's tools do
-//! on it (the clicks, typed text, keys, the scan). Where Xvfb comes from, and
-//! the yes it is fetched after, is Python's part (agent_screen/linux/service.py).
+//! program needs to open on it, Xvfb itself, its wallpaper, its picture, and
+//! the list of its windows, for the scan. Not here yet: the apps on it, its
+//! film, and what the controller's tools do on it (the clicks, typed text,
+//! keys). Where Xvfb comes from, and the yes it is fetched after, is Python's
+//! part (agent_screen/linux/service.py).
 //!
 //! This file is a part of the app's one Rust module (AutoCua.agent_native, as
 //! AutoCua.agent_native.agent_screen; lib.rs names the file, Linux only), as
@@ -32,6 +33,7 @@
 //!                 show a picture as its wallpaper (with none it is black)
 //!     shot()      one picture of it
 //!     mark()      a number that changes whenever its pixels change
+//!     windows()   its windows on show, bottom one first: place, size, app, title
 //!     running()   the key file of the one that is up, or nothing
 //!     stop()      end it and take its folder away
 //! One thread of the app starts Xvfb and stays for as long as it runs (`keep`).
@@ -94,7 +96,7 @@ struct Screen {
     display: String,
     /// The file that holds its key.
     key: PathBuf,
-    /// The key itself, for this app's own connection to it (`hand_over`).
+    /// The key itself, for this app's own connection to it (`open_x`).
     secret: [u8; 16],
     /// Xvfb's picture file: the screen's pixels as they are now.
     pixels: PathBuf,
@@ -577,15 +579,11 @@ fn fitted(file: &Path, width: usize, height: usize) -> Result<(image::RgbImage, 
     Ok((covering, (wide - width) / 2, (high - height) / 2))
 }
 
-/// Hands the wallpaper to the Agent screen's X server, as a program on it
-/// would (`xsetroot` does the same): the screen's part of `picture`, from
-/// `left`, `top`, goes into a pixmap, and the pixmap becomes the background
-/// of the root window, the one under all others. Xvfb keeps it for as long as
-/// it is that background, also once this connection has closed (-noreset
-/// keeps it with no program connected), and paints it wherever no window is,
-/// also where one has just closed.
-fn hand_over(display: &str, secret: &[u8; 16], picture: &image::RgbImage, left: usize, top: usize, width: usize, height: usize) -> Result<(), String> {
-    let lost = |why: io::Error| format!("the Agent screen did not take its wallpaper: {why}");
+/// A connection of this app to the Agent screen's X server, let in with its
+/// key (see `write_key`), and what the server said of itself: its answer
+/// after the first 8 bytes. `lost` words a connection that broke, `refused`
+/// what the server said when it did not let this app in.
+fn open_x(display: &str, secret: &[u8; 16], lost: &dyn Fn(io::Error) -> String, refused: &dyn Fn(&str) -> String) -> Result<(UnixStream, Vec<u8>), String> {
     let number = display.trim_start_matches(':').parse::<u32>().map_err(|_| NOT_STARTED.to_string())?;
     let mut x = UnixStream::connect(socket_of(number)).map_err(lost)?;
     x.set_read_timeout(Some(X_WAIT)).and_then(|_| x.set_write_timeout(Some(X_WAIT))).map_err(lost)?;
@@ -605,8 +603,22 @@ fn hand_over(display: &str, secret: &[u8; 16], picture: &image::RgbImage, left: 
     x.read_exact(&mut said).map_err(lost)?;
     if head[0] != 1 {
         let why = said.get(..head[1] as usize).unwrap_or(&said);
-        return Err(format!("the Agent screen did not let its wallpaper in: {}", String::from_utf8_lossy(why).trim()));
+        return Err(refused(String::from_utf8_lossy(why).trim()));
     }
+    Ok((x, said))
+}
+
+/// Hands the wallpaper to the Agent screen's X server, as a program on it
+/// would (`xsetroot` does the same): the screen's part of `picture`, from
+/// `left`, `top`, goes into a pixmap, and the pixmap becomes the background
+/// of the root window, the one under all others. Xvfb keeps it for as long as
+/// it is that background, also once this connection has closed (-noreset
+/// keeps it with no program connected), and paints it wherever no window is,
+/// also where one has just closed.
+fn hand_over(display: &str, secret: &[u8; 16], picture: &image::RgbImage, left: usize, top: usize, width: usize, height: usize) -> Result<(), String> {
+    let lost = |why: io::Error| format!("the Agent screen did not take its wallpaper: {why}");
+    let refused = |why: &str| format!("the Agent screen did not let its wallpaper in: {why}");
+    let (mut x, said) = open_x(display, secret, &lost, &refused)?;
     // What it said of itself: the number of `size` bytes at `at`, low byte first.
     let number = |at: usize, size: usize| -> Result<usize, String> {
         said.get(at..at + size)
@@ -694,6 +706,163 @@ fn show_wallpaper(file: &Path) -> Result<(), String> {
     hand_over(&display, &secret, &picture, left, top, width, height)
 }
 
+// ---------------------------------------------------------------- its windows
+
+// The requests that list its windows, by their numbers in X's protocol.
+const GET_WINDOW_ATTRIBUTES: u8 = 3;
+const GET_GEOMETRY: u8 = 14;
+const QUERY_TREE: u8 = 15;
+const INTERN_ATOM: u8 = 16;
+const GET_PROPERTY: u8 = 20;
+const QUERY_EXTENSION: u8 = 98;
+// X-Resource's request for what X knows of a client (XResQueryClientIds), and
+// what is asked: its process (LocalClientPID).
+const QUERY_CLIENT_IDS: u8 = 4;
+const CLIENT_PID: u32 = 2;
+// X's own numbers for a window's old title (WM_NAME) and for text in Latin-1 (STRING).
+const WM_NAME: u32 = 39;
+const STRING: u32 = 31;
+
+/// A window on the Agent screen, as `windows` gives it: its id, its place and
+/// size (its inside, without the border X may draw around it), the process
+/// it is of, its title, and whether it is a menu or tip of an app (X's
+/// override-redirect: no window manager would place it). The process is the
+/// one X knows by its connection (X-Resource), else the one it says it is of
+/// (_NET_WM_PID, which GTK and Qt windows say): an app in a sandbox of its own
+/// (Flatpak) says a number that is only good in there.
+type Window = (u32, i32, i32, u32, u32, Option<u32>, String, bool);
+
+/// The answers to `count` requests sent on `x`, in their order: a reply's
+/// bytes, or nothing where X answered with an error (a window that closed in
+/// between). Every request here has an answer, given in the order asked.
+/// Events, of which none were asked for, are passed over.
+fn answers(x: &mut UnixStream, count: usize) -> io::Result<Vec<Option<Vec<u8>>>> {
+    let mut got = Vec::with_capacity(count);
+    while got.len() < count {
+        let mut answer = vec![0u8; 32];
+        x.read_exact(&mut answer)?;
+        match answer[0] {
+            0 => got.push(None),
+            1 => {
+                let more = u32::from_le_bytes(answer[4..8].try_into().unwrap()) as usize * 4;
+                answer.resize(32 + more, 0);
+                x.read_exact(&mut answer[32..])?;
+                got.push(Some(answer));
+            }
+            _ => {} // an event
+        }
+    }
+    Ok(got)
+}
+
+/// The windows on the Agent screen that are on show, bottom one first: the
+/// root window's children that are mapped. With no window manager on it,
+/// these are the apps' own windows, each where the app put it, and their
+/// menus and tips.
+fn list_windows() -> Result<Vec<Window>, String> {
+    let (display, secret) = match hold(&SCREEN).as_ref() {
+        Some(up) if !up.program.has_ended() => (up.display.clone(), up.secret),
+        Some(_) => return Err(ENDED.to_string()),
+        None => return Err(NOT_STARTED.to_string()),
+    };
+    let lost = |why: io::Error| format!("the Agent screen did not list its windows: {why}");
+    let refused = |why: &str| format!("the Agent screen did not let its windows be listed: {why}");
+    let (mut x, said) = open_x(&display, &secret, &lost, &refused)?;
+    let short = || "the Agent screen's answer to its windows was cut short".to_string();
+    let number = |bytes: &[u8], at: usize, size: usize| -> Result<u32, String> {
+        bytes.get(at..at + size)
+            .map(|bytes| bytes.iter().rev().fold(0, |number, byte| number << 8 | *byte as u32))
+            .ok_or_else(short)
+    };
+    // The root window: the first of its first screen, after its picture formats (see `hand_over`).
+    let vendor = number(&said, 16, 2)? as usize;
+    let screen = 32 + vendor + pad(vendor) + number(&said, 21, 1)? as usize * 8;
+    let root = number(&said, screen, 4)?;
+
+    // The numbers of the newer names (only if some app has used them, so none
+    // is made here), the root window's children, and X-Resource's number.
+    let mut asks = Vec::new();
+    for (code, detail, name) in [(INTERN_ATOM, 1, &b"_NET_WM_PID"[..]), (INTERN_ATOM, 1, &b"_NET_WM_NAME"[..]), (QUERY_EXTENSION, 0, &b"X-Resource"[..])] {
+        let length = (name.len() as u16).to_le_bytes();
+        asks.extend(request(code, detail, &[&length, &[0u8, 0], name, &vec![0u8; pad(name.len())]]));
+    }
+    asks.extend(request(QUERY_TREE, 0, &[&root.to_le_bytes()]));
+    x.write_all(&asks).map_err(lost)?;
+    let got = answers(&mut x, 4).map_err(lost)?;
+    let atom = |at: usize| got[at].as_ref().map_or(Ok(0), |reply| number(reply, 8, 4));
+    let (pid, net_name) = (atom(0)?, atom(1)?);
+    let resource = match got[2].as_ref() {
+        Some(reply) if number(reply, 8, 1)? == 1 => Some(number(reply, 9, 1)? as u8),
+        _ => None,
+    };
+    let tree = got[3].as_ref().ok_or_else(|| "the Agent screen did not list its windows".to_string())?;
+    let children = (0..number(tree, 16, 2)? as usize).map(|n| number(tree, 32 + n * 4, 4)).collect::<Result<Vec<_>, _>>()?;
+
+    // Of each: whether it is on show, its place and size, what it says of
+    // itself, and the process X knows it by. All asked at once, and answered
+    // in one go. A name no app has used is number 0, which X answers with an
+    // error: nothing.
+    let asked = if resource.is_some() { 6 } else { 5 };
+    let mut asks = Vec::new();
+    for window in &children {
+        let window = window.to_le_bytes();
+        let property = |name: u32, words: u32| request(GET_PROPERTY, 0, &[&window, &name.to_le_bytes(), &0u32.to_le_bytes(), &0u32.to_le_bytes(), &words.to_le_bytes()]);
+        asks.extend(request(GET_WINDOW_ATTRIBUTES, 0, &[&window]));
+        asks.extend(request(GET_GEOMETRY, 0, &[&window]));
+        asks.extend(property(pid, 1));
+        asks.extend(property(net_name, 256)); // a title of up to 1 KB
+        asks.extend(property(WM_NAME, 256));
+        if let Some(code) = resource {
+            asks.extend(request(code, QUERY_CLIENT_IDS, &[&1u32.to_le_bytes(), &window, &CLIENT_PID.to_le_bytes()]));
+        }
+    }
+    x.write_all(&asks).map_err(lost)?;
+    let got = answers(&mut x, children.len() * asked).map_err(lost)?;
+
+    // A property's value: its format (8, 16 or 32 bits a unit), its type, and its bytes.
+    let value = |reply: &Option<Vec<u8>>| -> Option<(u32, u32, Vec<u8>)> {
+        let reply = reply.as_ref()?;
+        let format = number(reply, 1, 1).ok()?;
+        let length = number(reply, 16, 4).ok()? as usize * (format as usize / 8);
+        Some((format, number(reply, 8, 4).ok()?, reply.get(32..32 + length)?.to_vec()))
+    };
+    // The process in X-Resource's answer: its first id, if that is a process
+    // (its mask, then its length in bytes: one number).
+    let known = |reply: &Option<Vec<u8>>| -> Option<u32> {
+        let reply = reply.as_ref()?;
+        if number(reply, 8, 4).ok()? == 0 || number(reply, 36, 4).ok()? != CLIENT_PID || number(reply, 40, 4).ok()? != 4 {
+            return None;
+        }
+        number(reply, 44, 4).ok()
+    };
+    let mut windows = Vec::new();
+    for (window, answer) in children.iter().zip(got.chunks_exact(asked)) {
+        let (Some(state), Some(place)) = (&answer[0], &answer[1]) else {
+            continue; // it closed in between
+        };
+        // Mapped, and all its parents too (2), and a window that is drawn (class 1, not 2: input only).
+        if number(state, 26, 1)? != 2 || number(state, 12, 2)? == 2 {
+            continue;
+        }
+        let popup = number(state, 27, 1)? == 1;
+        let border = number(place, 20, 2)? as i32;
+        let (left, top) = (number(place, 12, 2)? as u16 as i16 as i32 + border, number(place, 14, 2)? as u16 as i16 as i32 + border);
+        let (width, height) = (number(place, 16, 2)?, number(place, 18, 2)?);
+        let process = answer.get(5).and_then(known).or_else(|| {
+            value(&answer[2]).filter(|(format, _, bytes)| *format == 32 && bytes.len() >= 4)
+                .map(|(_, _, bytes)| u32::from_le_bytes(bytes[..4].try_into().unwrap()))
+        });
+        let title = match (value(&answer[3]), value(&answer[4])) {
+            (Some((8, _, bytes)), _) if !bytes.is_empty() => String::from_utf8_lossy(&bytes).into_owned(),
+            (_, Some((8, kind, bytes))) if kind == STRING => bytes.iter().map(|byte| *byte as char).collect(),
+            (_, Some((8, _, bytes))) => String::from_utf8_lossy(&bytes).into_owned(),
+            _ => String::new(),
+        };
+        windows.push((*window, left, top, width, height, process, title, popup));
+    }
+    Ok(windows)
+}
+
 // ---------------------------------------------------------------- what Python calls
 
 fn failed(why: String) -> PyErr {
@@ -743,6 +912,16 @@ fn mark(py: Python<'_>) -> PyResult<u64> {
 }
 
 #[pyfunction]
+#[doc = "The windows on the Agent screen that are on show, bottom one first: each (id, x,\n\
+y, width, height, pid, title, popup). x, y, width and height are its inside, in the\n\
+screen's pixels. pid is the process it is of: the one X knows it by, else the one\n\
+it says (None when neither is known). popup is True for a menu or tip, which no\n\
+window manager would place."]
+fn windows(py: Python<'_>) -> PyResult<Vec<Window>> {
+    py.detach(list_windows).map_err(failed)
+}
+
+#[pyfunction]
 #[doc = "The key file of the Agent screen that is up (see start), or None when none is."]
 fn running(py: Python<'_>) -> Option<OsString> {
     py.detach(|| {
@@ -769,6 +948,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(wallpaper, m)?)?;
     m.add_function(wrap_pyfunction!(shot, m)?)?;
     m.add_function(wrap_pyfunction!(mark, m)?)?;
+    m.add_function(wrap_pyfunction!(windows, m)?)?;
     m.add_function(wrap_pyfunction!(running, m)?)?;
     m.add_function(wrap_pyfunction!(stop, m)?)?;
     Ok(())

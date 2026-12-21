@@ -626,6 +626,38 @@ def _covered_fraction(line, rects):
     return min(1.0, covered / (w * h))
 
 
+def _rect_minus(rect, holes):
+    """The parts of `rect` (a Rect) that no hole (an {x, y, width, height}
+    window above it) covers, as Rects: what of a partly covered element is
+    still its own on screen."""
+    pieces = [rect]
+    for h in holes:
+        hl, ht = h["x"], h["y"]
+        hr, hb = hl + h["width"], ht + h["height"]
+        cut = []
+        for p in pieces:
+            if hr <= p.left or hl >= p.right or hb <= p.top or ht >= p.bottom:
+                cut.append(p)
+                continue
+            if ht > p.top:
+                cut.append(Rect(p.left, p.top, p.right, ht))
+            if hb < p.bottom:
+                cut.append(Rect(p.left, hb, p.right, p.bottom))
+            top, bottom = max(p.top, ht), min(p.bottom, hb)
+            if hl > p.left:
+                cut.append(Rect(p.left, top, hl, bottom))
+            if hr < p.right:
+                cut.append(Rect(hr, top, p.right, bottom))
+        pieces = cut
+    return pieces
+
+
+def _in_holes(holes, x, y):
+    """True if (x, y) is under one of `holes` (see _rect_minus)."""
+    return any(h["x"] <= x <= h["x"] + h["width"]
+               and h["y"] <= y <= h["y"] + h["height"] for h in holes)
+
+
 def _norm_label(text):
     """Label text reduced to what OCR could plausibly reproduce: lower-case
     alphanumerics only."""
@@ -2433,6 +2465,90 @@ def _candidate_filter(node, showing, is_browser=False):
     return cfg
 
 
+# ========== GTK 3 MENUS: BOXES IN THEIR OWN SURFACE ==========
+# GTK 3 hangs an open menu (a GtkMenuButton's, a menu bar item's, a combo
+# box's) under the widget that opened it, but gives its boxes in the menu's
+# own surface, not the window's. Measured: "Copy" at 7,10 in a menu whose
+# clone is 120x100 at 493,705 (Wayland), and at 0,4 in its 104x89 X window
+# (the Agent screen). With the window's origin added, the items sat on the
+# window's top-left corner. Such a menu is placed on the clone it is drawn
+# in, from the clones above the window read, and read as one more window on
+# top of it.
+_POPUP_ROLES = frozenset({"menu", "menu item", "check menu item",
+                          "radio menu item"})
+# How far into its surface a menu's boxes start, and how far short of its
+# far edges they end: the menu's shadow and padding (measured 7,10 and 7,12).
+_POPUP_MARGIN = 24
+
+
+def _popup_candidates(ctx):
+    """The clones an open menu of the window read can be drawn in: those
+    above the window's own, not given to another window. The Agent screen
+    names its own (ctx["popups"], agent_screen/linux/scan.py)."""
+    actors = ctx.get("actors") or []
+    if "popups" in ctx:
+        return [p for p in ctx["popups"] if any(p is a for a in actors)]
+    mine = ctx.get("actor")
+    at = next((i for i, a in enumerate(actors) if a is mine), None)
+    return live_actors(actors[at + 1:]) if at is not None else []
+
+
+class _Popups:
+    """The clones the open menus of one walk are drawn in. A menu claims the
+    clone its boxes fit (see claim); menu k is then drawn in clones[k]."""
+
+    def __init__(self, clones):
+        self.free = list(clones)
+        self.clones = []
+        self.groups = {}       # the sync walk's answer per parent
+
+    def claim(self, parent, boxes):
+        """((dx, dy), k) for the menu whose items' boxes (as AT-SPI gives
+        them, no origin added) are `boxes`, under the widget whose box is
+        `parent`; None when they are not a menu of their own surface.
+
+        They are when they lie outside their parent's box, start near the
+        corner of a free clone and end near its far edges. The closest fit
+        wins, so a big window above never takes a menu."""
+        out = [b for b in boxes if b and not _contains(parent, b)]
+        if not out or not self.free:
+            return None
+        left = min(b["x"] for b in out)
+        top = min(b["y"] for b in out)
+        if not (0 <= left <= _POPUP_MARGIN and 0 <= top <= _POPUP_MARGIN):
+            return None
+        right = max(b["x"] + b["width"] for b in out)
+        bottom = max(b["y"] + b["height"] for b in out)
+        best, slack = None, None
+        for c in self.free:
+            sx, sy = c["width"] - right, c["height"] - bottom
+            if -2 <= sx <= _POPUP_MARGIN and -2 <= sy <= _POPUP_MARGIN \
+                    and (slack is None or sx + sy < slack):
+                best, slack = c, sx + sy
+        if best is None:
+            return None
+        self.free = [c for c in self.free if c is not best]
+        self.clones.append(best)
+        return (best["x"], best["y"]), len(self.clones) - 1
+
+    def of(self, parent_acc, parent):
+        """The sync walk's claim for the menu under `parent_acc` (box
+        `parent`), asked once per parent."""
+        if parent_acc not in self.groups:
+            boxes = []
+            for kid in iter_children(parent_acc):
+                try:
+                    role = kid.get_role_name() or ""
+                except Exception:
+                    continue
+                st = acc_states(kid)
+                if role in _POPUP_ROLES and st is not None \
+                        and st.contains(_STATE.SHOWING):
+                    boxes.append(acc_extents(kid))
+            self.groups[parent_acc] = self.claim(parent, boxes)
+        return self.groups[parent_acc]
+
+
 class _TwoPassWalk:
     """Scout → fetch → emit over a set of planned (window, offset) walks.
 
@@ -2440,9 +2556,15 @@ class _TwoPassWalk:
     roles) and which need text (label chains that reach _text, and value
     reads). One extents wave and at most two text waves later, pass 2 runs
     the identical traversal and emits walk()-shaped result dicts.
+
+    With `popups` (a _Popups), an open GTK 3 menu is placed on its own
+    clone: pass 1 also notes the menus and the widgets they hang under,
+    place_popups decides between the passes, and pass 2 emits the menu's
+    items at the clone's origin, as one more window (walk() does the same).
     """
 
-    def __init__(self, fast, bus, screen, source="", is_browser=False):
+    def __init__(self, fast, bus, screen, source="", is_browser=False,
+                 popups=None):
         self.fast = fast
         self.bus = bus
         self.screen = screen
@@ -2453,14 +2575,64 @@ class _TwoPassWalk:
         self.frames = {}
         self.labels = {}
         self.texts = {}
+        self.popups = popups
+        self.popup_parents = {}  # path -> the widget a menu hangs under
+        self.rebase = {}         # path -> ((dx, dy), window), see place_popups
+        self._trail = []         # pass 1's path from the window down
+        self._fetched = set()
 
-    def _scout(self, node, _depth, showing):
+    def _scout(self, node, depth, showing):
         cfg = _candidate_filter(node, showing, self.is_browser)
         if cfg is not None:
             self.candidates[node.path] = (node, cfg)
             self.need_extents.append(node)
         elif node.role in CLIP_ROLES:
             self.need_extents.append(node)
+        if self.popups is not None:
+            self._scout_popup(node, depth, showing,
+                              cfg is not None or node.role in CLIP_ROLES)
+
+    def _scout_popup(self, node, depth, showing, fetched):
+        """Note a menu item on show and the widget above it, both with their
+        boxes fetched, when walk() would have a box for that widget too."""
+        del self._trail[depth:]
+        self._trail.append(node)
+        if fetched:
+            self._fetched.add(node.path)
+        if depth == 0 or not showing or node.role not in _POPUP_ROLES:
+            return
+        parent = self._trail[depth - 1]
+        if not (ELEMENT_CONFIG.get(parent.role) or parent.role in CLIP_ROLES):
+            return
+        for n in (parent, node):
+            if n.path not in self._fetched:
+                self._fetched.add(n.path)
+                self.need_extents.append(n)
+        self.popup_parents[parent.path] = parent
+
+    def place_popups(self, first_seq):
+        """After fetch: the menus with a clone of their own (_Popups.claim).
+        Their items are emitted at its origin, as window first_seq + k."""
+        def box(n):
+            rf = self.frames.get(n.path)
+            if rf is None or not (0 < rf[2] <= _MAX_SANE_EXTENT
+                                  and 0 < rf[3] <= _MAX_SANE_EXTENT):
+                return None
+            return {"x": rf[0], "y": rf[1], "width": rf[2], "height": rf[3]}
+
+        for parent in self.popup_parents.values():
+            pbox = box(parent)
+            if pbox is None:
+                continue
+            kids = [c for c in parent.children if c.role in _POPUP_ROLES
+                    and c.has_state(_BIT_SHOWING)]
+            boxes = [box(c) for c in kids]
+            hit = self.popups.claim(pbox, boxes)
+            if hit is None:
+                continue
+            for c, b in zip(kids, boxes):
+                if b and not _contains(pbox, b):
+                    self.rebase[c.path] = (hit[0], first_seq + hit[1])
 
     def scout(self, plan, budget_size):
         budget = [budget_size]
@@ -2490,14 +2662,18 @@ class _TwoPassWalk:
     def emit(self, plan, budget_size, results, tag_win_seq=False):
         budget = [budget_size]
         for seq, (win, off) in enumerate(plan):
-            clip_stack = [None]
+            clip_stack = [(None, off, seq)]
 
-            def _visit(node, depth, _showing, _off=off, _seq=seq,
-                       _stack=clip_stack):
+            def _visit(node, depth, _showing, _stack=clip_stack):
                 # Clip bookkeeping mirrors walk()'s recursion: entries above
-                # this depth belong to subtrees already left behind.
+                # this depth belong to subtrees already left behind. Each
+                # carries the origin and window too, for a menu on its own
+                # clone (place_popups), which no pane of the window clips.
                 del _stack[depth + 1:]
-                clip = _stack[-1]
+                clip, _off, _seq = _stack[-1]
+                moved = self.rebase.get(node.path)
+                if moved is not None:
+                    (_off, _seq), clip = moved, None
                 rf = self.frames.get(node.path)
                 my_frame = None
                 if rf is not None:
@@ -2507,7 +2683,7 @@ class _TwoPassWalk:
                 if node.role in CLIP_ROLES and my_frame:
                     child_clip = (_rect_intersect(clip, my_frame) or clip) \
                         if clip else my_frame
-                _stack.append(child_clip)
+                _stack.append((child_clip, _off, _seq))
 
                 label = self.labels.get(node.path)
                 if not label or my_frame is None \
@@ -2834,7 +3010,7 @@ _seen_roles = set()
 
 
 def walk(acc, results, depth, screen, offset=(0, 0), clip=None, budget=None,
-         source="", is_browser=False):
+         source="", is_browser=False, popups=None, parent=None):
     """Recursively walk the AT-SPI tree, collecting ELEMENT_CONFIG matches.
 
     `offset` is the Wayland window-origin correction applied to every extent.
@@ -2842,6 +3018,9 @@ def walk(acc, results, depth, screen, offset=(0, 0), clip=None, budget=None,
     `budget` is a single-element list holding the remaining node budget.
     `is_browser` applies the web-content rule: roles without an enabled
     flag are kept only while focused (see BROWSER_PROCESS_NAMES).
+    `popups` (a _Popups) places an open GTK 3 menu on its own clone; its
+    items are tagged _popup_seq. `parent` is (accessible, box without
+    origin) of the node above, passed down with `popups`.
     """
     if depth > MAX_DEPTH:
         return
@@ -2874,10 +3053,23 @@ def walk(acc, results, depth, screen, offset=(0, 0), clip=None, budget=None,
                         or (PRUNE_HIDDEN and depth > 0)):
         return
 
+    # An open GTK 3 menu under the widget that opened it: its boxes are in
+    # its own surface, so it is placed on its clone (see _Popups).
+    box = moved = None
+    if parent is not None and showing and role_str in _POPUP_ROLES:
+        box = acc_extents(acc)
+        if box is not None and parent[1] is not None \
+                and not _contains(parent[1], box):
+            moved = popups.of(parent[0], parent[1])
+            if moved is not None:
+                offset, clip, mark = moved[0], None, len(results)
+
     my_frame = None
     cfg = ELEMENT_CONFIG.get(role_str)
     if cfg or role_str in CLIP_ROLES:
-        my_frame = acc_extents(acc, offset)
+        my_frame = acc_extents(acc, offset) if box is None else {
+            "x": box["x"] + offset[0], "y": box["y"] + offset[1],
+            "width": box["width"], "height": box["height"]}
 
     child_clip = clip
     if role_str in CLIP_ROLES and my_frame:
@@ -2926,9 +3118,18 @@ def walk(acc, results, depth, screen, offset=(0, 0), clip=None, budget=None,
                         "source": source,
                     })
 
+    here = None
+    if popups is not None and my_frame is not None:
+        here = (acc, {"x": my_frame["x"] - offset[0],
+                      "y": my_frame["y"] - offset[1],
+                      "width": my_frame["width"],
+                      "height": my_frame["height"]})
     for child in iter_children(acc):
         walk(child, results, depth + 1, screen, offset, child_clip, budget,
-             source, is_browser)
+             source, is_browser, popups, here)
+    if moved is not None:
+        for e in results[mark:]:
+            e.setdefault("_popup_seq", moved[1])
 
 
 # ========== GNOME SHELL CHROME (top bar / dock) ==========
@@ -3200,6 +3401,7 @@ def _apply_sibling_occlusion(results, win_frames):
             continue  # fully behind a dialog — not clickable
         if final < 0.99:
             e["visibility"] = f"partial {int(final * 100)}%"
+        e["_covered_by"] = occluders     # for OCR: see _collect_leaf_rects
         out.append(e)
     return out
 
@@ -3252,23 +3454,34 @@ def _window_client_rect(frame, node, children_of, rects_of, elements,
     One guard: every element walked from the window must still touch the
     candidate. A libadwaita dialog sheet is an inset child of the same
     shape, but the window's own controls lie outside it; a shadow margin
-    holds nothing. Falls back to the frame."""
+    holds nothing. Falls back to the frame.
+
+    When the guard fails, the candidate and the boxes beside it (its level)
+    together are tried, under the same guard and the same inset. A GTK 3
+    window on Wayland publishes its shadow in its frame too, and its title
+    bar is a panel beside its content: measured, a 1052x589 frame holding a
+    title bar at 26,23 1000x37 and the content at 26,60 1000x500. The title
+    bar's Minimize and Close failed the guard, so the frame was kept and OCR
+    read the window behind through the shadow."""
     fw, fh = frame["width"], frame["height"]
     if fw <= 0 or fh <= 0:
         return frame
     best = None
+    beside = []
     level = [node]
     for _ in range(max_depth):
         kids = [c for n in level for c in children_of(n)]
         if not kids:
             break
         level = []
+        boxes = []
         for kid, r in zip(kids, rects_of(kids)):
             if not r or r["width"] <= 0 or r["height"] <= 0:
                 continue
             if _rects_match(r, frame, tol=2):
                 level.append(kid)          # a wrapper: look inside it
                 continue
+            boxes.append(r)
             insets = (r["x"] - frame["x"], r["y"] - frame["y"],
                       frame["x"] + fw - (r["x"] + r["width"]),
                       frame["y"] + fh - (r["y"] + r["height"]))
@@ -3278,18 +3491,33 @@ def _window_client_rect(frame, node, children_of, rects_of, elements,
                 continue
             if best is None \
                     or r["width"] * r["height"] > best["width"] * best["height"]:
-                best = r
+                best, beside = r, boxes
         if not level:
             break
     if best is None:
         return frame
-    for e in elements:
-        rect = {"x": e["x"], "y": e["y"],
-                "width": e["width"], "height": e["height"]}
-        if _rect_intersect(rect, best) is None:
-            return frame
-    return {"x": best["x"], "y": best["y"],
-            "width": best["width"], "height": best["height"]}
+
+    def _holds_all(client):
+        for e in elements:
+            rect = {"x": e["x"], "y": e["y"],
+                    "width": e["width"], "height": e["height"]}
+            if _rect_intersect(rect, client) is None:
+                return False
+        return True
+
+    if _holds_all(best):
+        return {"x": best["x"], "y": best["y"],
+                "width": best["width"], "height": best["height"]}
+    left = min(r["x"] for r in beside)
+    top = min(r["y"] for r in beside)
+    right = max(r["x"] + r["width"] for r in beside)
+    bottom = max(r["y"] + r["height"] for r in beside)
+    insets = (left - frame["x"], top - frame["y"],
+              frame["x"] + fw - right, frame["y"] + fh - bottom)
+    if min(insets) < 1 or max(insets) > _SHADOW_MAX_INSET:
+        return frame
+    whole = {"x": left, "y": top, "width": right - left, "height": bottom - top}
+    return whole if _holds_all(whole) else frame
 
 
 def _clip_base(frame, ctx):
@@ -3481,7 +3709,31 @@ def prepare_scan(screen):
         ctx["offset"] = off
         ctx["offset_how"] = how
         ctx["actor"] = act
+        if act is not None:
+            ctx["place"] = _place_above(ctx, act)
     return ctx
+
+
+def _place_above(ctx, mine):
+    """ctx["place"] on the person's screen: the origin of another window of
+    the scanned app, found among the clones ABOVE the scanned window's own
+    (`mine`) only. The walk takes every window read after the scanned one
+    for one on top of it (_apply_sibling_occlusion), and one under it is
+    not: measured, a GTK 3 window read after its own modal dialog covered
+    the dialog, whose buttons were deleted, and its buttons under the dialog
+    came out uncovered. The clone a window is placed on leaves ctx["actors"],
+    as it covers none of that window's own elements (_apply_stack_occlusion)."""
+    actors = ctx["actors"]
+    at = next((i for i, a in enumerate(actors) if a is mine), None)
+    above = actors[at + 1:] if at is not None else []
+
+    def place(wf, _actors):
+        off, _how, placed = resolve_window_offset(wf, above)
+        if placed is not None:
+            above[:] = [a for a in above if a is not placed]
+            ctx["actors"] = [a for a in ctx["actors"] if a is not placed]
+        return off
+    return place
 
 
 def _collect_app_windows_sync(app, window, ctx, screen, results):
@@ -3494,11 +3746,17 @@ def _collect_app_windows_sync(app, window, ctx, screen, results):
     budget = [MAX_NODES]
     win_frames = []              # walk order ≈ stacking order (dialogs above)
     app_name = _safe_name(app)
+    popups = _Popups(_popup_candidates(ctx))
+    popups = popups if popups.free else None
+    menus = []                   # open menus' items, read after the windows
 
     def _finish(mark, frame, win, off, seq):
         """Box and clip the window just walked into results[mark:]; returns
         its visible rect, which is what win_frames carries from here."""
         elems = results[mark:]
+        if popups is not None:
+            menus.extend(e for e in elems if "_popup_seq" in e)
+            elems = [e for e in elems if "_popup_seq" not in e]
         for e in elems:
             e["_win_seq"] = seq
         client, kept = _finish_window(
@@ -3510,7 +3768,7 @@ def _collect_app_windows_sync(app, window, ctx, screen, results):
 
     mark = len(results)
     walk(window, results, 0, screen, offset, clip=None, budget=budget,
-         is_browser=is_browser)
+         is_browser=is_browser, popups=popups)
     win_frames.append(_finish(mark, _clip_base(win_frame, ctx), window,
                               offset, 0))
 
@@ -3525,7 +3783,7 @@ def _collect_app_windows_sync(app, window, ctx, screen, results):
         wf = acc_extents(win)
         if not wf:
             continue
-        off = window_offset(wf, ctx["actors"])
+        off = ctx.get("place", window_offset)(wf, ctx["actors"])   # _place_above; the Agent screen: agent_screen/linux/scan.py
         if off is None:
             continue  # unresolved origin — wrong coords are worse than none
         placed = acc_extents(win, off) or wf
@@ -3538,10 +3796,27 @@ def _collect_app_windows_sync(app, window, ctx, screen, results):
             continue
         mark = len(results)
         walk(win, results, 0, screen, off, clip=None, budget=budget,
-             is_browser=is_browser)
+             is_browser=is_browser, popups=popups)
         win_frames.append(_finish(mark, acc_extents(win, off) or wf, win,
                                   off, len(win_frames)))
+    if popups is not None:
+        for e in menus:
+            e["_win_seq"] = len(win_frames) + e.pop("_popup_seq")
+        results.extend(menus)
+        _popup_windows(popups, win_frames, ctx)
     return win_frames
+
+
+def _popup_windows(popups, win_frames, ctx):
+    """The open menus' clones (see _Popups) as windows after those walked:
+    each covers what is under it (_apply_sibling_occlusion), and none covers
+    its own items, so they leave ctx["actors"] (_apply_stack_occlusion)."""
+    for c in popups.clones:
+        win_frames.append({"x": c["x"], "y": c["y"],
+                           "width": c["width"], "height": c["height"]})
+    if popups.clones:
+        ctx["actors"] = [a for a in ctx["actors"]
+                         if not any(a is c for c in popups.clones)]
 
 
 def _collect_app_windows_fast(fast, window, ctx, screen, results):
@@ -3592,7 +3867,7 @@ def _collect_app_windows_fast(fast, window, ctx, screen, results):
         wf = _frame(w)
         if not wf:
             continue
-        off = window_offset(wf, ctx["actors"])
+        off = ctx.get("place", window_offset)(wf, ctx["actors"])   # _place_above; the Agent screen: agent_screen/linux/scan.py
         if off is None:
             continue  # unresolved origin — wrong coords are worse than none
         placed = _frame(w, off)
@@ -3604,10 +3879,15 @@ def _collect_app_windows_fast(fast, window, ctx, screen, results):
         plan.append((w, off))
         raw_frames.append(wf)
 
+    popups = _Popups(_popup_candidates(ctx))
+    popups = popups if popups.free else None
     walker = _TwoPassWalk(fast, bus, screen,
-                          is_browser=ctx.get("is_browser", False))
+                          is_browser=ctx.get("is_browser", False),
+                          popups=popups)
     walker.scout(plan, MAX_NODES)
     walker.fetch()
+    if popups is not None:
+        walker.place_popups(len(plan))
     mark = len(results)
     walker.emit(plan, MAX_NODES, results, tag_win_seq=True)
     walked = results[mark:]
@@ -3638,6 +3918,9 @@ def _collect_app_windows_fast(fast, window, ctx, screen, results):
             _showing_kids, _rects_of)
         results.extend(kept)
         win_frames.append(client)
+    if popups is not None:
+        results.extend(e for e in walked if e.get("_win_seq", 0) >= len(plan))
+        _popup_windows(popups, win_frames, ctx)
     return win_frames
 
 
@@ -3780,6 +4063,7 @@ def _apply_stack_occlusion(results, ctx, screen):
             continue                      # wholly buried — not clickable
         if frac < 0.99 and e.get("visibility") == "full":
             e["visibility"] = f"partial {int(frac * 100)}%"
+        e["_covered_by"] = e.get("_covered_by", []) + hits   # see _collect_leaf_rects
         out.append(e)
     return out
 
@@ -3912,7 +4196,8 @@ def collect_elements(screen, ctx):
     # thread, sequentially, where no two contexts can fight.
     shell_thread = None
     shell_out = {}
-    if fast is None:
+    # `no_shell`: the Agent screen, with no top bar or dock (agent_screen/linux/scan.py).
+    if fast is None and not ctx.get("no_shell"):
         def _shell_worker():
             try:
                 shell_out["result"] = scan_shell_chrome(
@@ -3958,6 +4243,8 @@ def collect_elements(screen, ctx):
     if shell_thread is not None:
         shell_thread.join()
         menu_items, shell_elements = shell_out.get("result", ([], []))
+    elif ctx.get("no_shell"):
+        menu_items, shell_elements = [], []
     else:
         try:
             menu_items, shell_elements = scan_shell_chrome(
@@ -4289,6 +4576,12 @@ class UIElementScanner:
         self._screen_size = (0, 0)
         self._ocr_backdrop_max_area = float("inf")
 
+    # The screen a scan reads: the person's own. AgentScreenScanner
+    # (agent_screen/linux/scan.py) puts the Agent screen's in their place.
+    get_screen = staticmethod(get_screen)
+    take_screenshot = staticmethod(take_screenshot)
+    prepare_scan = staticmethod(prepare_scan)
+
     def scan_elements(self):
         """Scan the active window, shell chrome and desktop for configured
         element types, then annotate the screenshot."""
@@ -4318,7 +4611,7 @@ class UIElementScanner:
         self._screen_size = (0, 0)
         self._ocr_backdrop_max_area = float("inf")
 
-        screen = get_screen()
+        screen = self.get_screen()
         self._screen_size = (screen["width"], screen["height"])
         _seen_roles.clear()
         t_start = time.time()
@@ -4348,7 +4641,7 @@ class UIElementScanner:
             self._capture_thread.start()
 
         # Phase 1: anything that changes tree contents.
-        ctx = prepare_scan(screen)
+        ctx = self.prepare_scan(screen)
         t_prepare = time.time()
         if ctx.get("browser_waited") and self._capture_thread is not None:
             self._recapture(screen, ctx["browser_waited"])
@@ -4541,6 +4834,8 @@ class UIElementScanner:
                 "_depth": depth[i],
                 "_raw_element": e,
             })
+            if e.get("_covered_by"):
+                nodes[-1]["_covered_by"] = e["_covered_by"]   # for the OCR merge
 
         for i, node in enumerate(nodes):
             p = node["_parent_idx"]
@@ -4628,7 +4923,7 @@ class UIElementScanner:
         Runs beside prepare_scan and the walk, which need nothing from it
         until _filter_and_merge_ocr."""
         try:
-            self._screenshot, self._scale = take_screenshot(screen)
+            self._screenshot, self._scale = self.take_screenshot(screen)
         except Exception as e:
             print(f"Screenshot error: {e}")
             self._screenshot, self._scale = None, 1.0
@@ -4677,7 +4972,11 @@ class UIElementScanner:
         children are exactly where OCR fills in — so they are recursed
         into without adding their own rect. Every other element claims its
         rect, EXCEPT backdrop-sized leaves (a canvas, a full-window image, a
-        document body) which must not hide the text drawn on top of them."""
+        document body) which must not hide the text drawn on top of them.
+
+        A partly covered element claims only what is left of it: the text
+        on the window over the rest is not its label. Measured: "PLUM", on a
+        window over half of a button, was dropped as the button's own text."""
         for item in tree_list:
             has_children = bool(item.get("children"))
             if item["type"] in OCR_STRUCTURAL_CONTAINER_TYPES:
@@ -4688,7 +4987,10 @@ class UIElementScanner:
                 if rect:
                     area = (rect.right - rect.left) * (rect.bottom - rect.top)
                     if area <= self._ocr_backdrop_max_area:
-                        rects.append(rect)
+                        if item.get("_covered_by"):
+                            rects.extend(_rect_minus(rect, item["_covered_by"]))
+                        else:
+                            rects.append(rect)
                 if has_children:
                     self._collect_leaf_rects(item["children"], rects)
 
@@ -4696,10 +4998,16 @@ class UIElementScanner:
         """The children list of the deepest element whose rect contains
         (cx, cy), so an OCR node nests where it visually belongs. Centre-point
         containment, forgiving of a box that pokes a pixel outside its parent.
-        Returns tree_list itself when nothing claims the point."""
+        Returns tree_list itself when nothing claims the point. A control
+        does not take text from the window covering part of it (see
+        _collect_leaf_rects)."""
         for item in tree_list:
             rect = item.get("rect") or item.get("visible_rect")
             if not rect:
+                continue
+            if item.get("_covered_by") \
+                    and item["type"] not in OCR_STRUCTURAL_CONTAINER_TYPES \
+                    and _in_holes(item["_covered_by"], cx, cy):
                 continue
             if rect.left <= cx <= rect.right and rect.top <= cy <= rect.bottom:
                 if item.get("children"):

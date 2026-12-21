@@ -8,8 +8,9 @@ Windows), its picture (`shot`), what a program needs to open
 on it (`environment`), and its film for the app's big live view, with the
 agent's mouse drawn into it (`film`). `mouse_to`, `mouse_drag_to` and
 `mouse_up` are for the click tools, as on the Mac and Windows: a click sends
-the agent's mouse to its point first. Not here yet: the apps on it, and what
-the controller's tools do on it (clicks, keys, the scan).
+the agent's mouse to its point first. `windows` lists its windows for the
+scan (AgentScreenScanner, in scan.py beside this file). Not here yet: the apps
+on it, and what the controller's tools do on it (clicks, keys).
 
 The screen is Xvfb, the X server that keeps its screen in memory and shows it
 on no monitor. It is a display server of its own, beside the person's desktop
@@ -543,6 +544,23 @@ class AgentScreen:
         except RuntimeError as error:
             raise AgentScreenError(str(error)) from None
         return Image.frombuffer("RGB", (wide, high), pixels, "raw", "RGB", 0, 1)
+
+    def windows(self):
+        """The windows on the Agent screen that are on show, bottom one first,
+        for the scan (`windows` in Linux_CUA.rs): each {"id", "x", "y",
+        "width", "height", "pid", "title", "popup"}, in the screen's pixels.
+        pid is the process the window is of: the one X knows it by, else the
+        one it says (None when neither is known). popup is True for a menu or
+        tip. With no window manager on the screen, a window is where its app
+        put it, and has no frame."""
+        if not self.alive():
+            raise AgentScreenError("the Agent screen has ended")
+        try:
+            listed = _native.windows()
+        except RuntimeError as error:
+            raise AgentScreenError(str(error)) from None
+        return [{"id": id_, "x": x, "y": y, "width": width, "height": height, "pid": pid, "title": title, "popup": popup}
+                for id_, x, y, width, height, pid, title, popup in listed]
 
     def film(self, edge):
         """The Agent screen as a film, for the app's big live view: its
