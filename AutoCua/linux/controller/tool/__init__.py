@@ -1,6 +1,6 @@
 # This file makes tool a Python package
-from .open_app import open_app
 from AutoCua.universal_tool.shell.service import ShellService
-from .app_script import AppScriptService
+# shell.rs is Rust, in the extension the shell tool's loader above has built.
+from AutoCua.agent_native.linux.controller.tool.shell import AgentScreenShell
 
-__all__ = ['open_app', 'ShellService', 'AppScriptService']
+__all__ = ['ShellService', 'AgentScreenShell']

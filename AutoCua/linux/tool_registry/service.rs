@@ -553,9 +553,8 @@ fn upto_200_bytes(text: &str) -> String {
 /// alone).
 ///
 /// Linux-specific vs the Windows registry: `input`/`typewrite` carry `value`
-/// (not `text`) as on macOS, and `app_script` (app + value) - the Linux
-/// counterpart of the macOS `applescript` tool - exists here only. The macOS
-/// `drag_drop` tool is deliberately not offered on Linux.
+/// (not `text`) as on macOS. The macOS `drag_drop` tool is deliberately not
+/// offered on Linux.
 ///
 /// While the dataset recorder is on, live_tools withholds the tools a
 /// recorded run must not teach (data_extraction.OFF_TOOLS).
@@ -596,11 +595,6 @@ fn main_tools<'py>(
     };
     let actions = PyList::new(py, [
         // -- <Tool_Capability> ------------------------------------------------
-        tool("open_app", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
-                "Launch an installed application (anything with a desktop entry). No manual search required within the OS.\n",
-                "    1. Requirement: Typically call wait 3 seconds immediately after this tool to allow loading.\n",
-                "    3. Example: open_app {\"value\": \"spotify\"}",
-            ))))?,
         tool("wait", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "Pause execution to allow UI loading or to trigger a fresh screen scan.\n",
                 "    2. Example: wait {\"value\": \"2\"}",
@@ -634,15 +628,23 @@ fn main_tools<'py>(
                 "    3. Example: agent_wait {\"agent_type\": \"coder_agent\", \"agent_id\": 1, \"value\": \"Reason\"}",
             ))))?,
         tool("shell", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
-                "Run a shell (bash) command for fast execution to achieve the goal.\n",
-                "    1. Example:\n",
-                "      1. shell {\"value\": \"gio trash --empty\"}\n",
-                "      2. shell {\"value\": \"xdg-open \\\"$HOME/Documents/report.pdf\\\"\"}",
-            ))))?,
-        tool("app_script", &|| Ok(display(py, &[("app", display(py, &[("type", intern!(py, "string").as_any())])?.as_any()), ("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
-                "Drive a Linux app from a bash script through its command line or D-Bus interface (the Linux counterpart of AppleScript). The runtime launches/focuses `app` first, so the script must NOT start the app itself - it only sends it commands. End with a command whose output verifies the result.\n",
-                "    1. Browsers: hand URLs to the browser command (`firefox --new-tab URL`, `google-chrome URL`). GNOME apps: their own CLI (`nautilus --select <path>`) or `gdbus call --session --dest <bus name> ...`.\n",
-                "    2. Example: app_script {\"app\": \"Firefox\", \"value\": \"firefox --new-tab \\\"https://youtube.com\\\" && echo opened\"}",
+                "Run a shell (bash) command for fast execution to achieve the goal. It is also how you open an app and drive one.\n",
+                "    1. Open an app:\n",
+                "      1. Find it: `(IFS=:; p=~/.local/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}; for d in $p; do grep -Hsm1 '^Name=' $d/applications/*.desktop; done) | sed 's|^[^:]*/||; s|[.]desktop:Name=|: |' | grep -i spotify` lists the installed apps with that text in their id or name, one a line as `<id>: <name>` (org.gnome.TextEditor: Text Editor). Snap and Flatpak apps are in it too (firefox_firefox: Firefox).\n",
+                "      2. Start it by its id: `gtk-launch org.gnome.TextEditor`\n",
+                "      3. It prints nothing when it works: wait 3 seconds for the app to load. \"gtk-launch: no such application ...\" means the id is not exact: find it first.\n",
+                "    2. Already open, or behind another window: bring it in front with Alt + Tab (hotkey) before starting it again. gtk-launch on an open app brings its window back in some apps and opens a second window in others.\n",
+                "    3. A file or a folder: `xdg-open \"<path>\"` opens it in its default app (`xdg-open ~/Downloads` shows that folder in Files), and `gtk-launch <id> \"<path>\"` in the app you name (`gtk-launch org.gnome.TextEditor ~/notes.txt`).\n",
+                "    4. Drive an app from the shell, when that is faster than its GUI:\n",
+                "      1. Its command line: `<program> --help` lists what it takes. `firefox --new-tab \"<url>\"` opens a page in a new tab, `nautilus --select \"<path>\"` shows a file selected in Files.\n",
+                "      2. A program that opens a window: run it as `setsid -f <program> <arguments> >/dev/null 2>&1`, or the shell waits until the program ends.\n",
+                "      3. D-Bus, for an app that is running: `gdbus introspect --session --dest <bus name> --object-path <path>` lists what it takes, and `gdbus call --session --dest <bus name> --object-path <path> --method <interface>.<method> <arguments>` calls it.\n",
+                "      4. End with a command whose output checks the result (`&& echo opened`, `ls -l \"<file>\"`).\n",
+                "    5. Example:\n",
+                "      1. shell {\"value\": \"gtk-launch org.gnome.Calculator\"}\n",
+                "      2. shell {\"value\": \"setsid -f firefox --new-tab \\\"https://www.youtube.com\\\" >/dev/null 2>&1 && echo opened\"}\n",
+                "      3. shell {\"value\": \"xdg-open \\\"$HOME/Documents/report.pdf\\\"\"}\n",
+                "      4. shell {\"value\": \"gio trash --empty\"}",
             ))))?,
         tool("todo_list", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, "Create the ToDo task list (iteration 1 by default; you may also create/expand it later if complexity emerges). See <todo_capability>.")))?,
         tool("update_todo", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
@@ -910,7 +912,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     // The tools that act on the screen. While the main driver's scan is off
     // (the `scan` tool) they are taken out of the tool list sent to the model and
     // out of the names it may call, and they come back with scan on.
-    let screen_tools = PyTuple::new(py, [intern!(py, "left_click"), intern!(py, "right_click"), intern!(py, "input"), intern!(py, "typewrite"), intern!(py, "scroll"), intern!(py, "hotkey"), intern!(py, "screenshot"), intern!(py, "open_app"), intern!(py, "app_script")])?;
+    let screen_tools = PyTuple::new(py, [intern!(py, "left_click"), intern!(py, "right_click"), intern!(py, "input"), intern!(py, "typewrite"), intern!(py, "scroll"), intern!(py, "hotkey"), intern!(py, "screenshot")])?;
     store(m, "SCREEN_TOOLS", screen_tools.as_any())?;
 
     // def _main_tools(track: dict, notes: dict = None) -> list:
@@ -939,9 +941,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
         ("input", display(py, &[("id", &zero), ("value", &empty)])?.as_any()),
         ("typewrite", display(py, &[("value", &empty)])?.as_any()),
         ("scroll", display(py, &[("id", &zero), ("direction", intern!(py, "down").as_any())])?.as_any()),
-        ("app_script", display(py, &[("app", &empty), ("value", &empty)])?.as_any()),
         ("hotkey", display(py, &[("value", &empty)])?.as_any()),
-        ("open_app", display(py, &[("value", &empty)])?.as_any()),
         ("wait", display(py, &[("value", &empty)])?.as_any()),
         ("scan", display(py, &[("value", &empty)])?.as_any()),
         ("web", display(py, &[("value", &empty)])?.as_any()),

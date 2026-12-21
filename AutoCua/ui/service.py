@@ -2525,9 +2525,9 @@ def _start_agent_run(data, via=None, hooks=None):
         # Agent screen (the chat box's picker, strip_picker.js): Computer use works on
         # a second desktop of its own (AutoCua/agent_screen/windows) or, on a
         # Mac, on a display of its own (AutoCua/agent_screen/mac), so the
-        # user keeps their screen, mouse and keyboard. On Linux the screen is
-        # made and shown (AutoCua/agent_screen/linux), but no agent works
-        # there yet: see run_agent.
+        # user keeps their screen, mouse and keyboard. On Linux, on a display
+        # of its own too (AutoCua/agent_screen/linux), with the shell and the
+        # scan joined to it so far: see run_agent.
         agent_screen_asked = (data.get('control') or '').strip().lower() == 'agent_screen'
         agent_screen_run = agent_mode == 'computer' and agent_screen_asked
         # A saved push_screen or app_exchange question's Yes (an approval with no
@@ -2889,21 +2889,16 @@ def _start_agent_run(data, via=None, hooks=None):
                                 _question = None
 
                 # Linux's Agent screen (AutoCua/agent_screen/linux) is made here and
-                # shown in the page (the screen box, then LIVE), but the agent's
-                # tools are not joined to it yet: an agent now would click and type
-                # on the user's own screen. So no agent runs, and the screen stays
-                # on show until Stop.
+                # its first picture shown in the page (the screen box, then LIVE).
+                # The shell and the scan are joined to it so far; the click,
+                # typing, scroll and hotkey tools are not yet, and still act on
+                # the user's own screen.
                 if agent_screen_run and IS_LINUX:
                     import base64
                     from AutoCua.agent_screen.linux.service import agent_screen
                     picture = io.BytesIO()
                     agent_screen().shot().save(picture, "JPEG", quality=72)
                     only_if_current(send_image_to_frontend)(base64.b64encode(picture.getvalue()).decode())
-                    text_push("The Agent screen is up: click LIVE to watch it. No agent works on it yet, "
-                              "so nothing happens there. Stop ends this.")
-                    stop_event.wait()
-                    run_outcome = {"status": "incomplete", "message": "Stopped by user"}
-                    return
 
                 # Computer use → Daisy chain (os "daisy", sent the way Mobile use
                 # sends its device): the phone sub-agents are reachable. This PC,

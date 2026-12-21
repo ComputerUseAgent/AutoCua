@@ -8,7 +8,7 @@ Browser control on Linux, for the web work you do yourself: a quick lookup, read
     <element name="Search with Google or enter address", valuePattern.value="<url>", type="ComboBox" /> (on a Google results page it shows the search terms instead - use the tab title).
     Blank or wrong page: wait 3 seconds and re-scan before re-issuing - a duplicate command means a duplicate tab.
 4. Each next destination: repeat 1 - one command, one new tab. Edit the address bar only when there is no alternative.
-5. Focus: a URL handed to a running Firefox opens the tab but does not raise its window (GNOME focus-stealing prevention). Another app in front in <os_vision>: Alt + Tab to Firefox (open_app on a running browser may open a new empty window instead), or hand the URL with app_script {"app": "Firefox", "value": "setsid -f firefox \"<url>\" >/dev/null 2>&1 && echo opened"}.
+5. Focus: a URL handed to a running Firefox opens the tab but does not raise its window (GNOME focus-stealing prevention). Another app in front in <os_vision>: Alt + Tab to Firefox (gtk-launch on a running browser may open a new empty window instead).
 6. The first click or hotkey ever raises GNOME's screen-share consent dialog once: a human clicks Share. Input is refused while the screen is locked: ask the person to unlock it, never try yourself.
 </launch>
 <on_the_page>

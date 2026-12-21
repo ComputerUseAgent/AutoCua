@@ -79,6 +79,12 @@
             var on = row.dataset.value === side(row.dataset.group);
             row.classList.toggle('selected', on);
             row.setAttribute('aria-checked', on ? 'true' : 'false');
+            // Linux's Agent screen is still being joined to the agent: its row says
+            // (Coming soon) in place of (Beta), and can still be picked.
+            if (row.dataset.value === 'agent_screen' && document.documentElement.dataset.host === 'linux') {
+                var tag = row.querySelector('.pick-beta');
+                if (tag) tag.textContent = '(Coming soon)';
+            }
         });
     }
 
