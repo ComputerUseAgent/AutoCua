@@ -363,6 +363,23 @@ const TOOL_ICON_DEFS = {
     ],
   },
 
+  // The pointer takes hold of a card, carries it over and lets it go.
+  ground_drag: {
+    dur: 2.6,
+    still: 0.3,
+    layers: [
+      {
+        draw: `<rect x="3.5" y="3" width="8" height="8" rx="2" stroke-width="1.6"/>`,
+        frames: `0%,24%{transform:none;opacity:1}56%,84%{transform:${T(8)};opacity:1}92%{transform:${T(8)};opacity:0}93%{transform:none;opacity:0}100%{transform:none;opacity:1}`,
+      },
+      {
+        draw: CURSOR,
+        origin: O(7.5, 7),
+        frames: `0%,12%{transform:${T(0)} scale(1);opacity:1}20%,24%{transform:${T(0)} scale(.86);opacity:1}56%,64%{transform:${T(8)} scale(.86);opacity:1}72%,84%{transform:${T(8)} scale(1);opacity:1}92%{transform:${T(8)} scale(1);opacity:0}93%{transform:${T(0)} scale(1);opacity:0}100%{transform:${T(0)} scale(1);opacity:1}`,
+      },
+    ],
+  },
+
   // Text is typed into a field in steps, with the caret following, then a blink.
   input: {
     dur: 2.6,
@@ -660,6 +677,9 @@ const TOOL_ICON_DEFS = {
   },
 };
 
+// A click at a point of the screenshot is a click.
+TOOL_ICON_DEFS.ground_click = TOOL_ICON_DEFS.click;
+
 const TOOL_ICON_BASE_CSS =
   ".ti{position:relative;display:inline-block;flex-shrink:0}" +
   ".ti>span{position:absolute;inset:0;display:block}" +
@@ -881,6 +901,13 @@ const TOOL_LINES = {
     "Maintaining the press", "Holding it down", "Pressing a bit longer", "Still holding",
     "Counting the hold", "Almost released", "Releasing soon", "Hold complete soon",
   ],
+  ground_drag: [
+    "Dragging", "Grabbing the item", "Holding on to it", "Carrying it over",
+    "Moving it into place", "Dragging to the spot", "Picking it up", "Sliding it across",
+    "Pulling it along", "Taking it there", "Moving it over", "Lining up the drop",
+    "Keeping hold of it", "Setting it down", "Dropping it there", "Shifting it across",
+    "Letting go", "Finding its place", "Almost in place", "Drop done soon",
+  ],
   input: [
     "Typing", "Filling in the field", "Entering text", "Writing the value",
     "Typing your text", "Filling the form", "Adding the details", "Entering the search",
@@ -1000,7 +1027,7 @@ const TOOL_LINES = {
 /* ------------------------------------------------------------------ */
 
 // Every line, by tool name, and the two states' that are not tools (`waiting`, `thinking`).
-const LINES = { ...TOOL_LINES, todo_list: TODO_LIST_LINES, update_todo: UPDATE_TODO_LINES, rewrite_todo: REWRITE_TODO_LINES, waiting: LOADING_LINES, thinking: THINKING_LINES };
+const LINES = { ...TOOL_LINES, ground_click: TOOL_LINES.click, todo_list: TODO_LIST_LINES, update_todo: UPDATE_TODO_LINES, rewrite_todo: REWRITE_TODO_LINES, waiting: LOADING_LINES, thinking: THINKING_LINES };
 const TODO_KIND = { todo_list: "list", update_todo: "update", rewrite_todo: "rewrite" };
 
 // One <style> for every part's CSS, each part's the first time it is used.

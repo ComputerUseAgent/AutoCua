@@ -78,6 +78,10 @@ const OS_PLACEHOLDER: &str = "{current_os}";
 /// description). Live message only, never persisted.
 const CLAUDE_BATCH_REMINDER: &str = "\n\n<critical>This turn must carry the `agent_memory` call AND the action calls that do its \"Doing\" in this one response. `agent_memory` alone is not a step: it has no result, so never end the turn after it.</critical>";
 
+/// The live message's <image> line on the step after a ground_click or ground_drag, which
+/// carries the picture the point was aimed on once more (process_request, `aimed_shot`).
+const TWO_SCREENSHOTS: &str = "\n\n<image>Two annotated screenshots. The FIRST is the previous one, the one your ground_click or ground_drag was aimed on; the SECOND is the page now. Compare the two to see what it really did: it may have landed beside the target. The first is only to look back at: its [id]s are out of date, so act on the second.</image>";
+
 /// The OS this browser runs on, in the prompt's own words: mac, windows or
 /// linux.
 fn current_os() -> &'static str {
@@ -1120,6 +1124,42 @@ impl AgentService {
         Ok(pythonize::pythonize(py, &tabs)?.unbind())
     }
 
+    /// What this request has written so far, for the chat's meta data box (ui/service.py
+    /// _ext_meta): its to-do and its notes, as their files have them, and the data it scraped
+    /// (its indexes, run_indexes).
+    fn meta(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let read = |p: &PathBuf| std::fs::read_to_string(p).unwrap_or_default();
+        let scrapes: Vec<Value> = crate::browser::controller::run_script::service::window::run_indexes()
+            .into_iter()
+            .map(|(id, title)| json!({"id": id, "title": title}))
+            .collect();
+        let meta = json!({
+            "todo": read(&self.controller.todo_tracker.todo_file),
+            "notes": read(&self.controller.scratchpad_service.scratchpad_file),
+            "scrapes": scrapes,
+        });
+        Ok(pythonize::pythonize(py, &meta)?.unbind())
+    }
+
+    /// The data a saved chat scraped, from the folder its history points at: each index as
+    /// `meta` gives it, with when it was stored (`at`, seconds since the epoch). For the
+    /// chats saved before their meta data was (ui/service.py _ext_open).
+    #[staticmethod]
+    fn scrapes_of(py: Python<'_>, tool_responses: Bound<'_, PyList>) -> PyResult<Py<PyAny>> {
+        let mut found: Vec<Value> = Vec::new();
+        if let Some(dir) = seeded_scrapes_dir(&tool_responses) {
+            let folder = dir.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            for n in 1usize.. {
+                let Ok(text) = std::fs::read_to_string(dir.join(format!("{n}.json"))) else { break };
+                let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                let field = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+                let at = chrono::DateTime::parse_from_rfc3339(&field("time")).map_or(0.0, |t| t.timestamp_millis() as f64 / 1000.0);
+                found.push(json!({"id": format!("{folder}/{n}"), "title": field("title"), "at": at}));
+            }
+        }
+        Ok(pythonize::pythonize(py, &found)?.unbind())
+    }
+
     #[getter]
     fn speed(&self) -> &str {
         &self.speed
@@ -1177,6 +1217,10 @@ impl AgentService {
         let mut json_fail_count = 0i32;
         // Consecutive `reasoning`-only steps (a reminder rides on the third).
         let mut reasoning_only_count = 0i32;
+        // The picture the last step aimed a point on (ground_click, ground_drag). It goes out
+        // once more, in front of the next one, so the model sees what its click or drag did.
+        // After any other step the newest picture goes alone.
+        let mut aimed_shot: Option<String> = None;
         let mut final_status = "incomplete".to_string();
         let mut final_message = "Agent stopped before completing the task".to_string();
 
@@ -1407,6 +1451,11 @@ impl AgentService {
                 };
             }
 
+            if !image_sent {
+                // A popup or a scrape read in the page's place: no new picture to hold it against.
+                aimed_shot = None;
+            }
+
             // -- Live context, rebuilt fresh EVERY step ------------------------
             let todo_list = self.read_todo_from_file();
             let scratchpad_content = self.read_scratchpad_from_file();
@@ -1447,7 +1496,10 @@ impl AgentService {
                 let base = format!("<{request_tag}>\n{task}\n</{request_tag}>");
                 let mut msg = format!("{base}\n\n{state_block}\n\n{page_block}");
                 if image_sent {
-                    msg.push_str("\n\n<image>Annotated screenshot with bounding boxes</image>");
+                    msg.push_str(match aimed_shot {
+                        Some(_) => TWO_SCREENSHOTS,
+                        None => "\n\n<image>Annotated screenshot with bounding boxes</image>",
+                    });
                     msg.push_str("\n\n<critical>Pure vision first: decide which element to interact with from the screenshot alone, then refer to <element_tree> for its [id].</critical>");
                 }
                 user_message = msg;
@@ -1576,6 +1628,7 @@ impl AgentService {
                 &mut reasoning_only_count,
                 image_sent,
                 annotated_image_base64.as_deref(),
+                &mut aimed_shot,
                 &mut step_ctx,
                 &mut final_status,
                 &mut final_message,
@@ -1651,6 +1704,7 @@ impl AgentService {
         reasoning_only_count: &mut i32,
         image_sent: bool,
         annotated_image_base64: Option<&str>,
+        aimed_shot: &mut Option<String>,
         step_ctx: &mut Option<StepCtx>,
         final_status: &mut String,
         final_message: &mut String,
@@ -1682,7 +1736,12 @@ impl AgentService {
             .lock()
             .map(|mut st| std::mem::take(&mut st.scrape_shots))
             .unwrap_or_default();
-        let mut shots: Vec<String> = annotated_image_base64.map(str::to_string).into_iter().collect();
+        let before = aimed_shot.take();
+        if before.is_some() {
+            println!("The screenshot the last point was aimed on sent along");
+        }
+        let mut shots: Vec<String> =
+            before.iter().cloned().chain(annotated_image_base64.map(str::to_string)).collect();
         if self.speed != "fast" && !scrape_shots.is_empty() {
             println!("{} screenshot(s) of the scrape read sent to LLM", scrape_shots.len());
             shots.extend(scrape_shots);
@@ -1962,6 +2021,7 @@ impl AgentService {
                 return Ok(Flow::Break);
             }
             *step_number -= 1;
+            *aimed_shot = before; // the same step again: with the same pictures
             return Ok(Flow::Continue);
         }
 
@@ -2147,6 +2207,14 @@ impl AgentService {
             let shots = crate::browser::controller::run_script::service::window::take_shots();
             if let Ok(mut st) = self.state.lock() {
                 st.scrape_shots = shots;
+            }
+            // A point was aimed on this step's picture: kept for the next step (process_request).
+            // H Company's provider puts the last pictures back by itself (past_shots).
+            let aimed = actions_val.iter().any(|a| {
+                matches!(a.get("type").and_then(Value::as_str), Some("ground_click" | "ground_drag"))
+            });
+            if aimed && self.provider_name() != "hcompany" {
+                *aimed_shot = annotated_image_base64.map(str::to_string);
             }
 
             // Check if action was stopped mid-execution — the actions DID

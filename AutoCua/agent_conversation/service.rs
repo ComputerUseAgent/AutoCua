@@ -2319,6 +2319,7 @@ impl ConversationService {
         recording: Option<&Bound<'py, PyAny>>,
         tabs: Option<&Bound<'py, PyAny>>,
         asks: Option<&Bound<'py, PyAny>>,
+        meta: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let existing = self.read_session(py, session_id)?;
         let prior_task = match &existing {
@@ -2377,7 +2378,7 @@ impl ConversationService {
         self.write_session(py, session_id, payload.as_any())?;
         let done_message = payload.as_any().get_item("done_message")?;
         // Reopen-view transcript: this run's request + how it ended (+ its video).
-        self.append_exchange(py, session_id, task, &done_message, status, recording, asks)?;
+        self.append_exchange(py, session_id, task, &done_message, status, recording, asks, meta)?;
 
         // TRUE memory log (debug): render the exact payload the model received.
         if let Some(messages) = last_messages {
@@ -2868,8 +2869,11 @@ impl ConversationService {
     /// is the run's video folder in AutoCua_data/recordings, if it was
     /// recorded: the reopened chat shows that video again. `asks`: the
     /// questions the agent asked in the run (ask_user, user_choice) with the
-    /// answers, so the reopened chat shows them as they were.
-    #[pyo3(name = "_append_exchange", signature = (session_id, task, done_message, status, recording=None, asks=None))]
+    /// answers, so the reopened chat shows them as they were. `meta`: what the
+    /// run wrote (its to-do, its notes, the data it scraped), which the
+    /// extension's chat shows with the turn (ui/service.py _ext_meta).
+    #[pyo3(name = "_append_exchange", signature = (session_id, task, done_message, status, recording=None, asks=None, meta=None))]
+    #[allow(clippy::too_many_arguments)]
     fn append_exchange(
         &self,
         py: Python<'_>,
@@ -2879,6 +2883,7 @@ impl ConversationService {
         status: &Bound<'_, PyAny>,
         recording: Option<&Bound<'_, PyAny>>,
         asks: Option<&Bound<'_, PyAny>>,
+        meta: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
         let items = self.read_exchanges(py, session_id)?;
         let item = PyDict::new(py);
@@ -2894,6 +2899,11 @@ impl ConversationService {
         if let Some(asks) = asks {
             if asks.is_truthy()? {
                 item.set_item("asks", asks)?;
+            }
+        }
+        if let Some(meta) = meta {
+            if meta.is_truthy()? {
+                item.set_item("meta", meta)?;
             }
         }
         items.call_method1("append", (item,))?;
@@ -3075,7 +3085,7 @@ impl ConversationService {
     #[pyo3(signature = (session_id, assistant_messages, tool_responses, status, message, task,
                         last_messages=None, context_tokens=None, context_cap=None, run_pkg=None,
                         agent_mode=None, request_no=None, sub_agent_last_id=None, recording=None,
-                        tabs=None, asks=None))]
+                        tabs=None, asks=None, meta=None))]
     #[allow(clippy::too_many_arguments)]
     fn save_run<'py>(
         &self,
@@ -3096,6 +3106,7 @@ impl ConversationService {
         recording: Option<Bound<'py, PyAny>>,
         tabs: Option<Bound<'py, PyAny>>,
         asks: Option<Bound<'py, PyAny>>,
+        meta: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
         let saved = self.save_run_body(
             py,
@@ -3115,6 +3126,7 @@ impl ConversationService {
             recording.as_ref(),
             tabs.as_ref(),
             asks.as_ref(),
+            meta.as_ref(),
         );
         match saved {
             Ok(done) => Ok(Some(done)),

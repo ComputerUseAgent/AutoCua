@@ -73,8 +73,8 @@ class RefusalError(Exception):
 def screenshots(shot) -> list:
     """The images a step's user message carries, in order. The step passes
     one base64 JPEG (the usual case on every platform) or, from the browser agent,
-    a list of them: the page's screenshot, then the screens a scrape read
-    covered."""
+    a list of them: the screenshot the last step aimed a point on, the page's own,
+    then the screens a scrape read covered."""
     if not shot:
         return []
     if isinstance(shot, (list, tuple)):
