@@ -2162,13 +2162,14 @@ def send_milestone_to_frontend(text):
 
 
 def _parse_todo_md(content):
-    """Parse the agent's todo.md into {objective, tasks:[{text, done}]}.
+    """Parse the agent's todo.md into {objective, tasks:[{n, text, done}]}.
 
     Format written by TaskTrackerService:
         Objective: <goal>
         #1. - [ ] task one
         #2. - [x] task two
-    The "#N." prefix is stripped; "- [x]" => done, "- [ ]" => pending.
+    The "#N." prefix is stripped, its number kept as `n` (a list with none is
+    numbered as it comes); "- [x]" => done, "- [ ]" => pending.
     """
     objective = ""
     tasks = []
@@ -2176,15 +2177,17 @@ def _parse_todo_md(content):
         line = raw.strip()
         if not line:
             continue
+        n = len(tasks) + 1
         if line.startswith('#'):
             dot = line.find('. ')
             if dot != -1 and line[1:dot].isdigit():
+                n = int(line[1:dot])
                 line = line[dot + 2:].strip()
         low = line.lower()
         if low.startswith('- [x]'):
-            tasks.append({"text": line[5:].strip(), "done": True})
+            tasks.append({"n": n, "text": line[5:].strip(), "done": True})
         elif low.startswith('- [ ]'):
-            tasks.append({"text": line[5:].strip(), "done": False})
+            tasks.append({"n": n, "text": line[5:].strip(), "done": False})
         elif low.startswith('objective:'):
             objective = line.split(':', 1)[1].strip()
         elif not tasks and not objective:
@@ -3274,11 +3277,12 @@ def _serve_extension_chats() -> None:
     answered here (idle_bridge_answer). `models`: the panel's provider and
     model menus (_extension_models). `chat`: a task, run as the extension's
     own session (_run_extension_chat), never as an app chat. `key`: an API
-    key typed in at the panel's Insert key, or deleted with its bin
-    (_extension_key). `status`: the panel's look at its task while it runs
-    and once it ended, and its History: the extension's saved chats, and one
-    of them to show again (_extension_status). `stop`: the panel's Stop
-    (_extension_stop). A look every quarter second."""
+    key typed in at the panel's Insert key, or Google's Vertex project and
+    region, or either deleted with its bin (_extension_key). `status`: the
+    panel's look at its task while it runs and once it ended, and its History:
+    the extension's saved chats, and one of them to show again
+    (_extension_status). `stop`: the panel's Stop (_extension_stop). A look
+    every quarter second."""
     from AutoCua.browser.agent import idle_bridge_requests, idle_bridge_answer
     while True:
         try:
@@ -3315,7 +3319,10 @@ def _extension_models():
     (get_llm_providers), `ready` when it can run (its key saved; Ollama needs
     none), `has_key` when a key is saved (the panel's bin), Ollama's
     `online` (the panel's green dot) or not (orange), and the app's current
-    pick, which the panel starts on."""
+    pick, which the panel starts on. Google has two ways in, and either makes
+    it ready: its key, and `vertex`, the project and region of the Settings'
+    GCP Vertex (None when not set), which its "-vertex" models run on; `ready`
+    on each of its models says whether its own way in is saved."""
     keys = read_api_keys()
     try:
         from AutoCua.llm_provider.ollama import service as ollama
@@ -3329,6 +3336,12 @@ def _extension_models():
         entry = dict(p, ready=pid in KEYLESS_PROVIDERS or has_key, has_key=has_key)
         if pid == 'ollama':
             entry['online'] = online
+        if pid == 'google':
+            project = keys.get('VERTEX_PROJECT_ID', '')
+            entry.update(
+                ready=has_key or bool(project),
+                vertex={'project_id': project, 'location': keys.get('VERTEX_LOCATION', '') or 'global'} if project else None,
+                models=[dict(m, ready=bool(project) if m['id'].endswith('-vertex') else has_key) for m in p['models']])
         providers.append(entry)
     sel = read_settings()
     return {"providers": providers, "current": {"provider": sel.get('provider'), "model": sel.get('model')}}
@@ -3338,13 +3351,25 @@ def _extension_key(req):
     """The panel's Insert key: that provider's API key into the .env, one
     line, as the Settings panel's Save does (save_api_key); with `delete`,
     the panel's bin: the key out of it, as the Settings bin does
-    (delete_api_key). ValueError says what is wrong with the request."""
+    (delete_api_key). With `vertex`, Google's project and region in place of
+    its key, as the Settings' GCP Vertex saves them (save_vertex_config).
+    ValueError says what is wrong with the request."""
     env_name = PROVIDER_KEY_MAP.get(req.get("provider"))
     if not env_name:
         raise ValueError("unknown provider")
+    vertex = req.get("vertex")
+    if vertex and req.get("provider") != "google":
+        raise ValueError("only Google has Vertex")
     if req.get("delete") is True:
-        set_env({env_name: ''})
+        set_env({'VERTEX_PROJECT_ID': '', 'VERTEX_LOCATION': ''} if vertex else {env_name: ''})
         return {"status": "deleted"}
+    if vertex:
+        project = str(vertex.get("project_id") or "").strip()
+        if not project:
+            raise ValueError("the project ID is empty")
+        set_env({'VERTEX_PROJECT_ID': project,
+                 'VERTEX_LOCATION': str(vertex.get("location") or "").strip() or 'global'})
+        return {"status": "saved"}
     key = str(req.get("key") or "").strip()
     if not key:
         raise ValueError("the key is empty")
@@ -3373,7 +3398,7 @@ _ext_lock = threading.Lock()
 _ext_thread = None
 # The extension's tasks, numbered as they start: a session's task carries its
 # number in its "run" ({seq, running, task, stop, stopped, outcome, tools,
-# tool_n, memory, compressing}), and the panel takes only its own task's
+# tool_n, memory, compressing, meta}), and the panel takes only its own task's
 # ending. _ext_current is the session of the task running now, or of the last
 # one.
 _ext_seq = 0
@@ -3437,7 +3462,7 @@ def _run_extension_chat(req, answer) -> None:
         run = {"seq": _ext_seq, "running": True, "task": task,
                "stop": threading.Event(), "stopped": False, "outcome": None,
                "tools": [], "tool_n": 0, "memory": None, "compressing": False,
-               "turn": len((saved or {}).get("exchanges") or [])}
+               "meta": None, "turn": len((saved or {}).get("exchanges") or [])}
         _ext_sessions[sid]["run"] = run
         _ext_current = sid
         _ext_thread = threading.Thread(
@@ -3477,13 +3502,17 @@ def _extension_status(req):
     its token meter too,
     for the ring under the panel's chat box (`memory`: {used, cap}, the size
     of the context its model calls sent, against the fixed budget, and
-    `compressing` while a memory compression runs).
+    `compressing` while a memory compression runs), and what it wrote so far,
+    for its meta data box (`meta`, _ext_meta).
 
     And the panel's History: with `history`, the extension's saved chats
     (_ext_chats); with `open`, the one its session_id names, to show again
     (_ext_open); with `download`, that one written to the Downloads folder
-    (_ext_download). A store that cannot be read is a ValueError, said to the
-    panel."""
+    (_ext_download). With `scrape`: one piece of scraped data, for its preview
+    in the meta data box (_ext_scrape). A store that cannot be read is a
+    ValueError, said to the panel."""
+    if req.get("scrape"):
+        return _ext_scrape(req.get("scrape"))
     if req.get("download"):
         return _ext_download(req.get("session_id"))
     if req.get("history") or req.get("open"):
@@ -3503,7 +3532,7 @@ def _extension_status(req):
             return {"running": True, "session_id": _ext_current, "seq": run["seq"],
                     "task": run["task"], "stopping": run["stopped"], "tools": run["tools"],
                     "memory": run["memory"], "compressing": run["compressing"],
-                    "turn": run["turn"]}
+                    "meta": run["meta"], "turn": run["turn"]}
         run = (_ext_sessions.get(sid) or {}).get("run")
         if not run:
             return {"running": False, "seq": 0, "outcome": None}
@@ -3512,10 +3541,53 @@ def _extension_status(req):
         alive = run["running"] and sid == _ext_current and _ext_running()
         if alive:
             return {"running": True, "seq": run["seq"], "outcome": None, "tools": run["tools"],
-                    "memory": run["memory"], "compressing": run["compressing"]}
+                    "memory": run["memory"], "compressing": run["compressing"], "meta": run["meta"]}
         outcome = run["outcome"] or {"status": "error",
                                      "html": md_render("Error: the task ended with no answer")}
-        return {"running": False, "seq": run["seq"], "outcome": outcome, "memory": run["memory"]}
+        return {"running": False, "seq": run["seq"], "outcome": outcome, "memory": run["memory"],
+                "meta": run["meta"]}
+
+
+# The reason rewrite_todo leaves at a line's end: the agent's own.
+_TODO_WHY = re.compile(r' \(why: .*\)$')
+
+
+def _ext_meta(wrote):
+    """What a task wrote (`wrote`: the agent's `meta`, saved with the chat's
+    turn), as the panel's meta data box draws it (meta_data.js): its to-do,
+    each line with its number, whether it is done, what it is and what proves
+    it (a line says "what: proof"); its notes; and the data it scraped, each
+    with its id, its name and its title. None when it wrote nothing."""
+    if not isinstance(wrote, dict):
+        return None
+    todo = []
+    for t in _parse_todo_md(wrote.get("todo"))["tasks"]:
+        line = _TODO_WHY.sub("", t["text"])
+        what, _, proof = line.partition(": ")
+        if what.count("**") % 2 or what.count("`") % 2:
+            what, proof = line, ""  # the colon is inside bold or code
+        todo.append({"n": t["n"], "done": t["done"],
+                     "text": md_render_inline(what), "proof": md_render_inline(proof)})
+    meta = {"todo": todo, "notes": md_render_notes(wrote.get("notes")),
+            "scrapes": [{"id": s["id"], "name": f"scrape{s['id'].rpartition('/')[2]}.txt",
+                         "title": s.get("title") or ""} for s in wrote.get("scrapes") or []]}
+    return meta if any(meta.values()) else None
+
+
+def _ext_scrape(scrape):
+    """The preview of one piece of scraped data (its id, "<folder>/<n>": the
+    file AutoCua_data/scrapes/<folder>/<n>.json): what was scraped, as JSON
+    laid out over lines, or as the text it is. A ValueError is said to the
+    panel."""
+    at = re.fullmatch(r"([\w-]+)/(\d+)", str(scrape))
+    try:
+        path = data_root() / "scrapes" / at[1] / f"{at[2]}.json"
+        value = json.loads(path.read_text(encoding="utf-8"))["value"]
+    except (OSError, ValueError, TypeError, KeyError):
+        raise ValueError("the data is gone")
+    if isinstance(value, str):
+        return {"text": value, "json": False}
+    return {"text": json.dumps(value, indent=2, ensure_ascii=False), "json": True}
 
 
 def _ext_chats():
@@ -3566,6 +3638,9 @@ def _ext_open(sid):
     reply yet), and its token meter as it was left. None for no such chat,
     or one of the app's.
 
+    Each turn has what its task wrote (`meta`, _ext_meta); one saved before
+    that was has the data it scraped alone, which its files still hold.
+
     A chat whose last task ended on a question (`waiting`) has it on that
     turn (`ask`, as the status of a task that ends on one gives it: the
     question and its options in HTML), so the panel asks it again and the
@@ -3575,13 +3650,26 @@ def _ext_open(sid):
     if not data:
         return None
     exchanges = data.get("exchanges") or []
+    stored = []
+    if any(isinstance(x, dict) and "meta" not in x for x in exchanges):
+        try:
+            from AutoCua.browser.agent import AgentService
+            history = conversation._read_session(sid) or {}
+            stored = AgentService.scrapes_of(history.get("tool_responses") or [])
+        except Exception:
+            debug_exception("extension scraped data")
     turns = []
+    before = 0
     for x in exchanges:
         if not isinstance(x, dict):
             continue
         status = str(x.get("status") or "success")
+        at = x.get("at") or 0  # when it ended: what was scraped since the one before is its own
+        wrote = x.get("meta") or {"scrapes": [s for s in stored if before < s["at"] <= at]}
+        before = at
         turns.append({"task": str(x.get("task") or ""), "status": status,
-                      "html": md_render(_ext_reply(status, _ext_said(x.get("done_message"))))})
+                      "html": md_render(_ext_reply(status, _ext_said(x.get("done_message")))),
+                      "meta": _ext_meta(wrote)})
     last = exchanges[-1] if exchanges and isinstance(exchanges[-1], dict) else None
     if turns and last and turns[-1]["status"] == "waiting":
         asks = [a for a in (last.get("asks") or []) if isinstance(a, dict)]
@@ -3599,7 +3687,7 @@ def _ext_open(sid):
             # (the question it ended on, if any, is answered by this one)
             if turns:
                 turns[-1].pop("ask", None)
-            turns.append({"task": run["task"], "status": "running", "html": ""})
+            turns.append({"task": run["task"], "status": "running", "html": "", "meta": run["meta"]})
     # The meter as the app's reopen gives it (get_chat): 0 for a cap never
     # saved, which the ring takes as its fixed budget.
     return {"id": data["id"], "title": data.get("name") or "New chat", "turns": turns,
@@ -3628,7 +3716,7 @@ def _extension_stop(req):
 # app copies into the task's own `run` for the panel's `status`. Its other
 # lines are the agent's prints, passed on.
 _EXT_MARK = "\x1eAUTOCUA_PANEL_RUN "
-_EXT_STREAMED = ("tools", "tool_n", "memory", "compressing", "outcome")
+_EXT_STREAMED = ("tools", "tool_n", "memory", "compressing", "meta", "outcome")
 
 
 def _ext_session_child(sid, provider, model, task, speed, run, prior, context, thinking) -> None:
@@ -3760,7 +3848,7 @@ def _run_panel_task():
     threading.Thread(target=until_stop, daemon=True).start()
     _set_thinking(job["provider"], job["model"], job.get("thinking"))
     run = Run(running=True, task=job["task"], stop=stop, stopped=False, outcome=None,
-              tools=[], tool_n=0, memory=None, compressing=False)
+              tools=[], tool_n=0, memory=None, compressing=False, meta=None)
     _ext_session_run(job["sid"], job["provider"], job["model"], job["task"], job["speed"],
                      run, job.get("prior"), job.get("context") or 0)
 
@@ -3827,6 +3915,27 @@ def _ext_session_run(sid, provider, model, task, speed, run, prior, context) -> 
             run["tools"] = (run["tools"] + [{"n": run["tool_n"], "name": name}])[-8:]
 
     agent = None
+    wrote = None
+    over = threading.Event()
+
+    def meta(last=False):
+        # What the task has written so far, for the panel's meta data box: its
+        # to-do, its notes and the data it scraped. Said when it changed, and
+        # once more at the end.
+        nonlocal wrote
+        try:
+            now = agent.meta()
+            if last or now != wrote:
+                wrote = now
+                run["meta"] = _ext_meta(now)
+        except Exception:
+            debug_exception("extension meta data")
+
+    def watch_meta():
+        # A look three times a second, as the app's to-do has (monitor_todo).
+        while not over.wait(0.3):
+            meta()
+
     # The panel's ending when the task gives none of its own (a panic in the
     # agent is no Exception, below): an error, never a "Done.".
     outcome = {"status": "error", "message": "the task ended with no answer"}
@@ -3851,7 +3960,14 @@ def _ext_session_run(sid, provider, model, task, speed, run, prior, context) -> 
             token_callback=tokens,
         )
         data_extraction.chat_id = sid
-        outcome = agent.process_request(task)
+        watcher = threading.Thread(target=watch_meta, daemon=True)
+        watcher.start()
+        try:
+            outcome = agent.process_request(task)
+        finally:
+            over.set()
+            watcher.join()
+            meta(last=True)
         if not isinstance(outcome, dict):
             outcome = {"status": "success", "message": ""}
         if left:
@@ -3887,6 +4003,8 @@ def _ext_session_run(sid, provider, model, task, speed, run, prior, context) -> 
                 # the question it ended on, which the chat asks again (_ext_open)
                 asks=([{"question": asked[-1]["question"], "options": asked[-1]["options"], "answer": None}]
                       if outcome.get("status") == "waiting" and asked else None),
+                # what it wrote, which the chat shows with this turn (_ext_open)
+                meta=wrote,
             )
         except Exception:
             debug_exception("extension chat save")
