@@ -95,6 +95,17 @@ const label = () => {
   paintThink(false);
 };
 
+// Google's models are in pairs, one on its API key and one on Vertex ("gemini-4-argon",
+// "gemini-4-argon-vertex"), each `ready` when its own is saved: the model `id`, or with
+// `half` ("api", "vertex") its twin on that one, and the other of the two while only that
+// one can run. Any other provider's model as it is.
+const paired = (p, id, half) => {
+  if (!id || !p?.models || !("vertex" in p)) return id;
+  const api = id.replace(/-vertex$/, "");
+  const twins = { api, vertex: `${api}-vertex` };
+  return [twins[half] || id, twins.api, twins.vertex].find((x) => p.models.some((m) => m.id === x && m.ready)) || id;
+};
+
 // The app's lists; `changed` when they differ from the ones the panel had.
 const loadModels = async () => {
   const r = await ask({ type: "models" });
@@ -106,6 +117,7 @@ const loadModels = async () => {
     localStorage.setItem("models", JSON.stringify(r.result));
     // Until a pick is made here, the panel follows the app's.
     if (!localStorage.getItem("pick") && r.result.current?.provider) pick = r.result.current;
+    if (pick) pick = { ...pick, model: paired(providers.find((x) => x.id === pick.provider), pick.model) };
   }
   label();
   return { ...r, changed };
@@ -119,8 +131,24 @@ const row = (text, { on, add, bin, dot, title } = {}) => {
   b.append(Object.assign(document.createElement("span"), { textContent: text }));
   if (dot) b.append(Object.assign(document.createElement("span"), { className: `dot ${dot}` }));
   if (add) b.append(Object.assign(document.createElement("span"), { className: "add", textContent: "Insert key" }));
-  if (bin) b.append(Object.assign(document.createElement("span"), { className: "bin", title: "Delete the key", innerHTML: TRASH }));
+  if (bin) b.append(binOf("Delete the key"));
   return b;
+};
+const binOf = (title) => Object.assign(document.createElement("span"), { className: "bin", title, innerHTML: TRASH });
+
+// Google's button in two halves (owner), where the others have Insert key or the bin: API,
+// its key, and Vertex, its region and project ID on Google Cloud, each with a bin once it
+// is saved. In its box (keyBox) they are the switch between the two: `at`, the one shown.
+const halvesOf = (p, at) => {
+  const two = make("span", "halves");
+  for (const [half, name, saved] of [["api", "API", p.has_key], ["vertex", "Vertex", p.vertex]]) {
+    const h = make(at ? "button" : "span", "half" + (half === at ? " on" : ""), { textContent: name });
+    h.dataset.half = half;
+    if (at) h.type = "button";
+    else if (saved) h.append(binOf(half === "api" ? "Delete the key" : "Delete the region and project ID"));
+    two.append(h);
+  }
+  return two;
 };
 
 // The ⋯ menu of a chat in History (openChatMenu), open or null.
@@ -153,8 +181,8 @@ const openMenu = (menu, fill) => {
   });
 };
 
-const choose = (p) => {
-  pick = { provider: p.id, model: pick?.provider === p.id ? pick.model : null };
+const choose = (p, half) => {
+  pick = { provider: p.id, model: paired(p, pick?.provider === p.id ? pick.model : null, half) };
   save();
   label();
   closeMenus();
@@ -162,44 +190,74 @@ const choose = (p) => {
 
 // Insert key: the row becomes a box for that provider's API key. Save (or Enter)
 // hands it to the app, which writes it into its .env as its Settings' Save does;
-// the provider is then ready, and picked.
-const keyBox = (b, p) => {
-  const box = Object.assign(document.createElement("div"), { className: "item edit" });
-  const input = Object.assign(document.createElement("input"), { type: "password", placeholder: "Paste the API key", autocomplete: "off", spellcheck: false });
-  const go = Object.assign(document.createElement("button"), { type: "button", className: "save", textContent: "Save", disabled: true });
-  box.append(Object.assign(document.createElement("span"), { textContent: p.name }), input, go);
+// the provider is then ready, and picked. Google's box has its two halves on top, on
+// `half`: the key, or the region and project ID, saved as the Settings' GCP Vertex does.
+const keyBox = (b, p, half) => {
+  const field = (props) => make("input", "", { type: "text", autocomplete: "off", spellcheck: false, ...props });
+  const under = (name, ...parts) => { // a line of Google's box, its name on its left
+    const l = make("label", "field");
+    if (name) l.append(make("span", "", { textContent: name }));
+    l.append(...parts);
+    return l;
+  };
+  const box = make("div", "item edit" + (half ? " two" : ""));
+  const name = make("span", "", { textContent: p.name });
+  const key = field({ type: "password", placeholder: "Paste the API key" });
+  const region = field({ value: p.vertex?.location || "global", placeholder: "global" });
+  const project = field({ value: p.vertex?.project_id || "", placeholder: "my-gcp-project" });
+  const go = make("button", "save", { type: "button", textContent: "Save" });
+  const needed = () => (half === "vertex" ? project : key); // what Save waits for
+  const ready = () => { go.disabled = !needed().value.trim(); };
+  const draw = () => {
+    if (!half) box.replaceChildren(name, key, go);
+    else if (half === "api") box.replaceChildren(name, halvesOf(p, half), under("", key, go));
+    else box.replaceChildren(name, halvesOf(p, half), under("Region", region), under("Project ID", project, go));
+    ready();
+    needed().focus();
+  };
   b.replaceWith(box);
-  input.focus();
+  draw();
   let err = null;
-  input.addEventListener("input", () => { go.disabled = !input.value.trim(); });
-  input.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter") return;
+  let saving = false;
+  box.addEventListener("input", ready);
+  box.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.target.tagName !== "INPUT") return;
     e.preventDefault();
     if (!go.disabled) go.click();
   });
+  box.addEventListener("click", (e) => {
+    const h = e.target.closest(".half");
+    if (!h || saving || h.dataset.half === half) return;
+    half = h.dataset.half;
+    if (err) err.remove();
+    err = null;
+    draw();
+  });
   go.addEventListener("click", async () => {
-    const key = input.value.trim();
-    if (!key) return;
-    go.disabled = input.disabled = true;
-    const r = await ask({ type: "key", provider: p.id, key });
+    if (saving || !needed().value.trim()) return;
+    saving = true;
+    for (const x of [key, region, project, go]) x.disabled = true;
+    const r = await ask({ type: "key", provider: p.id, ...(half === "vertex" ? { vertex: { location: region.value.trim(), project_id: project.value.trim() } } : { key: key.value.trim() }) });
     if (!r.ok) {
-      go.disabled = input.disabled = false;
-      input.focus();
+      saving = false;
+      for (const x of [key, region, project, go]) x.disabled = false;
+      needed().focus();
       if (!err) box.after((err = line("")));
       err.textContent = `Not saved: ${r.error}`;
       return;
     }
-    input.value = "";
+    key.value = "";
     await loadModels();
-    choose(providers.find((x) => x.id === p.id) || p);
+    choose(providers.find((x) => x.id === p.id) || p, half);
   });
 };
 
 // The bin: the app takes that provider's key out of its .env, as the bin in its
-// Settings does. The menu stays open, the row with Insert key again.
-const dropKey = async (b, p) => {
+// Settings does, or, of Google's two halves, what `half` has saved. The menu stays open,
+// the row with Insert key again.
+const dropKey = async (b, p, half) => {
   b.disabled = true;
-  const r = await ask({ type: "key", provider: p.id, delete: true });
+  const r = await ask({ type: "key", provider: p.id, delete: true, vertex: half === "vertex" ? {} : null });
   b.disabled = false;
   if (!r.ok) {
     let n = b.nextElementSibling;
@@ -212,19 +270,24 @@ const dropKey = async (b, p) => {
   if (!menu.hidden && !menu.querySelector(".edit")) fillProviders(menu);
 };
 
-// Every provider: one with no key saved has Insert key, one with a key a bin.
+// Every provider: one with no key saved has Insert key, one with a key a bin; Google has
+// its two halves.
 const fillProviders = (menu) => menu.replaceChildren(...providers.map((p) => {
+  const two = "vertex" in p;
   const b = row(p.name, {
     on: p.id === pick?.provider,
-    add: !p.ready,
-    bin: !!p.has_key,
+    add: !two && !p.ready,
+    bin: !two && !!p.has_key,
     dot: p.id === "ollama" ? (p.online ? "online" : "offline") : "",
     title: p.id === "ollama" ? (p.online ? "Ollama is online" : "Ollama is offline") : "",
   });
+  if (two) b.append(halvesOf(p));
   b.addEventListener("click", (e) => {
-    if (e.target.closest(".bin")) dropKey(b, p);
+    const half = e.target.closest(".half")?.dataset.half;
+    if (e.target.closest(".bin")) dropKey(b, p, half);
+    else if (half) keyBox(b, p, half);
     else if (p.ready) choose(p);
-    else keyBox(b, p);
+    else keyBox(b, p, two ? "api" : undefined);
   });
   return b;
 }));
@@ -234,7 +297,9 @@ const fillModels = (menu) => {
   const p = providers.find((x) => x.id === pick?.provider);
   if (!p) return menu.replaceChildren(line("Pick an AI provider first."));
   if (!p.models.length) return menu.replaceChildren(line("No models."));
-  menu.replaceChildren(...p.models.map((m) => {
+  // Google's: those whose half is saved, while one is.
+  const can = p.models.filter((m) => m.ready !== false);
+  menu.replaceChildren(...(can.length ? can : p.models).map((m) => {
     const b = row(m.display_name, { on: m.id === pick.model });
     b.addEventListener("click", () => {
       pick = { provider: p.id, model: m.id };
@@ -587,6 +652,44 @@ const reveal = (box, from) => {
   c.animate([{ transform: `translateY(${from - to}px)` }, { transform: "none" }], { duration: SLIDE_MS, easing: EASE }).finished.then(end, end);
 };
 
+// A change that makes the chat taller or shorter (its meta data, below), its lines sliding:
+// a chat at its end stays there; `into`, opened by a click, comes into sight, its top first.
+const moveChat = (change, also = [], into = null) => {
+  const atEnd = endOf() - messages.scrollTop < 4;
+  glide(() => {
+    change();
+    if (!into) {
+      if (atEnd) messages.scrollTop = endOf();
+      return;
+    }
+    const view = messages.getBoundingClientRect();
+    const r = into.getBoundingClientRect();
+    const under = r.bottom + 14 - view.bottom;
+    if (under > 0) messages.scrollTop += Math.min(under, r.top - view.top - 14);
+  }, also);
+};
+
+// The meta data (meta_data.js): what a turn's task wrote, its to-do, its notes and the data
+// it scraped, in the turn, over its reply. While the task runs its box is over the head,
+// from the first thing it writes (`wrote`: what the box shows, the app's `meta` at a look),
+// and it stays there, also in a chat opened from History (metaOf).
+const newMeta = (live) => window.MetaData.create({ live, move: moveChat, load: (id) => ask({ type: "status", scrape: id }) });
+const metaIn = (mine, meta) => {
+  const wrote = JSON.stringify(meta || null);
+  if (!meta || wrote === mine.wrote) return;
+  mine.wrote = wrote;
+  if (mine.meta) return mine.meta.paint(meta);
+  mine.meta = newMeta(true);
+  mine.meta.paint(meta);
+  moveChat(() => messages.insertBefore(mine.meta.box, sphere ? sphere.row : null));
+};
+const metaOf = (meta) => {
+  if (!meta) return [];
+  const m = newMeta(false);
+  m.paint(meta);
+  return [m.box];
+};
+
 // The chat scrolled to its end, or to the top of `x` when that would be out of sight.
 const toEnd = (x) => {
   messages.scrollTop = endOf();
@@ -874,9 +977,10 @@ const note = (t) => {
 // message waits first while a task let go of is still ending, afterDying); `gone`: let go
 // of (letGo); `ended`: the app never started it; `stopTries`: its Stop asked for again
 // (sendStop). A message's bubble (`bubble`) and what the box gets back if it is taken
-// back before it went (`back`, unsend).
+// back before it went (`back`, unsend). Its meta data's box (`meta`) and what it shows
+// (`wrote`), metaIn.
 let run = null;
-const newRun = (fields) => ({ sid: null, seq: 0, no: chatNo, stopping: false, fails: 0, timer: null, draft: "", toolN: 0, toolQ: [], toolTimer: null, held: 0, sent: false, gone: false, ended: false, stopTries: 0, bubble: null, back: "", ...fields });
+const newRun = (fields) => ({ sid: null, seq: 0, no: chatNo, stopping: false, fails: 0, timer: null, draft: "", toolN: 0, toolQ: [], toolTimer: null, held: 0, sent: false, gone: false, ended: false, stopTries: 0, bubble: null, back: "", meta: null, wrote: "", ...fields });
 
 // The box locked, as the app's when its run starts (chat_input.js beginRun): it keeps
 // its size, the text is read-only, the Model button dims, the picker holds still, and the
@@ -924,6 +1028,7 @@ const finish = (mine, s) => {
   const outcome = s && s.seq === mine.seq ? s.outcome : null;
   if (mine.no === chatNo) {
     gauge(outcome ? s.memory : null, false); // a compression's breathing ends, as the app's restoreIdle ends it
+    if (outcome) metaIn(mine, s.meta);
     if (outcome?.status === "waiting") askIn(outcome.ask || { question: outcome.html });
     else {
       if (outcome) replied(outcome);
@@ -966,7 +1071,10 @@ const look = async (mine) => {
   mine.fails = 0;
   if (s.running && s.seq === mine.seq) {
     feed(mine, s.tools);
-    if (mine.no === chatNo) gauge(s.memory, s.compressing);
+    if (mine.no === chatNo) {
+      gauge(s.memory, s.compressing);
+      metaIn(mine, s.meta);
+    }
     if (mine.stopping) sendStop(mine);
     mine.timer = setTimeout(() => look(mine), LOOK_MS);
     return;
@@ -1212,11 +1320,12 @@ $("history").addEventListener("click", () => {
 });
 
 // A chat's saved turns (_ext_open), as the chat showed them: each message sent in it on
-// the right with the reply it got on the left, as at that task's end. Its task running
-// now has its message only (no reply yet), and so has its last one when the question it
-// ended on is asked again (`asking`, showChat).
+// the right, what its task wrote (metaOf) and the reply it got on the left, as at that
+// task's end. Its task running now has no reply yet, and so has its last one when the
+// question it ended on is asked again (`asking`, showChat).
 const turnsOf = (turns, asking = false) => (Array.isArray(turns) ? turns : []).flatMap((t, i, all) => [
   make("div", "msg me", { textContent: String(t.task) }),
+  ...metaOf(t.meta),
   ...(t.status === "running" || (asking && i === all.length - 1) ? []
     : [make("div", "msg ai md" + (["success", "waiting"].includes(t.status) ? "" : " ended"), { innerHTML: String(t.html || "") })]),
 ]);
@@ -1375,6 +1484,7 @@ const adopt = async () => {
   const mine = (run = newRun({ sid: s.session_id, seq: s.seq, no, draft: text.value, toolN: Math.max(0, last - 1), sent: true }));
   text.value = "";
   lockBox();
+  metaIn(mine, s.meta);
   feed(mine, s.tools);
   if (!sphere.box.classList.contains("on")) {
     showTool({ name: last ? THINKING : LOADING });

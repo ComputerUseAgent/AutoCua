@@ -74,7 +74,7 @@ def _bind_service():
                                              MAIN_TOOL_NAMES, MAIN_TOOL_NAMES_FAST, MAIN_TOOL_NAMES_CLAUDE,
                                              MAIN_ACTION_DEFAULTS, MAIN_ACTION_DEFAULTS_FAST,
                                              MAIN_ACTION_DEFAULTS_CLAUDE,
-                                             MAIN_REASONING_FIELDS, MAIN_NOTES_FIELDS_FAST,
+                                             MAIN_REASONING_FIELDS,
                                              CLAUDE_REASONING_FIELDS, NOTE_TOOLS,
                                              SCREEN_TOOLS, AGENT_SCREEN_TOOLS)
     from ..memory_compression.controller import CompressionController
@@ -102,7 +102,7 @@ def _bind_windows():
                                                  MAIN_TOOL_NAMES, MAIN_TOOL_NAMES_FAST, MAIN_TOOL_NAMES_CLAUDE,
                                                  MAIN_ACTION_DEFAULTS, MAIN_ACTION_DEFAULTS_FAST,
                                                  MAIN_ACTION_DEFAULTS_CLAUDE,
-                                                 MAIN_REASONING_FIELDS, MAIN_NOTES_FIELDS_FAST,
+                                                 MAIN_REASONING_FIELDS,
                                                  CLAUDE_REASONING_FIELDS, NOTE_TOOLS,
                                                  SCREEN_TOOLS, AGENT_SCREEN_TOOLS)
     from ..memory_compression.controller import CompressionController
@@ -128,7 +128,7 @@ def _bind_linux():
                                                MAIN_TOOL_NAMES, MAIN_TOOL_NAMES_FAST, MAIN_TOOL_NAMES_CLAUDE,
                                                MAIN_ACTION_DEFAULTS, MAIN_ACTION_DEFAULTS_FAST,
                                                MAIN_ACTION_DEFAULTS_CLAUDE,
-                                               MAIN_REASONING_FIELDS, MAIN_NOTES_FIELDS_FAST,
+                                               MAIN_REASONING_FIELDS,
                                                CLAUDE_REASONING_FIELDS, NOTE_TOOLS,
                                                SCREEN_TOOLS)
     AGENT_SCREEN_TOOLS = ()          # The Linux Agent screen has no tools of its own

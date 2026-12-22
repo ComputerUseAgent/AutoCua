@@ -13,6 +13,8 @@
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android%20%7C%20Chrome-6c757d)](https://github.com/ComputerUseAgent/AutoCua/blob/main/README.md#requirements-and-setup)
 [![License](https://img.shields.io/badge/license-MIT-31a24c)](https://github.com/ComputerUseAgent/AutoCua/blob/main/LICENSE)
 
+<a href="https://trendshift.io/repositories/303619?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-303619" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/303619/daily?language=Rust" alt="ComputerUseAgent%2FAutoCua | Trendshift" width="250" height="55"/></a>
+
 <table><tr><td>
 
 ```bash

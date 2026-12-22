@@ -95,7 +95,7 @@ const MODIFIERS: &[(&[&str], &str, &str, i64, u8)] = &[
 ];
 
 /// One key as Chrome wants it.
-struct Key {
+pub(crate) struct Key {
     key: String,
     code: String,
     vk: i64,
@@ -106,7 +106,7 @@ struct Key {
 
 /// A name from the combo to a key: a whole-word key, a modifier, or any
 /// single character standing for itself.
-fn resolve(name: &str) -> Option<Key> {
+pub(crate) fn resolve(name: &str) -> Option<Key> {
     if let Some((_, key, code, vk, text)) = NAMED.iter().find(|(a, ..)| a.contains(&name)) {
         return Some(Key {
             key: key.to_string(),
@@ -192,7 +192,7 @@ fn edit_command(key: &str, held: u8) -> Option<&'static str> {
 }
 
 /// One key event, carrying the modifiers held at that moment.
-fn event(cdp: &mut Cdp, sess: &str, kind: &str, k: &Key, held: u8) -> Result<(), CdpFail> {
+pub(crate) fn event(cdp: &mut Cdp, sess: &str, kind: &str, k: &Key, held: u8) -> Result<(), CdpFail> {
     // A held shift makes a letter its capital, as on a real keyboard.
     let shifted = held & SHIFT != 0 && k.key.len() == 1 && k.key.chars().all(|c| c.is_ascii_lowercase());
     let key = if shifted { k.key.to_ascii_uppercase() } else { k.key.clone() };

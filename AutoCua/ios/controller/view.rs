@@ -1,8 +1,8 @@
 //! The view: the iPhone agent's router. One model step's actions (click,
 //! ground_click, ground_scroll, input, scroll, open_app, wait, web, shell,
-//! vault, video_player, todo_list, update_todo, scratchpad, done) go, in
-//! order, to the controller service, the tools, the todo list, the
-//! scratchpad and the vault, and what they did comes back as one reply.
+//! vault, video_player, todo_list, update_todo, rewrite_todo, scratchpad,
+//! done) go, in order, to the controller service, the tools, the todo list,
+//! the scratchpad and the vault, and what they did comes back as one reply.
 //!
 //! The Rust copy of controller/view.py. Python imports it under its old
 //! dotted name, AutoCua.ios.controller.view (controller/__init__.py points
@@ -688,6 +688,21 @@ fn update_todo<'py>(slf: &Obj<'py>, action_item: &Obj<'py>, results: &Bound<'py,
     Ok(None)
 }
 
+fn rewrite_todo<'py>(slf: &Obj<'py>, action_item: &Obj<'py>, results: &Bound<'py, PyList>) -> Step<'py> {
+    let py = slf.py();
+    // The tracker finds the line by its number and says what it did, or why
+    // it did not.
+    let fields = (get(action_item, "line")?, get(action_item, "value")?, get(action_item, "reason")?);
+    let told = slf.getattr("task_tracker")?.call_method1("rewrite_task", fields)?;
+    let (success, message) = told.extract::<(bool, String)>()?;
+    results.append(display!(py, {
+        "status": if success { "success" } else { "error" },
+        "action": if success { "todo_rewritten" } else { "todo_rewrite_failed" },
+        "message": &message,
+    }))?;
+    Ok(None)
+}
+
 fn scratchpad<'py>(slf: &Obj<'py>, action_item: &Obj<'py>, results: &Bound<'py, PyList>) -> Step<'py> {
     let py = slf.py();
     let scratchpad_value = get(action_item, "value")?;
@@ -787,6 +802,8 @@ fn route<'py>(slf: &Obj<'py>, action_data: &Obj<'py>) -> PyResult<Obj<'py>> {
             todo_list(slf, item, &results)?
         } else if action_type.eq("update_todo")? {
             update_todo(slf, item, &results)?
+        } else if action_type.eq("rewrite_todo")? {
+            rewrite_todo(slf, item, &results)?
         } else if action_type.eq("scratchpad")? {
             scratchpad(slf, item, &results)?
         } else if action_type.eq("done")? {

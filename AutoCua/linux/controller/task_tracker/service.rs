@@ -1,7 +1,7 @@
 //! The todo list, the Linux agent's tasks: numbered #1., #2., ... in
 //! linux/scratchpad/todo/todo.md. The controller's todo actions
-//! (linux/controller/view.py) write it and mark a task done, and the agent
-//! shows it back to itself every step.
+//! (linux/controller/view.py) write it, mark a task done and replace a line,
+//! and the agent shows it back to itself every step.
 //!
 //! The Rust copy of task_tracker/service.py. Python imports it under its old
 //! dotted name, AutoCua.linux.controller.task_tracker.service
@@ -122,14 +122,10 @@ impl TaskTrackerService {
 
         for line in lines.try_iter()? {
             let line = line?;
-            // Check if line is a task (starts with - [ ] or - [x])
-            let stripped = line.call_method0("strip")?;
-            if stripped.call_method1("startswith", ("- [ ]",))?.is_truthy()?
-                || stripped.call_method1("startswith", ("- [x]",))?.is_truthy()?
-            {
+            // Check if line is a task (starts with - [ ] or - [x], see task_body)
+            if let Some(task) = task_body(&line.extract::<String>()?) {
                 // Add number prefix
-                let number = task_number.into_pyobject(py)?.into_any();
-                numbered_lines.append(fstring(py, &[&text(py, "#"), &number, &text(py, ". "), &stripped])?)?;
+                numbered_lines.append(format!("#{task_number}. {task}"))?;
                 task_number += 1;
             } else {
                 // Keep non-task lines as-is (like Objective:)
@@ -186,8 +182,9 @@ impl TaskTrackerService {
                 // Check if line starts with the task number (e.g., "#1. - [ ]")
                 let startswith = line.call_method0("strip")?.getattr("startswith")?;
                 if startswith.call1((fstring(py, &[&text(py, "#"), &task_num, &text(py, ".")])?,))?.is_truthy()? {
-                    // Check if already marked complete
-                    if line.contains("- [x]")? {
+                    // Check if already marked complete: its own box, not a
+                    // "- [x]" somewhere in its text
+                    if task_body(&line.extract::<String>()?).is_some_and(|task| task.starts_with("- [x]")) {
                         log(&module, "info", || {
                             fstring(py, &[&text(py, "Task #"), &task_num, &text(py, " already completed")])
                         })?;
@@ -223,6 +220,152 @@ impl TaskTrackerService {
         })();
         Ok(logged(&module, "Error updating task: ", updated)?.unwrap_or(false))
     }
+
+    /// Replace the line of task #`line` with `value`, or remove it when
+    /// `value` is empty (`rewrite_todo`, see rewritten below). Returns
+    /// whether it was done, and the words that tell the model.
+    fn rewrite_task(
+        slf: &Bound<'_, Self>,
+        line: &Bound<'_, PyAny>,
+        value: &Bound<'_, PyAny>,
+        reason: &Bound<'_, PyAny>,
+    ) -> PyResult<(bool, String)> {
+        let py = slf.py();
+        let module = module(py)?;
+        let told = (|| -> PyResult<(bool, String)> {
+            let exists = os_path(&module, "exists")?;
+            if !exists.call1((slf.getattr("todo_file")?,))?.is_truthy()? {
+                return Ok((false, "no todo list exists yet - call `todo_list` first".to_string()));
+            }
+            let f = open_utf8(&module, slf.as_any(), "todo_file", "r")?;
+            let Some(content) = with(&f, |f| f.call_method0("read")?.extract::<String>())? else {
+                return Err(unbound_local(py, "content"));
+            };
+
+            // A field the model left out (None) is ""
+            let sent = |field: &Bound<'_, PyAny>| -> PyResult<String> {
+                if field.is_none() { Ok(String::new()) } else { field.str()?.extract() }
+            };
+            let (content, done) = match rewritten(&content, &sent(line)?, &sent(value)?, &sent(reason)?) {
+                Ok(changed) => changed,
+                Err(message) => return Ok((false, message)),
+            };
+
+            // Write back to file
+            let f = open_utf8(&module, slf.as_any(), "todo_file", "w")?;
+            with(&f, |f| {
+                f.getattr("write")?.call1((content,))?;
+                Ok(())
+            })?;
+            Ok((true, done))
+        })();
+        Ok(logged(&module, "Error rewriting task: ", told)?
+            .unwrap_or_else(|_| (false, "could not write the todo list".to_string())))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The lines of the list
+// ---------------------------------------------------------------------------
+
+/// A task line as "- [ ] ..." / "- [x] ...", or None for a line that is no
+/// task ("Objective:", a blank one). A "#<n>. " in front, as <todo_list> shows
+/// it and the model may copy it back, is taken off, and "- [X]" counts as
+/// "- [x]".
+fn task_body(line: &str) -> Option<String> {
+    let text = without_number(line.trim());
+    if text.starts_with("- [ ]") || text.starts_with("- [x]") {
+        Some(text.to_string())
+    } else {
+        text.strip_prefix("- [X]").map(|rest| format!("- [x]{rest}"))
+    }
+}
+
+/// `text` without the "#<n>. " that <todo_list> shows in front of a task.
+fn without_number(text: &str) -> &str {
+    if let Some(rest) = text.strip_prefix('#') {
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        if digits > 0 {
+            if let Some(after) = rest[digits..].strip_prefix('.') {
+                return after.trim_start();
+            }
+        }
+    }
+    text
+}
+
+/// `text` without a "(why: ...)" that closes at its very end; one inside the
+/// text, with words after it, stays.
+fn without_why(text: &str) -> String {
+    if let Some(open) = text.rfind(" (why: ") {
+        let mut depth = 0;
+        for (i, c) in text[open + 1..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                if open + 1 + i + 1 == text.len() {
+                    return text[..open].trim_end().to_string();
+                }
+                break;
+            }
+        }
+    }
+    text.to_string()
+}
+
+/// `list` with one task line replaced (`rewrite_todo`), and what was done, in
+/// words for the model; or the words for why it was not. The line is found by
+/// its number and keeps it, is open again, and the reason stays beside it as
+/// "(why: ...)". An empty `value` removes the line. The other lines keep their
+/// numbers until `todo_list` writes the whole list again: the model may tick
+/// or replace more of them in the same turn by the numbers it saw.
+fn rewritten(list: &str, line: &str, value: &str, reason: &str) -> Result<(String, String), String> {
+    // The first number in it: "#2. - [ ] 128GB: ..." is line 2, not 2128.
+    let line = line.trim();
+    let digits: String =
+        line.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
+    if digits.is_empty() {
+        return Err(format!("'{line}' has no task number in it"));
+    }
+    let number: u64 = digits.parse().unwrap_or(u64::MAX);
+    // A few words: the reason sits on the line, shown every step. Its round
+    // brackets become square ones, so the "(why: ...)" around it always closes.
+    let mut reason = reason.split_whitespace().collect::<Vec<_>>().join(" ").replace('(', "[").replace(')', "]");
+    if reason.chars().count() > 160 {
+        reason = reason.chars().take(157).collect::<String>() + "...";
+    }
+    if reason.is_empty() {
+        return Err("no reason given - say in `reason` what the screen or the result showed that the line does not say".to_string());
+    }
+    if value.trim().contains('\n') {
+        return Err("`value` is one line - to add or split lines, write the list again with `todo_list`".to_string());
+    }
+    let prefix = format!("#{number}.");
+    let mut lines: Vec<String> = list.split('\n').map(str::to_string).collect();
+    // A task line only: a note the model wrote as "#1. ..." is not task #1.
+    let Some(at) = lines.iter().position(|l| l.trim().starts_with(&prefix) && task_body(l).is_some()) else {
+        return Err(format!("there is no task #{number} in the todo list"));
+    };
+    // A "#n. ", a "- [ ]" and an old "(why: ...)" the model put in the new line
+    // are taken off, so the number, the box and the reason are never doubled.
+    let flat = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = without_number(&flat).to_string();
+    let text = match task_body(&flat) {
+        Some(body) => body[5..].trim().to_string(),
+        None => flat,
+    };
+    let text = without_why(&text);
+    let done = if text.is_empty() {
+        lines.remove(at);
+        format!("task #{number} removed; the other lines keep their numbers until the list is written again")
+    } else {
+        lines[at] = format!("#{number}. - [ ] {text} (why: {reason})");
+        format!("task #{number} replaced and open again")
+    };
+    Ok((lines.join("\n"), done))
 }
 
 // ---------------------------------------------------------------------------

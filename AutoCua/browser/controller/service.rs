@@ -392,10 +392,10 @@ pub fn settle_after_action_then(
 
 /// `release_all_inputs()` — kept because the agent loop calls it on every
 /// stop path. Still a no-op, but for a better reason than before: the only
-/// action that can leave a button pressed is `hold_click`, and its press and
-/// release are now two calls in one synchronous function on this side's own
-/// session (see controller/click). There is no longer a window in which the
-/// button is down and this side has no way to lift it.
+/// actions that can leave a button pressed are `hold_click` and `ground_drag`,
+/// and each presses and releases in one synchronous function on this side's own
+/// session (see controller/click, controller/ground). There is no longer a window
+/// in which the button is down and this side has no way to lift it.
 pub struct ControllerService;
 
 impl ControllerService {
