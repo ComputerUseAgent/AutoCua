@@ -14,7 +14,7 @@
 // again, {type: "keepalive"}, {id: "x<n>", type: "save", ...} from the panel's Scan,
 // and from the side panel (below) {id: "x<n>", type: "chat", text, provider, model, speed,
 // thinking, session_id}, {id: "x<n>", type: "models"}, {id: "x<n>", type: "key", provider,
-// key | delete}, {id: "x<n>", type: "status", session_id, history, open, download} and
+// key | vertex | delete}, {id: "x<n>", type: "status", session_id, history, open, download, scrape} and
 // {id: "x<n>", type: "stop", session_id}, answered the same way.
 importScripts("element.js", "tools.js");
 
@@ -300,9 +300,11 @@ if (chrome.sidePanel && chrome.sidePanel.setPanelBehavior) {
 }
 
 // The side panel's Send (a task, with the panel's session), its provider and model
-// menus, a key typed in at Insert key or deleted with the bin, its look at its task
+// menus, a key typed in at Insert key (or Google's Vertex region and project ID) or
+// deleted with the bin, its look at its task
 // (status), its History (a status with `history`: its saved chats; with `open`: one of
-// them, to show again; with `download`: one of them written to the Downloads folder) and
+// them, to show again; with `download`: one of them written to the Downloads folder), the
+// data a task scraped (a status with `scrape`, for its preview: meta_data.js) and
 // its Stop go to the app over its own line (bridge.rs idle_bridge_requests), runs or no
 // runs, and to no other: the app answers whether the task started (in which session,
 // and its number), every provider with its models, whether the key was saved or
@@ -314,8 +316,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !String(sender.url || "").startsWith(chrome.runtime.getURL(""))) return false;
   const session_id = typeof msg.session_id === "string" ? msg.session_id : null;
   const payload = msg.type === "models" ? { type: "models" }
-    : msg.type === "key" ? { type: "key", provider: String(msg.provider || ""), key: String(msg.key || ""), delete: msg.delete === true }
-    : msg.type === "status" ? { type: "status", session_id, history: msg.history === true, open: msg.open === true, download: msg.download === true }
+    : msg.type === "key" ? { type: "key", provider: String(msg.provider || ""), key: String(msg.key || ""), delete: msg.delete === true,
+        vertex: msg.vertex ? { project_id: String(msg.vertex.project_id || ""), location: String(msg.vertex.location || "") } : null }
+    : msg.type === "status" ? { type: "status", session_id, history: msg.history === true, open: msg.open === true, download: msg.download === true,
+        scrape: typeof msg.scrape === "string" ? msg.scrape : null }
     : msg.type === "stop" ? { type: "stop", session_id }
     : { type: "chat", text: String(msg.text || ""), provider: msg.provider || null, model: msg.model || null,
         speed: msg.speed === "fast" ? "fast" : "quality",

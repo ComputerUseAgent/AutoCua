@@ -99,7 +99,7 @@ pub(crate) fn press(
 /// The link's address is the href in its scan line's tag (an element's text can quote
 /// an href too), read against the address of the page it was scanned on, as the
 /// browser reads it (a scheme-relative or relative href included).
-fn refuse_web_store_link(elements: &Map<String, Value>, idx: i64, page: &str) -> ActResult<()> {
+pub(crate) fn refuse_web_store_link(elements: &Map<String, Value>, idx: i64, page: &str) -> ActResult<()> {
     let line = elements
         .get(&idx.to_string())
         .and_then(|e| e.get("line"))

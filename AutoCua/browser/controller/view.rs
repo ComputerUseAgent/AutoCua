@@ -26,7 +26,8 @@ use serde_json::{json, Map, Value};
 
 use super::service::{ActErr, ControllerService};
 use super::{
-    click, dialog, done, input, keyboard, run_script, scratchpad, scroll, skills, tab, todo_tracker, vault, wait,
+    click, dialog, done, ground, input, keyboard, run_script, scratchpad, scroll, skills, tab, todo_tracker, vault,
+    wait,
 };
 use crate::browser::connector::{truthy, web_store_url, BrowserScanner, Cdp, ScannerInner, WEB_STORE_BLOCKED};
 use crate::browser::agent::main_driver::view::py_str_of;
@@ -34,12 +35,15 @@ use crate::browser::agent::main_driver::view::py_str_of;
 /// The page actions a popup (a JavaScript alert, confirm or prompt) holding the
 /// current tab freezes (see `one`). run_script
 /// is not here: it can name another tab, and one into a held tab is refused below it.
-const HELD_BY_POPUP: [&str; 9] =
-    ["click", "hold_click", "input", "vault", "keyboard", "scroll", "update_tab", "navigate_tab", "more"];
+const HELD_BY_POPUP: [&str; 11] = [
+    "click", "hold_click", "ground_click", "ground_drag", "input", "vault", "keyboard", "scroll", "update_tab",
+    "navigate_tab", "more",
+];
 
 /// The page actions refused on a tab that is on the Chrome Web Store (see `one`); the
 /// tab tools are how it is left.
-const ON_THE_PAGE: [&str; 6] = ["click", "hold_click", "input", "vault", "keyboard", "scroll"];
+const ON_THE_PAGE: [&str; 8] =
+    ["click", "hold_click", "ground_click", "ground_drag", "input", "vault", "keyboard", "scroll"];
 
 /// The watchdog (`ControllerView::watch`): a move smaller than this is rounding,
 /// not a move (CSS px).
@@ -47,7 +51,7 @@ const MOVED_PX: f64 = 1.5;
 
 /// The page's name for the watchdog's notes, made once per run: no page can look
 /// for a fixed one.
-fn watch_key() -> &'static str {
+pub(super) fn watch_key() -> &'static str {
     static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     KEY.get_or_init(|| {
         let t = std::time::SystemTime::now()
@@ -353,7 +357,7 @@ impl ControllerView {
         let ok = result.get("status").and_then(Value::as_str) == Some("success");
         let tool = result.get("tool").and_then(Value::as_str).unwrap_or("");
         if !ok
-            || !matches!(tool, "click" | "hold_click" | "input" | "vault" | "keyboard" | "scroll" | "run_script" | "dialog")
+            || !(ON_THE_PAGE.contains(&tool) || matches!(tool, "run_script" | "dialog"))
         {
             return None;
         }
@@ -783,6 +787,13 @@ impl ControllerView {
             "hold_click" => {
                 click::service::hold_click(py, sc, &get("id"), &get("time"), &elements)
             }
+            // The two that take a point of the screenshot instead of an [id].
+            "ground_click" => {
+                ground::service::ground_click(py, sc, &get("x"), &get("y"), &get("text"), &elements)
+            }
+            "ground_drag" => ground::service::ground_drag(
+                py, sc, [&get("from_x"), &get("from_y")], [&get("to_x"), &get("to_y")], &elements,
+            ),
             "input" => input::service::type_into(
                 py, sc, &get("id"), &get("value"), &get("enter"), &elements,
             ),

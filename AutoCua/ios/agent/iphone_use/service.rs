@@ -560,8 +560,8 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
         me.getattr("sandbox_root")?.call_method("mkdir", (), Some(&kwargs))?;
     }
 
-    // Speed mode: "fast" swaps in fast_system_prompt.md and trims the
-    // tracking params the driver's tools carry.
+    // Speed mode: "fast" swaps in fast_system_prompt.md and leaves the notes
+    // tool out.
     let fast = args.speed.str()?.call_method0("lower")?.eq("fast")?;
     me.setattr("speed", if fast { "fast" } else { "quality" })?;
 
@@ -577,16 +577,17 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
     // Where this mode's notes live: on a dedicated notes tool, called first
     // in every step, while the action tools carry only their own fields.
     // Quality: `reasoning` (thinking optional, memory + next_goal every
-    // step). Fast: `memory` (`next_goal` alone). Quality on Claude (any
-    // Claude model, any provider): `agent_memory` (memory + next_goal every
-    // step, no thinking field) and its own prompt, claude_prompt.md.
+    // step). Quality on Claude (any Claude model, any provider):
+    // `agent_memory` (memory + next_goal every step, no thinking field) and
+    // its own prompt, claude_prompt.md. Fast: no notes tool, the action calls
+    // alone.
     let fast = me.getattr("speed")?.eq("fast")?;
     // self._claude = not fast and self.llm_manager.claude
     let claude = if fast { boolean(py, false) } else { me.getattr("llm_manager")?.getattr("claude")? };
     me.setattr("_claude", claude)?;
     if fast {
-        me.setattr("_notes_tool", "memory")?;
-        me.setattr("_track_params", g(py, "MAIN_NOTES_FIELDS_FAST")?)?;
+        me.setattr("_notes_tool", "")?;
+        me.setattr("_track_params", PyDict::new(py))?;
         me.setattr("_allowed_tools", g(py, "MAIN_TOOL_NAMES_FAST")?)?;
         me.setattr("_action_defaults", g(py, "MAIN_ACTION_DEFAULTS_FAST")?)?;
     } else if me.getattr("_claude")?.is_truthy()? {
@@ -600,8 +601,8 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
         me.setattr("_allowed_tools", g(py, "MAIN_TOOL_NAMES")?)?;
         me.setattr("_action_defaults", g(py, "MAIN_ACTION_DEFAULTS")?)?;
     }
-    // assert self._notes_tool in NOTE_TOOLS (python -O drops an assert)
-    if !py.import("sys")?.getattr("flags")?.getattr("optimize")?.is_truthy()? {
+    // assert fast or self._notes_tool in NOTE_TOOLS (python -O drops an assert)
+    if !fast && !py.import("sys")?.getattr("flags")?.getattr("optimize")?.is_truthy()? {
         let notes_tool = me.getattr("_notes_tool")?;
         if !g(py, "NOTE_TOOLS")?.contains(notes_tool)? {
             return Err(PyAssertionError::new_err(()));
@@ -648,8 +649,9 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
     // Load system prompt
     me.setattr("system_prompt", load_system_prompt(me)?)?;
     // An `async_tools` model (GPT-6 Astra) runs its calls after the turn
-    // ends; the block tells it what that changes.
-    if me.getattr("llm_manager")?.call_method0("async_tools")?.is_truthy()? {
+    // ends; the block tells it what that changes. It orders the notes call
+    // first, so fast mode, which has none, goes without it.
+    if !fast && me.getattr("llm_manager")?.call_method0("async_tools")?.is_truthy()? {
         let prompt = me.getattr("system_prompt")?;
         let addendum = g(py, "ASYNC_TOOLS_ADDENDUM")?;
         me.setattr("system_prompt", iadd(&prompt, &addendum)?)?;
@@ -1353,7 +1355,7 @@ fn close_pairing<'py>(run: &Run<'py>, note: &Obj<'py>) -> PyResult<()> {
 /// The block view the terminal print, the frontend text stream and the
 /// tool-icon chain read; the transcript sent to the model does not. Only
 /// the params this mode carries: quality has all three (memory + next_goal
-/// on Claude), fast has next_goal alone. Rendering one the mode dropped
+/// on Claude), fast has none. Rendering one the mode dropped
 /// would print an empty block in the terminal and the UI stream.
 fn display_payload<'py>(py: Python<'py>, reply: &Reply<'py>, action: &Obj<'py>) -> PyResult<Obj<'py>> {
     let track = &reply.track;
@@ -1937,7 +1939,7 @@ fn ask<'py>(me: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>) -> PyResult<Flo
     run.calls = calls;
     let resp_text = or_empty(raw_response.call_method1("get", ("text",))?)?.call_method0("strip")?;
 
-    // The notes call (`reasoning` in quality mode, `memory` in fast) is the
+    // The notes call (`reasoning` in quality mode; none in fast) is the
     // step's notes, not an action: pull it out before routing (the
     // controller has no handler for it) but keep it in `all_calls`, which is
     // what the assistant turn replays, and what Gemini's thought signature
@@ -2036,7 +2038,7 @@ fn ask<'py>(me: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>) -> PyResult<Flo
             let wire_calls = g(py, "wire_calls_from")?.call1((&all_calls,))?;
             let provider_meta = reply.raw_response.call_method1("get", ("provider_meta",))?;
             run.normalized = encode_step.call1((&reply.resp_text, wire_calls, provider_meta))?;
-            // Only the fields this mode carries (fast and Claude have no thinking).
+            // Only the fields this mode carries (Claude has no thinking, fast none).
             let display_payload = display_payload(py, &reply, PyList::empty(py).as_any())?;
             save_conversation(me, &step.messages, &display_payload, &image_sent, &step_number)?;
             run.assistant_messages.call_method1("append", (&run.normalized,))?;
@@ -2400,6 +2402,9 @@ fn act<'py>(me: &Obj<'py>, run: &mut Run<'py>, actions: &Obj<'py>) -> PyResult<F
             } else if action_result.call_method1("get", ("action",))?.eq("todo_updated")? {
                 // This was a todo update
                 say_text(py, "✓ Todo task marked complete")?;
+            } else if action_result.call_method1("get", ("action",))?.eq("todo_rewritten")? {
+                // One line of the todo was replaced or removed
+                say_text(py, "✓ Todo line replaced or removed")?;
             }
         } else {
             let message = action_result.call_method1("get", ("message", "Unknown error"))?;

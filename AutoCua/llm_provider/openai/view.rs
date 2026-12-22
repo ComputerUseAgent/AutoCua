@@ -110,6 +110,21 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("coder_reasoning_effort", Text("medium")),
         ("coder_max_tokens", Number(16000)),
     ]),
+    // GPT-6 Luna (added 2026-12-22), the same entry as OpenRouter's: takes
+    // every level from none to max. It ends its turn after the notes call,
+    // so `step_call` puts the notes and the actions in one call (see STEP in
+    // responses.rs).
+    ("gpt-6-luna", &[
+        ("api_name", Text("gpt-6-luna")),
+        ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
+        ("vision", Flag(true)),
+        ("display_name", Text("GPT-6 Luna")),
+        ("json_mode", Flag(true)),
+        ("reasoning_effort", Text("low")),
+        ("coder_reasoning_effort", Text("medium")),
+        ("coder_max_tokens", Number(16000)),
+    ]),
 ];
 
 /// One value of the table as the object view.py's literal made.

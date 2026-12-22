@@ -354,7 +354,7 @@ plan {"op": "set", "from": 0, "to": 0, "value": "# Goal\nThe scratchpad cache in
 - The ToDo is your TRACKER, not your plan. The plan (`plan` tool) holds the detail; each ToDo task is a short one-liner derived from it.
   - Iteration 1: if the task needs exploration, skip both plan and ToDo (or write a one-line skeleton) and dispatch subagents first.
   - Right after subagents report: think → write the plan (`plan` op set) from `<user_request>` + subagent findings (ignore typos) → then write the ToDo from that plan.
-- `todo_list` OVERWRITES and re-numbers the whole list. So write it ONCE (right after the plan), before completing any items; after that, advance it with `update_todo` only. Small plan revisions (add/edit) usually need NO ToDo change — re-issue `todo_list` only if the task list itself genuinely re-scopes, and then re-mark items already done.
+- `todo_list` OVERWRITES and re-numbers the whole list. So write it ONCE (right after the plan), before completing any items; after that, advance it with `update_todo` only. Small plan revisions (add/edit) usually need NO ToDo change — re-issue `todo_list` only if the task list itself genuinely re-scopes, and then re-mark items already done. When one task alone changes, replace its line with `rewrite_todo`.
 - Tasks are auto-numbered as #1, #2, #3, etc. when saved.
 - Format: todo_list {"value": "Objective: <corrected_user_request>\n- [ ] <task naming file/approach>\n- [ ] <task 2>"}"#),
 
@@ -364,6 +364,13 @@ plan {"op": "set", "from": 0, "to": 0, "value": "# Goal\nThe scratchpad cache in
 - Provide only the task number to mark complete.
 - Format: update_todo {"value": "task number #x"}
 - Example: update_todo {"value": "2"}"#),
+
+        tool("rewrite_todo", &[("line", json!({"type": "string"})), ("value", json!({"type": "string"})), ("reason", json!({"type": "string"}))],
+            r#"Replace ONE ToDo line, by its #number, when what you found shows that task cannot be done as written (another file, another approach).
+- `value` is the new line in the ToDo's own format, and it must always point at `<user_request>`, never drift from it, never to make the task easier to mark complete. If the plan says it the old way too, edit the plan (`plan` op edit) in the same turn.
+- The line keeps its number and is open again, with your reason shown beside it; the other lines keep their numbers. An empty `value` removes the line: only for a task the request turns out not to need.
+- Format: rewrite_todo {"line": "<task number>", "value": "- [ ] <task naming file/approach>", "reason": "<in a few words: what you found that the line does not say>"}
+- Example: rewrite_todo {"line": "2", "value": "- [ ] evict in put() of cache.py, after the insert", "reason": "the insert is in cache.py, not service.py"}"#),
 
         tool("wait", &[("value", json!({"type": "string"}))],
             r#"Pause the pipeline for x seconds.
@@ -597,6 +604,7 @@ pub fn action_defaults() -> &'static Value {
             "web": {"value": ""},
             "todo_list": {"value": ""},
             "update_todo": {"value": ""},
+            "rewrite_todo": {"line": "", "value": "", "reason": ""},
             "wait": {"value": ""},
             "scratchpad": {"value": ""},
             "subagent": {"mode": "", "value": ""},

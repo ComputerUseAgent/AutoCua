@@ -717,8 +717,13 @@ fn tool_calls_to_steps<'py>(
     let actions = PyList::empty(py);
     let calls = PyList::empty(py);
     let rejects = PyList::empty(py);
-    // track = {b: "" for b in (track_params or _TRACK_PARAMS)}
-    let source = or(track_params.unwrap_or_else(|| none(py)), || g(py, "_TRACK_PARAMS"))?;
+    // track = {b: "" for b in (_TRACK_PARAMS if track_params is None else track_params)}
+    // An empty track_params is a mode with no notes at all (fast), so only a
+    // caller that passes none gets the old two.
+    let source = match track_params.filter(|given| !given.is_none()) {
+        Some(given) => given,
+        None => g(py, "_TRACK_PARAMS")?,
+    };
     let track = PyDict::new(py);
     for b in comprehension(&source)? {
         track.set_item(b?, "")?;
@@ -726,11 +731,11 @@ fn tool_calls_to_steps<'py>(
     let names = allowed;
     let dm = defaults_map;
     // When the registry has a dedicated notes tool carrying the tracking
-    // params (`reasoning`: coder, minion, main driver in quality mode; `memory`:
-    // main driver in fast mode), the action tools do NOT, so a malformed call's
-    // "required" list must not name them. A registry without one (older saves
-    // replayed against an old map) still carries them on every call. Read off
-    // the defaults map, which is per registry.
+    // params (`reasoning`: coder, minion, main driver in quality mode), the
+    // action tools do NOT, so a malformed call's "required" list must not name
+    // them. A registry without one (older saves replayed against an old map)
+    // still carries them on every call. Read off the defaults map, which is
+    // per registry.
     // notes_on_own_tool = any(n in dm and set(track) <= set(dm[n]) for n in NOTE_TOOLS)
     let any = g(py, "any")?;
     let held_dm = dm.clone().unbind();
@@ -2040,11 +2045,11 @@ fn build(m: &Bound<'_, PyModule>) -> PyResult<()> {
     track.set_item(PyString::intern(py, "next_goal"), TRACK_NEXT_GOAL)?;
     store(m, "_TRACK_PARAMS", track)?;
 
-    // The dedicated notes tools: `reasoning` (quality mode, coder, minion),
-    // `agent_memory` (the same notes on Claude) and `memory` (fast mode). The
-    // parser and the loop treat a call to any of them as the step's notes,
-    // never as an action.
-    store(m, "NOTE_TOOLS", names(py, &["reasoning", "agent_memory", "memory"])?)?;
+    // The dedicated notes tools: `reasoning` (quality mode, coder, minion) and
+    // `agent_memory` (the same notes on Claude); fast mode has none. The parser
+    // and the loop treat a call to either as the step's notes, never as an
+    // action.
+    store(m, "NOTE_TOOLS", names(py, &["reasoning", "agent_memory"])?)?;
 
     // The optional note field: `thinking` on the `reasoning` tools (see each tool
     // registry). Left out of the schema's `required` list and out of the "no

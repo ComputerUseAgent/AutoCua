@@ -4196,6 +4196,22 @@ impl ScannerInner {
         Some(out)
     }
 
+    /// [w, h] of the last scan's picture, in CSS px: what a point named on it is a share
+    /// of (controller/ground). The picture is the page's whole window, a scrollbar
+    /// included, which [1] leaves out; a scan without a picture has only [1] to go by.
+    pub fn picture_size(&self) -> Option<[f64; 2]> {
+        let picture = self.image_b64.as_deref().and_then(|b64| {
+            let jpeg = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+            image::ImageReader::with_format(std::io::Cursor::new(jpeg), image::ImageFormat::Jpeg)
+                .into_dimensions()
+                .ok()
+        });
+        match picture {
+            Some((w, h)) => Some([f64::from(w) / self.dpr, f64::from(h) / self.dpr]),
+            None => self.viewport_rect().map(|[_, _, w, h]| [w, h]),
+        }
+    }
+
     // -- cosmetics -----------------------------------------------------------
     //
     // Best-effort dressing of the browser the human watches; none of it may
@@ -4467,6 +4483,16 @@ impl ScannerInner {
             "window.__AutoCuaCursorUp && window.__AutoCuaCursorUp()"
         };
         self.cursor_broadcast(call);
+    }
+
+    /// A drag is about to carry the arrow to `to` (controller/ground): the place is kept,
+    /// as `cursor_to` keeps it, and the drag itself moves the arrow, once the real button
+    /// is down. False when no arrow is drawn.
+    pub fn cursor_carry(&mut self, to: [f64; 2]) -> bool {
+        if self.cursor_enabled {
+            self.last_cursor = Some((to[0], to[1]));
+        }
+        self.cursor_enabled
     }
 
     /// Where the surfaces under `rect`'s centre currently sit, as
@@ -5225,6 +5251,9 @@ fn bridge_timeout(req: &Value) -> Duration {
         "blank_page" => 15.0,
         "click" => 10.0 + req.get("hold_s").and_then(Value::as_f64).unwrap_or(0.0),
         "input" | "vault_input" => 15.0,
+        // Its typing stops by itself after ms[3] (tools.js toolsTypeText).
+        "ground_click" => 10.0 + req["ms"][3].as_f64().unwrap_or(0.0) / 1000.0,
+        "ground_drag" => 20.0,
         _ => 10.0,
     };
     Duration::from_secs_f64(secs)

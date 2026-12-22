@@ -128,10 +128,11 @@
         // browser agent tool names: the browser driver's own set, from
         // AutoCua/browser/controller/view.rs. `input`, `scroll`, `wait`,
         // `scratchpad`, `todo_list`, `update_todo`, `rewrite_todo` and `done`
-        // are already above and resolve correctly for a browser run; `click`
-        // collides with the phone's and is re-pointed in toolSpec below.
+        // are already above and resolve correctly for a browser run; `click` and
+        // `ground_click` collide with the phone's and are re-pointed in toolSpec below.
         keyboard:     'keyboard',
         hold_click:   'holdClick',
+        ground_drag:  'dragdrop',
         run_script:   'shell',
         new_tab:      'newTab',
         switch_tab:   'switchTab',
@@ -611,7 +612,7 @@
             // driver sends that flat name, and the browser driver sends it too
             // meaning a mouse click on a page. Without this a browser click would
             // draw a phone.
-            if (browserRun && name === 'click') shape = 'mouseClick';
+            if (browserRun && (name === 'click' || name === 'ground_click')) shape = 'mouseClick';
             // run_script with type "scrape" is the way into scraping mode (its own
             // tools follow, `more` to `exit_scrape_mode`); any other script keeps the shell.
             if (name === 'run_script' && p.script_type === 'scrape') shape = 'scrape';

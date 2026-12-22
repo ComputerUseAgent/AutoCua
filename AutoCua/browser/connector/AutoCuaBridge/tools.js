@@ -6,9 +6,9 @@
 // request here for the part that touches the browser, and this file does what the
 // Rust tool does over CDP, with the same commands and the same parameters:
 //
-//   click, input, keyboard, scroll   trusted input through chrome.debugger: the same
-//                                    Input.* commands as controller/{click,input,
-//                                    keyboard,scroll}/service.rs
+//   click, input, keyboard, scroll,  trusted input through chrome.debugger: the same
+//   ground_click, ground_drag        Input.* commands as controller/{click,input,
+//                                    keyboard,scroll,ground}/service.rs
 //   run_script                       Runtime.evaluate through chrome.debugger, exempt
 //                                    from the page's CSP like the real tool (controller/
 //                                    run_script/service.rs)
@@ -638,6 +638,155 @@ function toolsKeysOf(msg) {
     if (!k) throw new Error(`unknown key '${n}' in '${combo}'`);
     return k;
   });
+}
+
+// ============================================================ at a point (ground/service.rs)
+
+function toolsPoint(p) {
+  if (!Array.isArray(p) || p.length !== 2 || p.some((v) => typeof v !== "number")) {
+    throw new Error("the request needs a point: [x, y] in CSS px");
+  }
+  return p;
+}
+
+/// ground/service.rs ask(): one of that file's page tests, its answer.
+async function toolsAsk(tabId, expression) {
+  const r = await toolsCdp(tabId, "Runtime.evaluate", { expression: String(expression), returnByValue: true }).catch(() => null);
+  return r && r.result && typeof r.result.value === "string" ? r.result.value : null;
+}
+
+const TOOLS_NO_ANSWER = "!a page that did not answer";
+
+/// ground/service.rs type_text(): "\n" presses Enter and "\t" Tab. Into a "field" the rest goes
+/// in whole; anywhere else (`goes`) every character is a key press, and the first one in a
+/// cell is given the time to open the cell's editor. After a Tab or Enter the focus is looked
+/// at (`next`), and the typing stops where no text goes in, or after `limitMs`: `typed` is how
+/// many characters went in before that, `why` what the Rust side makes its message of.
+async function toolsTypeText(tabId, text, goes, next, [, openMs, lookMs, limitMs]) {
+  const form = goes === "field", started = performance.now(), chars = [...text];
+  let run = "", keys = !form, first = true, opens = true;
+  const put = async () => {
+    if (run) await toolsCdp(tabId, "Input.insertText", { text: run });
+    run = "";
+  };
+  for (let n = 0; n < chars.length; n++) {
+    if (performance.now() - started >= limitMs) {
+      await put();
+      return { opens, typed: n, why: "too long" };
+    }
+    const c = chars[n];
+    const leaves = c === "\n" || c === "\r" || c === "\t";
+    const name = c === "\t" ? "tab" : leaves ? "enter" : !keys ? "" : c === " " ? "space" : c;
+    const key = name && toolsResolveKey(name);
+    if (!key) {
+      run += c;
+      continue;
+    }
+    await put();
+    await toolsKeyEvent(tabId, "keyDown", key, 0);
+    await toolsKeyEvent(tabId, "keyUp", key, 0);
+    const pressed = performance.now();
+    if (leaves && n + 1 < chars.length) {
+      if (!form) await toolsSleep(lookMs);
+      for (;;) {
+        const now = (await toolsAsk(tabId, next)) ?? TOOLS_NO_ANSWER;
+        if (now === "field" || now === "keys") {
+          // In a form the next field may want the other way: a date after a name.
+          if (form) keys = now === "keys";
+          break;
+        }
+        // The next cell, or the page itself: its editor opens at the next key.
+        if (now === "" && !form) break;
+        if (performance.now() - pressed >= openMs) return { opens, typed: n + 1, why: now };
+        await toolsSleep(lookMs);
+      }
+    } else if (keys && !leaves && first && opens) {
+      for (;;) {
+        await toolsSleep(lookMs);
+        const now = await toolsAsk(tabId, next);
+        opens = now === "field" || now === "keys";
+        if (opens || performance.now() - pressed >= openMs) break;
+      }
+      if (!opens && goes !== "drawn") return { opens, typed: n, why: "no editor" };
+    }
+    first = leaves;
+  }
+  await put();
+  return { opens };
+}
+
+/// ground/service.rs write_at(): click the point and type there. `note`, `ask` and `next` are
+/// that file's page test (TYPING_GOES), sent along, as are its waits (`ms`); returns what
+/// took the text ("drawn": the page itself; "!what": nothing did, and nothing was typed) and
+/// where the typing had to stop, if it did.
+async function toolsWriteAt(tabId, msg) {
+  const [x, y] = toolsPoint(msg.at);
+  const [drawnMs, , lookMs] = msg.ms;
+  await toolsAsk(tabId, msg.note);
+  await toolsPress(tabId, [x, y, 0, 0], 0, 1);
+  const clicked = performance.now();
+  let goes;
+  for (;;) {
+    goes = (await toolsAsk(tabId, msg.ask)) ?? TOOLS_NO_ANSWER;
+    const wait = goes === "field" || goes === "keys" ? 0 : goes[0] === "!" ? TOOLS_FOCUS_WAIT_MS : drawnMs;
+    if (performance.now() - clicked >= wait) break;
+    await toolsSleep(lookMs);
+  }
+  if (goes[0] === "!") return { goes };
+  const { opens, typed, why } = await toolsTypeText(tabId, String(msg.text), goes, msg.next, msg.ms);
+  return { goes: opens ? "keys" : goes, typed, why };
+}
+
+/// ground/service.rs STEP_SECONDS and NUDGE_PX: one move a frame; the first, small one.
+const TOOLS_DRAG_STEP_MS = 16;
+const TOOLS_DRAG_NUDGE_PX = 5;
+
+/// ground/service.rs carry(): hold the button at `from`, carry it to `to`, let it go there.
+/// `ms`: still at the start, the way over, still at the end. The drawn arrow goes along when
+/// there is one (`arrow`), told and never waited for. However it ends, the button is let go.
+async function toolsDrag(tabId, from, to, [grab, way, drop], arrow) {
+  const mouse = (type, [x, y], down) => {
+    const p = { type, x, y, buttons: down ? 1 : 0 };
+    if (down || type === "mouseReleased") p.button = "left";
+    if (type !== "mouseMoved") p.clickCount = 1;
+    return toolsCdp(tabId, "Input.dispatchMouseEvent", p);
+  };
+  const draw = (op, x, y) => {
+    if (arrow) toolsRunInPage(tabId, toolsCursorCall, [op, x, y, ""]).catch(() => {});
+  };
+  const along = (k) => [from[0] + (to[0] - from[0]) * k, from[1] + (to[1] - from[1]) * k];
+  let at = from, failed = null;
+  await mouse("mouseMoved", from, false);
+  draw("down", null, null);
+  try {
+    await mouse("mousePressed", from, true);
+    await toolsSleep(grab);
+    const nudge = Math.min(TOOLS_DRAG_NUDGE_PX / Math.hypot(to[0] - from[0], to[1] - from[1]), 0.5);
+    at = along(nudge);
+    await mouse("mouseMoved", at, true);
+    draw("tap", to[0], to[1]);
+    const start = performance.now();
+    for (;;) {
+      const sent = performance.now();
+      const t = Math.min((sent - start) / way, 1);
+      // The arrow's own curve, a cubic ease-out: quick off the mark, slow into the drop.
+      at = along(Math.max(1 - (1 - t) ** 3, nudge));
+      await mouse("mouseMoved", at, true);
+      if (t >= 1) break;
+      // Chrome answers a move with the frame that showed it: most of the step is over.
+      const rest = TOOLS_DRAG_STEP_MS - (performance.now() - sent);
+      if (rest > 0) await toolsSleep(rest);
+    }
+    await toolsSleep(drop);
+    // Once more over the target: a drop zone hears "enter" on the first move over it, and
+    // says yes to the drop only on the next.
+    await mouse("mouseMoved", to, true);
+  } catch (e) {
+    failed = e;
+  }
+  await mouse("mouseReleased", at, false).catch((e) => { failed = failed || e; });
+  draw("up", null, null);
+  if (failed) throw failed;
 }
 
 // ============================================================ scrolling (scroll/service.rs)
@@ -2484,6 +2633,15 @@ async function toolsHandle(msg, line) {
       const keys = toolsKeysOf(msg);
       await toolsChord(tab.id, keys);
       return { pressed: keys.map((k) => k.key) };
+    }
+    case "ground_click": {
+      const tab = await toolsTab(msg);
+      return toolsWriteAt(tab.id, msg);
+    }
+    case "ground_drag": {
+      const tab = await toolsTab(msg);
+      await toolsDrag(tab.id, toolsPoint(msg.from), toolsPoint(msg.to), msg.ms, !!msg.arrow);
+      return { dragged: true };
     }
     case "scroll": {
       const tab = await toolsTab(msg);

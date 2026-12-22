@@ -200,6 +200,35 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
   2. Example: hold_click {"id": 19, "time": 2}
   3. Use for press-and-hold controls ("hold to confirm" buttons, human-verification holds); for a normal click use `click`."#, track),
 
+        tool("ground_click", &[("x", json!({"type": "integer"})), ("y", json!({"type": "integer"})), ("text", json!({"type": "string"}))],
+             r#"Click at a point of the screenshot, by coordinates, and write there when `text` is given. It is for what you can SEE on the screenshot but <element_tree> has no [id] for: a page that draws its own content on a canvas (a cell in Google Sheets, a shape on a whiteboard, a place on a map), or a control whose [id] did nothing.
+  1. Format: ground_click {"x": <0-1000>, "y": <0-1000>, "text": "<text_to_write_or_empty>"}
+  2. `x` and `y` are read off the current screenshot on a 0-1000 scale, whatever its size: 0,0 is the top left corner, 500,500 the middle, 1000,1000 the bottom right. They are NOT pixels. Aim at the centre of the target.
+  3. Examples:
+    1. ground_click {"x": 96, "y": 284, "text": ""} - just the click: select a cell, a shape, a place on a map
+    2. ground_click {"x": 96, "y": 284, "text": "Total\n"} - click the cell and write Total in it; "\n" presses Enter, which is what keeps it in the cell
+    3. ground_click {"x": 96, "y": 284, "text": "Name\tAge\nRavi\t31\n"} - "\t" presses Tab: one call fills a small table from that cell on (in Google Sheets and Excel, Enter goes back to the column it began in)
+  4. The text is typed right after the click, where the click put the cursor, and nothing is cleared first: a selected cell is replaced by it, in a text field it is added at the cursor. Outside a table Tab leaves the field, as on a keyboard: for the next field of a form, not inside a message. Typing stops, and says where, when no text field follows.
+  5. A control that HAS an [id] is `click` and `input` first: an id is exact, a point is read by eye. The rule to refer to a target by `id` only is for those tools: coordinates are how this one and `ground_drag` aim.
+  6. <element_tree> does not show what happens on a canvas. The next input brings this screenshot back beside the new one: compare the two, and when the click landed beside the target, correct the point by how far it was off."#, track),
+
+        tool("ground_drag", &[
+                ("from_x", json!({"type": "integer"})),
+                ("from_y", json!({"type": "integer"})),
+                ("to_x", json!({"type": "integer"})),
+                ("to_y", json!({"type": "integer"})),
+             ],
+             r#"Drag and drop, by coordinates: HOLD the left button down at one point of the screenshot, carry it to another point, and RELEASE it there. One call does all three.
+  1. Format: ground_drag {"from_x": <0-1000>, "from_y": <0-1000>, "to_x": <0-1000>, "to_y": <0-1000>}
+  2. `from_x`, `from_y` is the point to hold: exactly ON the thing you grab (the card, the knob of a slider, the line of an edge). `to_x`, `to_y` is the location to release it at. Both are read off the current screenshot on the 0-1000 scale of `ground_click`, never in pixels.
+  3. Examples:
+    1. ground_drag {"from_x": 259, "from_y": 199, "to_x": 358, "to_y": 199} - hold the right edge of a column's header, release it further right: the column is wider
+    2. ground_drag {"from_x": 180, "from_y": 420, "to_x": 520, "to_y": 360} - hold a card, release it in another list
+    3. ground_drag {"from_x": 96, "from_y": 284, "to_x": 330, "to_y": 460} - hold the first cell, release on the last: the whole block is selected
+  4. It is for everything that is moved, resized, reordered, drawn or selected by dragging, with an [id] or without: no other tool drags.
+  5. For a straight move keep the other coordinate the same, as in example 1.
+  6. The next input brings this screenshot back beside the new one: compare the two. If nothing moved, the hold was beside the thing: an edge or a handle is only a few pixels wide, so aim at its exact middle and drag again."#, track),
+
         tool("input", &[("id", json!({"type": "integer"})), ("value", json!({"type": "string"})), ("enter", json!({"type": "boolean"}))],
              r#"Clear the element, then type the value into it.
   1. Format: input {"id": <id_from_element_tree>, "value": "<text_to_type>", "enter": <true_or_false>}
@@ -586,6 +615,9 @@ pub fn main_action_defaults() -> &'static Value {
             "navigate_tab": {"value": "reload"},
             "click": {"id": 0, "times": 1},
             "hold_click": {"id": 0, "time": 1},
+            // null: a point has no default to stand in for it, and no text is no typing.
+            "ground_click": {"x": null, "y": null, "text": null},
+            "ground_drag": {"from_x": null, "from_y": null, "to_x": null, "to_y": null},
             "input": {"id": 0, "value": "", "enter": false},
             "vault": {"id": 0, "value": ""},
             "keyboard": {"value": ""},
@@ -877,9 +909,15 @@ pub fn tool_calls_to_steps(
         // instead, naming the missing fields, so the model fixes the CALL.
         // (Tracking params are exempt: they are legitimately "" after the
         // first call of a step.)
-        // The `reasoning` tool's `thinking` is the one optional field: a
-        // route step leaves it out on purpose. `agent_memory` has none.
-        let optional: &[&str] = if name == "reasoning" { REASONING_OPTIONAL } else { &[] };
+        // Two fields may be left out: the `reasoning` tool's `thinking`, which
+        // a route step omits on purpose (`agent_memory` has none), and
+        // ground_click's `text`, which left out is just the click. Not when the
+        // text came as `value`, as `input` has it: that is a text not typed.
+        let optional: &[&str] = match name.as_str() {
+            "reasoning" => REASONING_OPTIONAL,
+            "ground_click" if !args.contains_key("value") => &["text"],
+            _ => &[],
+        };
         let missing: Vec<String> = defaults
             .keys()
             .filter(|k| !args.contains_key(k.as_str()) && !optional.contains(&k.as_str()))
@@ -1005,8 +1043,9 @@ pub fn send_py(provider: &Py<PyAny>, messages: &[Value], model: &str, shots: &[S
         let reply = (|| -> PyResult<Value> {
             let messages = pythonize::pythonize(py, messages)?;
             // One image goes as the string every provider has always taken;
-            // several (the page's screenshot and the screens a scrape read
-            // covered) as a list of them (llm_provider screenshots()).
+            // several (the screenshot a point was aimed on, the page's own, the
+            // screens a scrape read covered) as a list of them (llm_provider
+            // screenshots()).
             let shot: Option<Bound<'_, PyAny>> = match shots.len() {
                 0 => None,
                 1 => Some(pyo3::types::PyString::new(py, &shots[0]).into_any()),

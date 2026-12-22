@@ -281,6 +281,20 @@
   .item.edit input:focus { border-color: rgba(29, 158, 117, 0.55); }
   .item.edit .save { flex: none; height: 26px; padding: 0 10px; border: 0; border-radius: 7px; background: #1a1a1a; color: #fff; font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; }
   .item.edit .save:disabled { background: rgba(0, 0, 0, 0.18); cursor: default; }
+  /* Google's button in two halves, API and Vertex (sidepanel.js halvesOf), as Insert key
+     looks; a half that is saved has its bin. In its box it is the switch between the two,
+     the half shown in black, with the fields under it, each with its name on its left. */
+  .halves { flex: none; display: inline-flex; margin: -3px 0 -3px auto; overflow: hidden; border-radius: 7px; background: rgba(0, 0, 0, 0.05); }
+  .half { display: inline-flex; align-items: center; gap: 3px; height: 22px; box-sizing: border-box; padding: 0 8px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; transition: background 0.15s ease, color 0.15s ease; }
+  .half + .half { border-left: 1px solid rgba(0, 0, 0, 0.1); }
+  .half:hover { background: rgba(0, 0, 0, 0.06); }
+  .half .bin { margin: 0 -4px 0 0; width: 16px; height: 16px; border-radius: 5px; background: transparent; }
+  .half .bin svg { width: 11px; height: 11px; }
+  .half.on { background: #1a1a1a; color: #fff; }
+  .item.edit.two { flex-wrap: wrap; }
+  .item.edit .halves { margin: 0 0 0 auto; }
+  .item.edit .field { flex: 1 0 100%; display: flex; align-items: center; gap: 6px; }
+  .item.edit .field span { flex: none; width: 56px; color: var(--soft); font-size: 11.5px; }
   /* The strip above the chat box, as the desktop app's (ui/chat_input/chat_input.css
      .agent-response-strip): as wide as the box, round on top with the box's radius, the
      box's thin line, its bottom (--tuck) behind the box. On its left, as in the app, the
@@ -357,6 +371,7 @@
   }
 </style>
 <link rel="stylesheet" href="run_glow.css">
+<link rel="stylesheet" href="meta_data.css">
 </head>
 <body>
 <div class="top">
@@ -418,6 +433,7 @@
 <script src="tool_icons.js"></script>
 <script src="tool_logo.js"></script>
 <script src="memory_bar.js"></script>
+<script src="meta_data.js"></script>
 <script src="sidepanel.js"></script>
 <script src="run_glow.js"></script>
 </body>

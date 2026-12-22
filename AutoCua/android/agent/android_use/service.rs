@@ -39,8 +39,8 @@
 //!       -> &'static HashSet<String>;
 //!     main_action_defaults() / main_action_defaults_fast() /
 //!       main_action_defaults_claude() -> &'static Value;
-//!     main_reasoning_fields() / main_notes_fields_fast() /
-//!       claude_reasoning_fields() -> &'static Vec<(String, String)>;
+//!     main_reasoning_fields() / claude_reasoning_fields()
+//!       -> &'static Vec<(String, String)>;
 //!     NOTE_TOOLS: the notes tools' names.
 //!   crate::android::controller::view
 //!     ControllerView::new(py, provider, model, web_callback, shell_callback,
@@ -361,8 +361,7 @@ struct RunState {
 /// Service for the Android automation agent.
 #[pyclass(frozen)]
 pub struct AgentService {
-    /// "fast" swaps in fast_system_prompt.md and trims the tracking params
-    /// the driver's tools carry.
+    /// "fast" swaps in fast_system_prompt.md and leaves the notes tool out.
     speed: String,
     save_conversation: bool,
     system_prompt: String,
@@ -370,14 +369,13 @@ pub struct AgentService {
     /// Where this mode's notes live: on a dedicated notes tool, called first
     /// in every step, while the action tools carry only their own fields.
     /// Quality: `reasoning` (thinking optional, memory + next_goal every
-    /// step). Fast: `memory` (`next_goal` alone; fast_system_prompt.md folds
-    /// the forward plan and the Expect guard into next_goal). Quality on
-    /// Claude (any Claude model, any provider): `agent_memory` (memory +
-    /// next_goal every step, no thinking field) and its own prompt,
-    /// claude_prompt.md.
+    /// step). Quality on Claude (any Claude model, any provider):
+    /// `agent_memory` (memory + next_goal every step, no thinking field) and
+    /// its own prompt, claude_prompt.md. Fast: no notes tool, the action
+    /// calls alone.
     claude: bool,
     notes_tool: &'static str,
-    track_params: &'static Vec<(String, String)>,
+    track_params: &'static [(String, String)],
     allowed_tools: &'static HashSet<String>,
     action_defaults: &'static Value,
     stop_event: Option<Py<PyAny>>,
@@ -748,8 +746,8 @@ impl AgentService {
                 .map_err(|e| PyIOError::new_err(format!("{}: {e}", sandbox_root.display())))?;
         }
 
-        // Speed mode: "fast" swaps in fast_system_prompt.md and trims the
-        // tracking params the driver's tools carry.
+        // Speed mode: "fast" swaps in fast_system_prompt.md and leaves the
+        // notes tool out.
         let speed_str = match &speed {
             Some(v) if !v.is_none() => v.str()?.extract::<String>()?.to_lowercase(),
             _ => "quality".to_string(),
@@ -776,17 +774,17 @@ impl AgentService {
         let claude = !fast && llm_manager.get().claude;
         let (notes_tool, track_params, allowed_tools, action_defaults): (
             &'static str,
-            &'static Vec<(String, String)>,
+            &'static [(String, String)],
             &'static HashSet<String>,
             &'static Value,
         ) = if fast {
-            ("memory", registry::main_notes_fields_fast(), registry::main_tool_names_fast(), registry::main_action_defaults_fast())
+            ("", &[], registry::main_tool_names_fast(), registry::main_action_defaults_fast())
         } else if claude {
             ("agent_memory", registry::claude_reasoning_fields(), registry::main_tool_names_claude(), registry::main_action_defaults_claude())
         } else {
             ("reasoning", registry::main_reasoning_fields(), registry::main_tool_names(), registry::main_action_defaults())
         };
-        assert!(registry::NOTE_TOOLS.contains(&notes_tool));
+        assert!(fast || registry::NOTE_TOOLS.contains(&notes_tool));
 
         // Initialize UI Element Scanner with optional frontend callback for image streaming
         let scanner = UIElementScanner::new(py, frontend_callback)?;
@@ -828,8 +826,9 @@ impl AgentService {
             }
         };
         // An `async_tools` model (GPT-6 Astra) runs its calls after the turn
-        // ends; the block tells it what that changes.
-        if llm_manager.get().async_tools() {
+        // ends; the block tells it what that changes. It orders the notes call
+        // first, so fast mode, which has none, goes without it.
+        if !fast && llm_manager.get().async_tools() {
             system_prompt.push_str(ASYNC_TOOLS_ADDENDUM);
         }
 
@@ -1614,7 +1613,7 @@ impl AgentService {
             .unwrap_or_default();
         let provider_meta: Option<Value> = raw_response.get("provider_meta").cloned();
 
-        // The notes call (`reasoning` in quality mode, `memory` in fast) is
+        // The notes call (`reasoning` in quality mode; none in fast) is
         // the step's notes, not an action: pull it out before routing (the
         // controller has no handler for it) but keep it in `all_calls`,
         // which is what the assistant turn replays - and what Gemini's
@@ -1691,7 +1690,7 @@ impl AgentService {
                 let wired = view::wire_calls_from(&all_calls)
                     .map_err(|k| pyo3::exceptions::PyKeyError::new_err(k.to_string()))?;
                 let normalized = view::encode_step(&resp_text, &Value::Array(wired), provider_meta.as_ref());
-                // Only the fields this mode carries (fast and Claude have no thinking).
+                // Only the fields this mode carries (Claude has no thinking, fast none).
                 let display_payload = view::dumps_pretty(&display_block(&track, &resp_text, json!([])));
                 self.save_conversation_files(py, messages, &display_payload, image_sent, *step_number);
                 am.append(&normalized)?;
@@ -1763,9 +1762,8 @@ impl AgentService {
         // the tool-icon chain read this block view; the transcript sent to
         // the model does not. Only the params this mode actually carries:
         // quality has all three (on the `reasoning` call; memory + next_goal
-        // on Claude), fast has `next_goal` alone. Rendering one the mode
-        // dropped would print an empty block in the terminal and the UI
-        // stream.
+        // on Claude), fast has none. Rendering one the mode dropped would
+        // print an empty block in the terminal and the UI stream.
         let display_payload =
             view::dumps_pretty(&display_block(&track, &resp_text, Value::Array(actions.clone())));
 
@@ -2036,6 +2034,8 @@ impl AgentService {
                     Some("todo_created") => println!("📋 Todo list created"),
                     // Check if this was a todo update
                     Some("todo_updated") => println!("✓ Todo task marked complete"),
+                    // One line of the todo was replaced or removed
+                    Some("todo_rewritten") => println!("✓ Todo line replaced or removed"),
                     _ => {}
                 }
             } else {
@@ -2071,9 +2071,9 @@ impl AgentService {
 }
 
 /// The display block {thinking?, memory?, next_goal?, action}: only the
-/// fields this mode carries (fast has next_goal alone, Claude's
-/// `agent_memory` has no thinking), a `thinking` the model left out shown as
-/// the prose it wrote, else "skipped".
+/// fields this mode carries (fast has none, Claude's `agent_memory` has no
+/// thinking), a `thinking` the model left out shown as the prose it wrote,
+/// else "skipped".
 fn display_block(track: &Map<String, Value>, resp_text: &str, actions: Value) -> Value {
     let mut display = Map::new();
     if let Some(t) = track.get("thinking") {

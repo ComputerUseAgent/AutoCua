@@ -87,6 +87,9 @@ static INDEXES: Mutex<Vec<IndexEntry>> = Mutex::new(Vec::new());
 /// after that mark are the mode's own: on exit they replace its read in the
 /// history (main_driver point_scrape_at_indexes).
 static MODE_MARK: Mutex<usize> = Mutex::new(0);
+/// How many indexes the chat had when this request started (read back by `resume`): the ones
+/// after that mark are the request's own (run_indexes).
+static RUN_MARK: Mutex<usize> = Mutex::new(0);
 
 /// A run starts with no read, no pictures and no index; `dir` is where its
 /// indexes will go.
@@ -104,6 +107,9 @@ pub fn new_run(dir: Option<PathBuf>) {
         i.clear();
     }
     if let Ok(mut m) = MODE_MARK.lock() {
+        *m = 0;
+    }
+    if let Ok(mut m) = RUN_MARK.lock() {
         *m = 0;
     }
 }
@@ -208,6 +214,20 @@ pub fn resume(dir: PathBuf) {
     if let Ok(mut m) = MODE_MARK.lock() {
         *m = count;
     }
+    if let Ok(mut m) = RUN_MARK.lock() {
+        *m = count;
+    }
+}
+
+/// The indexes this request stored, for the chat's meta data (main_driver meta): each its id,
+/// "<folder>/<n>" in AutoCua_data/scrapes, and its title.
+pub fn run_indexes() -> Vec<(String, String)> {
+    let mark = RUN_MARK.lock().map(|m| *m).unwrap_or(0);
+    let folder = run_dir().and_then(|d| d.file_name().map(|f| f.to_string_lossy().into_owned())).unwrap_or_default();
+    INDEXES
+        .lock()
+        .map(|i| i.iter().skip(mark).map(|e| (format!("{folder}/{}", e.n), e.title.trim().to_string())).collect())
+        .unwrap_or_default()
 }
 
 fn pending_text(pending: &str) -> &str {
