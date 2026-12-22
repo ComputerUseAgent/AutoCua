@@ -152,13 +152,15 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("coder_effort", Text("high")),
         ("coder_max_tokens", Number(16000)),
     ]),
-    // Luna and Sol are OpenRouter only (not in the direct openai table). Both
-    // behave like Astra: probed 2026-09-23 with the real driver, coder and
-    // minion prompts, chat/completions gave the notes call alone turn after
-    // turn at every effort, and the async Responses route batches them.
+    // Luna and Sol behave like Astra: probed 2026-09-23 with the real driver,
+    // coder and minion prompts, chat/completions gave the notes call alone
+    // turn after turn at every effort, and the async Responses route batches
+    // them. Luna no longer does (2026-12-22): `step_call` puts its notes and
+    // actions in one call (see STEP in responses.rs).
     ("gpt-6-luna", &[
         ("api_name", Text("openai/gpt-6-luna")),
         ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6 Luna")),
         // Accepts every level from none to max; `low` matches the table.

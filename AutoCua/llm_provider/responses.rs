@@ -455,6 +455,82 @@ fn responses_tools<'py>(tools: Obj<'py>) -> PyResult<Obj<'py>> {
     Ok(out.into_any())
 }
 
+/// The one tool of a `step_call` model (GPT-6 Luna), on the wire only. Luna
+/// ends its turn after the notes call and never reaches the actions, with
+/// async tools, parallel_tool_calls or neither (0 of 16 browser runs,
+/// 2026-12-22). `step` holds the notes' fields AND `calls`, the turn's tool
+/// calls, so one call is the whole batch (14 of 14).
+const STEP: &str = "step";
+const NOTES: &str = "reasoning";
+/// A reply's `step` call is opened into the registry's own calls: the notes
+/// are `<call_id>__step0`, its `calls` `__step1`, `__step2`, ... This is what
+/// tells their results, and the calls in the history, which call they are.
+const STEP_ID: &str = "__step";
+
+/// The call_id of the `step` call that `id` was opened from, if any.
+fn step_of(id: &Obj<'_>) -> PyResult<Option<String>> {
+    let id = id.str()?.to_string();
+    Ok(id.rfind(STEP_ID).map(|at| id[..at].to_string()))
+}
+
+/// The flat tools as the one `step` tool. None for a set without the notes
+/// call (fast and scrape mode, the coder), which is sent as it is.
+fn step_tools<'py>(tools: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
+    let py = tools.py();
+    let mut notes = None;
+    let choices = PyList::empty(py);
+    for t in tools.try_iter()? {
+        let t = t?;
+        let name = t.get_item("name")?;
+        if eq(&name, NOTES)? {
+            notes = Some(t);
+            continue;
+        }
+        let given = t.get_item("parameters")?;
+        let tool = PyDict::new(py);
+        tool.set_item("type", "string")?;
+        tool.set_item("enum", PyList::new(py, [&name])?)?;
+        let fields = PyDict::new(py);
+        fields.set_item("tool", tool)?;
+        fields.call_method1("update", (or(get(&given, "properties")?, || Ok(empty_dict(py)))?,))?;
+        let needed = PyList::new(py, ["tool"])?;
+        needed.call_method1("extend", (or(get(&given, "required")?, || Ok(empty_list(py)))?,))?;
+        let choice = PyDict::new(py);
+        choice.set_item("type", "object")?;
+        choice.set_item("description", t.get_item("description")?)?;
+        choice.set_item("properties", fields)?;
+        choice.set_item("required", needed)?;
+        choices.append(choice)?;
+    }
+    let Some(notes) = notes else { return Ok(None) };
+    let given = notes.get_item("parameters")?;
+    let one_of = PyDict::new(py);
+    one_of.set_item("anyOf", choices)?;
+    let calls = PyDict::new(py);
+    calls.set_item("type", "array")?;
+    calls.set_item("minItems", 1)?;
+    calls.set_item("description", "The tool calls of this turn, run top to bottom.")?;
+    calls.set_item("items", one_of)?;
+    // Copies: the registry's own dicts are never touched.
+    let fields = get(&given, "properties")?.call_method0("copy")?;
+    fields.set_item("calls", calls)?;
+    let needed = PyList::empty(py);
+    needed.call_method1("extend", (or(get(&given, "required")?, || Ok(empty_list(py)))?,))?;
+    needed.append("calls")?;
+    let parameters = PyDict::new(py);
+    parameters.set_item("type", "object")?;
+    parameters.set_item("properties", fields)?;
+    parameters.set_item("required", needed)?;
+    let step = PyDict::new(py);
+    step.set_item("type", "function")?;
+    step.set_item("name", STEP)?;
+    let about = "One whole turn in ONE call: the fields of `reasoning`, and in `calls` every tool call of this \
+                 turn, in the order they must run. About the notes: ";
+    step.set_item("description", Fmt::new(py).s(about).v(&notes.get_item("description")?)?.done()?)?;
+    step.set_item("parameters", parameters)?;
+    Ok(Some(PyList::new(py, [step])?.into_any()))
+}
+
 #[pyfunction]
 #[pyo3(name = "_text")]
 #[doc = "Text of a message content field (string, or list of blocks with\n\
@@ -480,6 +556,62 @@ fn text<'py>(content: Obj<'py>) -> PyResult<Obj<'py>> {
     g(py, "str")?.call1((content,))
 }
 
+/// One opened call put back into its `step` call (`steps`: call_id -> that
+/// call's item and its arguments), which joins `items` at its first call.
+fn add_to_step<'py>(
+    items: &Bound<'py, PyList>,
+    steps: &Bound<'py, PyDict>,
+    step: &str,
+    name: &Obj<'py>,
+    raw: Obj<'py>,
+) -> PyResult<()> {
+    let py = items.py();
+    let fields = loads(raw)?;
+    let (item, whole) = match steps.get_item(step)? {
+        Some(pair) => unpack2(&pair)?,
+        None => {
+            let whole = empty_dict(py);
+            whole.set_item("calls", empty_list(py))?;
+            let item = PyDict::new(py);
+            item.set_item("type", "function_call")?;
+            item.set_item("call_id", step)?;
+            item.set_item("name", STEP)?;
+            items.append(&item)?;
+            steps.set_item(step, PyTuple::new(py, [item.as_any(), &whole])?)?;
+            (item.into_any(), whole)
+        }
+    };
+    if eq(name, NOTES)? {
+        // The notes' fields first, `calls` last, as the model wrote them.
+        let calls = whole.call_method1("pop", ("calls",))?;
+        whole.call_method1("update", (fields,))?;
+        whole.set_item("calls", calls)?;
+    } else {
+        let one = empty_dict(py);
+        one.set_item("tool", name)?;
+        one.call_method1("update", (fields,))?;
+        whole.get_item("calls")?.call_method1("append", (one,))?;
+    }
+    item.set_item("arguments", dumps(py, || Ok(whole.clone()))?)?;
+    Ok(())
+}
+
+/// A call's arguments as a dict: `{}` for anything that is not one.
+fn loads<'py>(raw: Obj<'py>) -> PyResult<Obj<'py>> {
+    let py = raw.py();
+    let args = if isinstance(&raw, "dict")? {
+        raw
+    } else {
+        // try: args = json.loads(raw or "{}")
+        // except Exception: args = {}
+        match (|| g(py, "json")?.getattr("loads")?.call1((or(raw, || Ok(lit(py, "{}")))?,)))() {
+            Ok(args) => args,
+            Err(e) => except_exception(py, e, |_| Ok(empty_dict(py)))?,
+        }
+    };
+    if isinstance(&args, "dict")? { Ok(args) } else { Ok(empty_dict(py)) }
+}
+
 #[pyfunction]
 #[pyo3(name = "_responses_input")]
 #[doc = "The canonical transcript in the Responses dialect: the system prompt\n\
@@ -493,6 +625,7 @@ fn responses_input<'py>(messages: Obj<'py>, shot: Obj<'py>, cli_agent: Obj<'py>)
     let py = messages.py();
     let mut instructions = none(py);
     let items = PyList::empty(py);
+    let step_results = PyDict::new(py);
     for msg in messages.try_iter()? {
         let msg = msg?;
         let role = or(get(&msg, "role")?, || Ok(lit(py, "")))?;
@@ -500,10 +633,25 @@ fn responses_input<'py>(messages: Obj<'py>, shot: Obj<'py>, cli_agent: Obj<'py>)
         if eq(&role, "system")? {
             instructions = g(py, "_text")?.call1((&content,))?;
         } else if eq(&role, "tool")? {
+            let mut id = or(get(&msg, "tool_call_id")?, || Ok(lit(py, "")))?;
+            let output = g(py, "_text")?.call1((&content,))?;
+            let step = step_of(&id)?;
+            if let Some(step) = &step {
+                // The results of one `step` call are that call's one result.
+                if let Some(item) = step_results.get_item(step)? {
+                    let so_far = item.get_item("output")?;
+                    item.set_item("output", Fmt::new(py).v(&so_far)?.s("\n").v(&output)?.done()?)?;
+                    continue;
+                }
+                id = lit(py, step);
+            }
             let item = PyDict::new(py);
             item.set_item("type", "function_call_output")?;
-            item.set_item("call_id", or(get(&msg, "tool_call_id")?, || Ok(lit(py, "")))?)?;
-            item.set_item("output", g(py, "_text")?.call1((&content,))?)?;
+            item.set_item("call_id", id)?;
+            item.set_item("output", output)?;
+            if let Some(step) = &step {
+                step_results.set_item(step, &item)?;
+            }
             items.append(item)?;
         } else if eq(&role, "assistant")? {
             let meta = get(&msg, "provider_meta")?;
@@ -522,15 +670,21 @@ fn responses_input<'py>(messages: Obj<'py>, shot: Obj<'py>, cli_agent: Obj<'py>)
                 item.set_item("content", PyList::new(py, [block])?)?;
                 items.append(item)?;
             }
+            let steps = PyDict::new(py);
             for tc in or(get(&msg, "tool_calls")?, || Ok(empty_list(py)))?.try_iter()? {
                 let tc = tc?;
                 // fn = (tc or {}).get("function") or {}
                 let call = or(get(&or(tc.clone(), || Ok(empty_dict(py)))?, "function")?, || Ok(empty_dict(py)))?;
                 let name = or(get(&call, "name")?, || Ok(lit(py, "")))?;
                 let raw = get(&call, "arguments")?;
+                let id = or(get(&or(tc.clone(), || Ok(empty_dict(py)))?, "id")?, || Ok(lit(py, "")))?;
+                if let Some(step) = step_of(&id)? {
+                    add_to_step(&items, &steps, &step, &name, raw)?;
+                    continue;
+                }
                 let item = PyDict::new(py);
                 item.set_item("type", "function_call")?;
-                item.set_item("call_id", or(get(&or(tc.clone(), || Ok(empty_dict(py)))?, "id")?, || Ok(lit(py, "")))?)?;
+                item.set_item("call_id", id)?;
                 item.set_item("name", &name)?;
                 // raw if isinstance(raw, str) else json.dumps(raw or {}, ensure_ascii=False)
                 let arguments = if isinstance(&raw, "str")? {
@@ -620,6 +774,16 @@ fn send<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, PyDict>>) ->
     let provider_tag = next();
     let info = next();
 
+    let mut offered = g(py, "responses_tools")?.call1((&tools,))?;
+    let mut room = "MAX_OUTPUT_TOKENS";
+    if isinstance(&info, "dict")? && get(&info, "step_call")?.is_truthy()? {
+        if let Some(step) = step_tools(&offered)? {
+            // It never idles (not async) and a cut one loses the whole turn:
+            // the thinking at `max` alone runs past 2,000.
+            offered = step;
+            room = "CLI_MAX_OUTPUT_TOKENS";
+        }
+    }
     // instructions, items = _responses_input(messages, shot, cli_agent)
     let pair = g(py, "_responses_input")?.call1((&messages, &shot, &cli_agent))?;
     let (instructions, items) = unpack2(&pair)?;
@@ -631,11 +795,11 @@ fn send<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, PyDict>>) ->
     data.set_item("input", &items)?;
     // data["max_output_tokens"] = out_cap(cli_agent, MAX_OUTPUT_TOKENS, info, CLI_MAX_OUTPUT_TOKENS)
     let out_cap = g(py, "out_cap")?;
-    let cap = out_cap.call1((&cli_agent, g(py, "MAX_OUTPUT_TOKENS")?, &info, g(py, "CLI_MAX_OUTPUT_TOKENS")?))?;
+    let cap = out_cap.call1((&cli_agent, g(py, room)?, &info, g(py, "CLI_MAX_OUTPUT_TOKENS")?))?;
     data.set_item("max_output_tokens", cap)?;
     data.call_method1("update", (or(reasoning, || Ok(empty_dict(py)))?,))?;
     data.call_method1("update", (or(extra, || Ok(empty_dict(py)))?,))?;
-    data.set_item("tools", g(py, "responses_tools")?.call1((&tools,))?)?;
+    data.set_item("tools", offered)?;
     // Canonical rationale in openrouter/service.py: every turn must call a
     // tool.
     data.set_item("tool_choice", "required")?;
@@ -883,19 +1047,7 @@ fn normalize_responses<'py>(result: Obj<'py>, provider_tag: Obj<'py>) -> PyResul
                 continue;
             }
             let raw = get(&item, "arguments")?;
-            let mut args = if isinstance(&raw, "dict")? {
-                raw
-            } else {
-                // try: args = json.loads(raw or "{}")
-                // except Exception: args = {}
-                match (|| g(py, "json")?.getattr("loads")?.call1((or(raw, || Ok(lit(py, "{}")))?,)))() {
-                    Ok(args) => args,
-                    Err(e) => except_exception(py, e, |_| Ok(empty_dict(py)))?,
-                }
-            };
-            if !isinstance(&args, "dict")? {
-                args = empty_dict(py);
-            }
+            let args = loads(raw)?;
             // "id": str(item.get("call_id") or item.get("id") or "") or f"call_{len(calls)}"
             let to_str = g(py, "str")?;
             let source = or(get(&item, "call_id")?, || or(get(&item, "id")?, || Ok(lit(py, ""))))?;
@@ -904,6 +1056,31 @@ fn normalize_responses<'py>(result: Obj<'py>, provider_tag: Obj<'py>) -> PyResul
                 Fmt::new(py).s("call_").v(&count)?.done()
             })?;
             let name = or(get(&item, "name")?, || Ok(lit(py, "")))?;
+            if eq(&name, STEP)? {
+                // The notes, then each of its `calls`. Copies: the item is
+                // replayed as the model wrote it.
+                let notes = args.call_method0("copy")?;
+                let listed = notes.call_method1("pop", ("calls", py.None()))?;
+                let mut opened = vec![(lit(py, NOTES), notes)];
+                if isinstance(&listed, "list")? {
+                    for one in listed.try_iter()? {
+                        let one = one?;
+                        if isinstance(&one, "dict")? {
+                            let fields = one.call_method0("copy")?;
+                            let tool = or(fields.call_method1("pop", ("tool", py.None()))?, || Ok(lit(py, "")))?;
+                            opened.push((tool, fields));
+                        }
+                    }
+                }
+                for (k, (tool, fields)) in opened.into_iter().enumerate() {
+                    let call = PyDict::new(py);
+                    call.set_item("id", Fmt::new(py).v(&id)?.s(&format!("{STEP_ID}{k}")).done()?)?;
+                    call.set_item("name", tool)?;
+                    call.set_item("arguments", fields)?;
+                    calls.append(call)?;
+                }
+                continue;
+            }
             let call = PyDict::new(py);
             call.set_item("id", id)?;
             call.set_item("name", name)?;
@@ -1030,9 +1207,10 @@ fn keep_default(py: Python<'_>, held: &Mutex<Option<Py<PyAny>>>) -> PyResult<()>
 #[pyo3(pass_module, name = "_build")]
 fn build(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
-    // Tools that end the model's turn: the driver's `done` and the coder /
-    // minion's `exit`. Everything else is declared async.
-    store(m, "SYNC_TOOLS", names(py, &["done", "exit"])?)?;
+    // Tools that end the model's turn: the driver's `done`, the coder /
+    // minion's `exit` and the one `step` call. Everything else is declared
+    // async.
+    store(m, "SYNC_TOOLS", names(py, &["done", "exit", STEP])?)?;
 
     // A visible turn is a few hundred tokens (26 to 426 measured on the browser
     // agent, FULL thinking included). After its async calls Astra sometimes

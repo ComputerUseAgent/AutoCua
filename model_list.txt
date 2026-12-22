@@ -62,6 +62,7 @@ model name                thinking  coder     vision
 gpt-6.3-astra             medium    high      yes
 gpt-6.2-sol               low       medium    yes
 gpt-6.1-terra             low       medium    yes
+gpt-6-luna                low       medium    yes
 
 
 --------------------------------------------------------------
