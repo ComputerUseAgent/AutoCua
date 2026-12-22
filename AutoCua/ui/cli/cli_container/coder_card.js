@@ -630,6 +630,7 @@
             case 'scratchpad':  return all ? ('note: ' + clip(argOf(a), 200)) : '';
             case 'todo_list':   return all ? ('todo list: ' + todoCount(a) + ' items') : '';
             case 'update_todo': return all ? ('todo #' + (a.value || '?') + ' complete') : '';
+            case 'rewrite_todo': return all ? ('todo #' + (a.line || '?') + ' reworded') : '';
             default:        return a.type + (argOf(a) ? (' ' + clip(argOf(a), 200)) : '');
         }
     }

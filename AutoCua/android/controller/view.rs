@@ -8,6 +8,7 @@
 //!     web         -> {"tool": "web", "result": ...}            a success goes to the digest step
 //!     todo_list   -> {"action": "todo_created"}
 //!     update_todo -> {"action": "todo_updated"}
+//!     rewrite_todo -> {"action": "todo_rewritten"}
 //!     a batch     -> {"action": "multiple", "results": [...]}  one entry per action that ran
 //!
 //! The iPhone's video_player close is `back` here (the system Back, which
@@ -603,6 +604,16 @@ impl ControllerView {
                             "message": format!("Task {task_number} is not in the todo list"),
                         }));
                     }
+                }
+
+                "rewrite_todo" => {
+                    // The tracker finds the line by its number and says what
+                    // it did, or why it did not
+                    let field = |key: &str| str_or_empty(&get(key));
+                    results.push(match self.task_tracker.rewrite_task(&field("line"), &field("value"), &field("reason")) {
+                        Ok(message) => json!({"status": "success", "action": "todo_rewritten", "message": message}),
+                        Err(message) => json!({"status": "error", "action": "todo_rewrite_failed", "message": message}),
+                    });
                 }
 
                 "scratchpad" => {

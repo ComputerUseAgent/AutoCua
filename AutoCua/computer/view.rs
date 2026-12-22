@@ -7,13 +7,13 @@
 //! on the next request. That is the point of native tool calling: the model
 //! sees itself having called tools in the shape every provider was trained
 //! on, not a text that says it did. The notes ride on a call of their own:
-//! `reasoning` {thinking, memory, next_goal} in quality mode, `memory`
-//! {next_goal} in fast mode. Older saves carry them as arguments of the
-//! action calls, and the renderers read both. Anything that is not our JSON
-//! (a bridge note, a legacy "<Step_no=N />\n{...}" step, a request marker)
-//! is replayed as plain text, so resumed chats keep working. A legacy tool
-//! slot is wrapped in <tool_response> again, so saves from the schema days
-//! replay as the old builder replayed them.
+//! `reasoning` {thinking, memory, next_goal} in quality mode; fast mode has
+//! none. Older saves carry them as arguments of the action calls, or on the
+//! `memory` call fast mode had, and the renderers read all of them. Anything
+//! that is not our JSON (a bridge note, a legacy "<Step_no=N />\n{...}" step,
+//! a request marker) is replayed as plain text, so resumed chats keep
+//! working. A legacy tool slot is wrapped in <tool_response> again, so saves
+//! from the schema days replay as the old builder replayed them.
 //!
 //! HANDOFF COMPRESSION. compression_dump and compression_entry are the two
 //! callables CompressionController takes in place of memory_compression's
@@ -62,7 +62,7 @@ const SKIPPED_THINKING: &str = "skipped";
 const REASONING_RESULT: &str = "ok";
 
 /// The calls whose whole content is the notes: `reasoning`, Claude's
-/// `agent_memory`, fast mode's `memory`, and `notes`, its old name, still in
+/// `agent_memory`, and `memory` and `notes`, which fast mode had, still in
 /// older saves.
 const NOTE_CALLS: [&str; 4] = ["reasoning", "agent_memory", "memory", "notes"];
 
@@ -365,7 +365,7 @@ fn wire_calls_from<'py>(calls: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyList>
 /// DISPLAY ONLY: one native assistant turn in the familiar four-block shape
 /// {"thinking", "memory", "next_goal", "action"}. The notes are taken OUT of
 /// the call arguments (the `reasoning` or `agent_memory` call in quality
-/// mode, the `memory` call in fast mode, the first action call in older
+/// mode, fast mode's `memory` call or the first action call in older
 /// saves) and shown as fields of their own. The notes call itself is NOT
 /// listed under action. A missing `thinking` renders as "skipped". The API
 /// payload is untouched: the model keeps getting the native transcript.

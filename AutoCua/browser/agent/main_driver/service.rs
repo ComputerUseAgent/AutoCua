@@ -985,7 +985,8 @@ impl AgentService {
                  </single_tab_mode>\n",
             );
         }
-        if llm_manager.get().async_tools() {
+        // The block orders a notes call first; fast mode has no notes tool.
+        if speed_final != "fast" && llm_manager.get().async_tools() {
             system_prompt.push_str(ASYNC_TOOLS_ADDENDUM);
         }
 

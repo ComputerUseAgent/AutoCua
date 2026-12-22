@@ -14,11 +14,11 @@
 //! consumes, so the controller is untouched.
 //!
 //! In quality mode a `reasoning` tool carries the step's notes (thinking,
-//! memory, next_goal) and every action tool carries only its own fields; in
-//! fast mode a `memory` tool carries `next_goal` alone (see
-//! main_notes_fields_fast). tool_choice is forced (required / {"type":
-//! "any"} / mode="ANY"), so a text-only step is unrepresentable; the text
-//! channel remains for free prose only.
+//! memory, next_goal) and every action tool carries only its own fields.
+//! Fast mode has no notes tool: a fast step is its action calls alone.
+//! tool_choice is forced (required / {"type": "any"} / mode="ANY"), so a
+//! text-only step is unrepresentable; the text channel remains for free
+//! prose only.
 //!
 //! Exposed to Python as the `LLMManager` class with the same constructor and
 //! surface the Python original has: CompressionController builds its second
@@ -46,10 +46,10 @@ use crate::android::agent::android_use::view::{py_str_of, truthy};
 pub const META_KEY: &str = "provider_meta";
 pub const META_PROVIDERS: [&str; 2] = ["openrouter", "google"];
 
-/// The dedicated notes tools: `reasoning` (quality mode), `agent_memory`
-/// (the same notes on Claude) and `memory` (fast mode). The parser and the
-/// loop treat a call to any of them as the step's notes, never as an action.
-pub const NOTE_TOOLS: [&str; 3] = ["reasoning", "agent_memory", "memory"];
+/// The dedicated notes tools: `reasoning` (quality mode) and `agent_memory`
+/// (the same notes on Claude); fast mode has none. The parser and the loop
+/// treat a call to either as the step's notes, never as an action.
+pub const NOTE_TOOLS: [&str; 2] = ["reasoning", "agent_memory"];
 
 /// The optional note field: `thinking` on the `reasoning` tool. Left out of
 /// the schema's `required` list and out of the "no arguments" error text.
@@ -61,24 +61,8 @@ fn fields(list: &[(&str, &str)]) -> Vec<(String, String)> {
     list.iter().map(|(k, d)| (k.to_string(), d.to_string())).collect()
 }
 
-/// Fast mode's notes tool is named `memory` and carries ONE field:
-/// `next_goal`. thinking and the quality `memory` field are dropped ENTIRELY
-/// rather than left required-but-empty: a required field is an invitation to
-/// fill it, and every token spent narrating a plan is a token not spent on
-/// the action, which is the whole point of fast mode. next_goal alone
-/// carries the verdict, the forward plan (Now / Plan / Then) and the Expect
-/// guard (fast_system_prompt.md has no <memory> section: its rules are the
-/// <next_goal> section).
-pub fn main_notes_fields_fast() -> &'static Vec<(String, String)> {
-    static P: OnceLock<Vec<(String, String)>> = OnceLock::new();
-    P.get_or_init(|| fields(&[
-        ("next_goal", r##"Follow <next_goal> - if the last action FAILED verification, open with one short clause naming the failure (skip it entirely when it passed). Then the context that matters next: current app/screen state, key ids used with their (element_name/type/value), and any tool name + purpose + important result. Then the forward plan: "Now: <immediate step> (ToDo: <task_name>). Plan: <next 2-3 steps>. Then: <very next step>." END with the predicted visible change of THIS step's action prefixed "Expect:", so the next step can verify against the new screenshot. 3-5 concise lines."##),
-    ]))
-}
-
-/// The MAIN DRIVER's `reasoning` tool fields (quality mode; fast mode's
-/// `memory` tool carries `next_goal` alone, see main_notes_fields_fast): the
-/// macOS driver's design in phone terms. The verdict is judged on the
+/// The MAIN DRIVER's `reasoning` tool fields (quality mode; fast mode has
+/// none): the macOS driver's design in phone terms. The verdict is judged on the
 /// CURRENT screenshot for a UI action and on the returned result for a tool
 /// action (web, shell, video_player), targets are named by name/role in
 /// `next_goal` and locked to fresh [id]s in `memory`'s Targets line every
@@ -179,20 +163,6 @@ pub fn main_reasoning_tool() -> &'static Value {
         &[], REASONING_OPTIONAL))
 }
 
-/// The fast notes tool: `memory`, carrying `next_goal` alone.
-pub fn main_notes_tool_fast() -> &'static Value {
-    static T: OnceLock<Value> = OnceLock::new();
-    T.get_or_init(|| tool("memory", &field_params(main_notes_fields_fast()),
-        r##"Your notes to yourself for this step. Call it FIRST in every step, then the calls that do the work, all in the same turn. The harness does nothing with it (its result is just `ok`), but the call is replayed in <agent_history>, so your future self can read what you knew and planned at every step.
-- One field, `next_goal`, filled every step: key context, the forward plan (Now / Plan / Then) and the Expect guard the next step verifies against (see <next_goal>). There is no thinking field: the reasoning stays silent (see <silent_reasoning>).
-- Every step resolves the plan's targets to fresh [id]s from the CURRENT <element_tree> and names them in `next_goal` before acting.
-- A keypad PIN `vault` (id 0, value "pin") stays the only action call of its turn: `memory`, then `vault`, nothing else. Not used on the `done` step: `done` is always the only call of its turn.
-- Format: memory {"next_goal": "..."}
-- Example:
-  memory {"next_goal": "Play Store Search tab open; search field id 19 (element_name='Search', type='searchfield'), search button id 21 (element_name='Search', type='button'). Now: tap id 19, type 'Netflix', tap id 21 (ToDo: Update Netflix). Plan: open its page -> tap Update. Then: tap the Netflix row. Expect: results list shows the Netflix app row."}"##,
-        &[]))
-}
-
 /// Claude's `agent_memory` notes tool. `final_tool` is the agent's closing
 /// tool (always the only call of its turn); `work` names its action calls.
 ///
@@ -240,10 +210,10 @@ pub fn claude_reasoning_tool(final_tool: &str, work: &str, batched: bool) -> Val
 /// prompt in the Android prompt's words (Android phone, host computer, Play
 /// Store); the prompt no longer carries a tool list, so this registry is the
 /// single source of tool documentation. Built three times, each with NO
-/// per-call params (`track` stays empty) and a dedicated notes tool in
-/// front: quality mode the `reasoning` tool (thinking optional, memory +
-/// next_goal every step), fast mode the `memory` tool (`next_goal` alone),
-/// Claude the `agent_memory` tool. All share each action tool's text.
+/// per-call params (`track` stays empty): quality mode with a dedicated notes
+/// tool in front, `reasoning` (thinking optional, memory + next_goal every
+/// step), Claude with `agent_memory` there, fast mode with none. All share
+/// each action tool's text.
 ///
 /// Phone-specific vs the macOS registry: `scroll` and `vault` carry `value`
 /// (not macOS's `direction`), `click` has no `clicks` field, and `vault`,
@@ -283,11 +253,17 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
         1. shell {"value": "ls ~/Pictures/holiday | head -5"}
         2. shell {"value": "cat ~/Documents/notes.txt"}"##, track),
         tool("todo_list", &[("value", json!({"type": "string"}))],
-             r##"Create the ToDo task list (iteration 1 by default; you may also create/expand it later if complexity emerges). See <todo_capability>."##, track),
+             r##"Create the ToDo task list (iteration 1 by default; you may also create/expand it later if complexity emerges). See <todo_capability>. To re-word one line, use `rewrite_todo`."##, track),
         tool("update_todo", &[("value", json!({"type": "string"}))],
              r##"Tasks are auto-numbered #1, #2, #3, etc. when saved.
     1. Update a task only after it is confirmed complete via <agent_history> and the effect is visible in the latest input (image or any relevant tag); one item per call.
     2. Example: update_todo {"value": "1"}"##, track),
+        tool("rewrite_todo", &[("line", json!({"type": "string"})), ("value", json!({"type": "string"})), ("reason", json!({"type": "string"}))],
+             r##"Replace ONE ToDo line, by its number, when the screen or a result shows its proof cannot work here - the last option, only after the line could not be proved as written (see <todo_capability>).
+    1. Format: rewrite_todo {"line": "<task_number>", "value": "- [ ] <part>: <what will show that it holds>", "reason": "<in a few words: what the screen or the result showed that the line does not say>"}
+    2. `value` is the new line in the ToDo's own format, and it must always point at <user_request>, never drift from it: the part stays in the request's words, only what proves it changes, never to make the line easier to tick.
+    3. The line keeps its number and is open again, with your reason shown beside it; the other lines keep their numbers. An empty `value` removes the line: only for a line the request never asked for.
+    4. Example: rewrite_todo {"line": "1", "value": "- [ ] Netflix is updated: its Play Store page shows Open in place of Update", "reason": "the Updates list is empty and names no app"}"##, track),
         tool("vault", &[("id", json!({"type": "integer"})), ("value", json!({"type": "string"}))],
              r##"Fill a field with a login the user saved for the app in front: the runtime types it for you, and the value itself never reaches you.
     1. Format: vault {"id": <element_id>, "value": "<key_from_vault>"}
@@ -369,7 +345,7 @@ pub fn main_tools_quality() -> &'static Vec<Value> {
 
 pub fn main_tools_fast() -> &'static Vec<Value> {
     static T: OnceLock<Vec<Value>> = OnceLock::new();
-    T.get_or_init(|| main_tools(&[], Some(main_notes_tool_fast())))
+    T.get_or_init(|| main_tools(&[], None))
 }
 
 /// Quality mode on any Claude model: the same tools with `agent_memory` first.
@@ -380,9 +356,8 @@ pub fn main_tools_claude() -> &'static Vec<Value> {
 
 /// Per-action defaults for the main driver: guarantees route_action receives
 /// every field of an action, even if the model omits an optional-feeling
-/// one. Doubles as the field whitelist: fast mode's per-call `memory` is
-/// absent here, so it never reaches the controller. `reasoning` is listed so
-/// the parser accepts the call; the service pulls it out before routing.
+/// one. Doubles as the field whitelist. `reasoning` is listed so the parser
+/// accepts the call; the service pulls it out before routing.
 pub fn main_action_defaults() -> &'static Value {
     static D: OnceLock<Value> = OnceLock::new();
     D.get_or_init(|| {
@@ -401,6 +376,7 @@ pub fn main_action_defaults() -> &'static Value {
             "shell": {"value": ""},
             "todo_list": {"value": ""},
             "update_todo": {"value": ""},
+            "rewrite_todo": {"line": "", "value": "", "reason": ""},
             "back": {"value": "1"},
             "video_player": {"value": ""},
             "scratchpad": {"value": ""},
@@ -423,12 +399,16 @@ fn defaults_with_notes(notes_name: &str, notes: Value) -> Value {
     Value::Object(out)
 }
 
-/// Fast mode's notes tool is `memory` (next_goal alone) instead of
-/// `reasoning`; tool_calls_to_steps reads the defaults map to find the
-/// mode's notes tool.
+/// Fast mode has no notes tool: the defaults without `reasoning`.
 pub fn main_action_defaults_fast() -> &'static Value {
     static D: OnceLock<Value> = OnceLock::new();
-    D.get_or_init(|| defaults_with_notes("memory", json!({"next_goal": ""})))
+    D.get_or_init(|| {
+        let mut out = main_action_defaults().clone();
+        if let Some(map) = out.as_object_mut() {
+            map.shift_remove("reasoning");
+        }
+        out
+    })
 }
 
 pub fn main_action_defaults_claude() -> &'static Value {
@@ -608,11 +588,10 @@ pub fn tool_calls_to_steps(
     let empty = Map::new();
     let dm = defaults_map.as_object().unwrap_or(&empty);
     // When the registry has a dedicated notes tool carrying the tracking
-    // params (`reasoning`, `agent_memory`, or `memory` in fast mode), the
-    // action tools do NOT, so a malformed call's "required" list must not
-    // name them. A registry without one (older saves replayed against an old
-    // map) still carries them on every call. Read off the defaults map,
-    // which is per registry.
+    // params (`reasoning`, `agent_memory`), the action tools do NOT, so a
+    // malformed call's "required" list must not name them. Fast mode has no
+    // notes tool and no params to name. Read off the defaults map, which is
+    // per registry.
     let notes_on_own_tool = NOTE_TOOLS.iter().any(|n| {
         dm.get(*n)
             .and_then(Value::as_object)
@@ -969,8 +948,8 @@ impl LLMManager {
         let claude = provider == "anthropic" || api_name.to_lowercase().contains("claude");
 
         // Hand each provider its dialect's tool definitions: the registry is
-        // picked by mode (the main driver gets its action tools, thinking-less
-        // in fast mode; a Claude model gets the CLAUDE variant, whose notes
+        // picked by mode (the main driver gets its action tools, with no notes
+        // tool in fast mode; a Claude model gets the CLAUDE variant, whose notes
         // tool is `agent_memory`). mode="text" is the only caller that gets
         // no tools at all. Android has no minion and no coder registry.
         if mode == "minion" || cli_agent {
@@ -1373,9 +1352,9 @@ impl LLMManager {
 // ---------------------------------------------------------------------------
 
 /// The mode's (track params, names, defaults): "fast", "claude" or quality.
-fn mode_tables(speed: Option<&str>) -> (&'static Vec<(String, String)>, &'static HashSet<String>, &'static Value) {
+fn mode_tables(speed: Option<&str>) -> (&'static [(String, String)], &'static HashSet<String>, &'static Value) {
     match speed {
-        Some("fast") => (main_notes_fields_fast(), main_tool_names_fast(), main_action_defaults_fast()),
+        Some("fast") => (&[], main_tool_names_fast(), main_action_defaults_fast()),
         Some("claude") => (claude_reasoning_fields(), main_tool_names_claude(), main_action_defaults_claude()),
         _ => (main_reasoning_fields(), main_tool_names(), main_action_defaults()),
     }

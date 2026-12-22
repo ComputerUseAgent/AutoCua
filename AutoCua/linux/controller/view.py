@@ -1173,6 +1173,16 @@ class ControllerView:
                             "action": "todo_update_failed",
                             "message": f"Task {task_number} is not in the todo list"
                         })
+
+                elif action_type == "rewrite_todo":
+                    # The tracker finds the line by its number and says what it did, or why it did not
+                    success, message = self.task_tracker.rewrite_task(
+                        action_item.get("line"), action_item.get("value"), action_item.get("reason"))
+                    results.append({
+                        "status": "success" if success else "error",
+                        "action": "todo_rewritten" if success else "todo_rewrite_failed",
+                        "message": message
+                    })
                 
                 elif action_type == "scratchpad":
                     scratchpad_value = action_item.get("value")

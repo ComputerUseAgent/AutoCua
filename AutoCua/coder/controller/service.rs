@@ -3,13 +3,13 @@
 //! The port of the coder's path through mac/controller/view.py (the
 //! ControllerView class): route_action's flat path for the coder's tools
 //! (shell, read, grep, glob, write, replace, web, plan, todo_list,
-//! update_todo, wait, scratchpad, subagent, exit; and the app's Coder mode's
-//! user_choice and ask_user, which the mac coder has not), the subagent spawn (the
-//! mac minion) and the end-of-batch wait that turns each subagent's report
-//! into its call's result. The result dicts, their key order and texts, the
-//! early returns and the whole-batch error are the mac ones. Left out: the
-//! GUI services and tools, the old nested action format, the web animation
-//! and the UI events.
+//! update_todo, wait, scratchpad, subagent, exit; and rewrite_todo and the
+//! app's Coder mode's user_choice and ask_user, which the mac coder had not),
+//! the subagent spawn (the mac minion) and the end-of-batch wait that turns
+//! each subagent's report into its call's result. The result dicts, their key
+//! order and texts, the early returns and the whole-batch error are the mac
+//! ones. Left out: the GUI services and tools, the old nested action format,
+//! the web animation and the UI events.
 //!
 //! Changes from Python, on purpose:
 //! - a subagent that ends without a valid result file is reported with its
@@ -490,6 +490,17 @@ impl ControllerView {
                         Err(message) => json!({"status": "error", "action": "todo_update_failed", "message": message}),
                     };
                     results.push(Slot::Done(row));
+                }
+
+                "rewrite_todo" => {
+                    // The tracker finds the line by its number and says what
+                    // it did, or why it did not
+                    let (line, value, reason) =
+                        (arg_str(item, "line", ""), arg_str(item, "value", ""), arg_str(item, "reason", ""));
+                    results.push(Slot::Done(match self.task_tracker.rewrite_task(&line, &value, &reason) {
+                        Ok(message) => json!({"status": "success", "action": "todo_rewritten", "message": message}),
+                        Err(message) => json!({"status": "error", "action": "todo_rewrite_failed", "message": message}),
+                    }));
                 }
 
                 "scratchpad" => {

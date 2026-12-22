@@ -778,7 +778,7 @@ impl AgentService {
         let mut action_result = ctl.route_action(py, &actions)?;
         if self.ui_markers
             && actions.iter().any(|a| {
-                matches!(a.get("type").and_then(Value::as_str), Some("todo_list" | "update_todo"))
+                matches!(a.get("type").and_then(Value::as_str), Some("todo_list" | "update_todo" | "rewrite_todo"))
             })
         {
             // The coder's card in the app: its todo checklist, live.
