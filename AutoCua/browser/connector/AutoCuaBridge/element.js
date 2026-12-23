@@ -58,6 +58,10 @@ const ELEMENT_DEFAULT_CONFIG = {
     "br", "hr", "path", "defs", "g", "circle", "rect", "polygon", "use", "symbol",
     "clippath", "lineargradient", "stop", "mask", "filter", "ellipse", "line",
   ],
+  skip_when_hidden: [
+    "a", "button", "label", "select", "summary", "radio", "checkbox", "file", "range",
+    "color", "submit", "reset", "image",
+  ],
   signals: { ax_role: true, is_clickable: true, interactive_tag: true, cursor_pointer: true, focusable: false },
   limits: {
     max_elements: 300, max_name_chars: 90, max_text_chars: 140, max_href_chars: 60,
@@ -463,6 +467,7 @@ function elementScanPage(cfg, scan) {
     const sets = {
       iroles: set("interactive_roles"), lroles: set("landmark_roles"),
       itags: set("interactive_tags"), ltags: set("landmark_tags"), skip: set("skip_tags"),
+      hidden: set("skip_when_hidden"),
     };
     const bool = (g, k, d) => {
       const v = cfg[g] && cfg[g][k];
@@ -869,6 +874,15 @@ function elementScanPage(cfg, scan) {
 
         const r = intersect(b, frameClip);
         if (!r || r[2] < lim.min_w || r[3] < lim.min_h) continue;
+        // Hidden in one page pixel, for screen readers: a click on it reaches nothing, and what
+        // shows instead (a label, a card) has a line of its own (measured: Skyscanner's sort
+        // cards). The limits above drop it at scale 1 only, as that pixel is 2 wide on a Mac's
+        // Retina screen. Which elements go is the config's list.
+        if (Math.max(b[2], b[3]) < 2 * dpr &&
+            sets.hidden.has(tag === "input" ? (el.getAttribute("type") || "text").toLowerCase() : tag)) {
+          emitted.add(ni);
+          continue;
+        }
         const st = styleOf(el);
         if (st.visibility === "hidden") continue;
         if (st.opacity !== "" && pxv(st.opacity, 1) < 0.05) continue;

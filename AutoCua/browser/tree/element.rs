@@ -103,6 +103,10 @@ const DEFAULT_CONFIG: &str = r##"{
     "br","hr","path","defs","g","circle","rect","polygon","use","symbol",
     "clippath","lineargradient","stop","mask","filter","ellipse","line"
   ],
+  "skip_when_hidden": [
+    "a","button","label","select","summary","radio","checkbox","file","range",
+    "color","submit","reset","image"
+  ],
   "signals": {
     "ax_role": true,
     "is_clickable": true,
@@ -390,6 +394,7 @@ struct Limits {
     min_w: f64,
     min_h: f64,
     margin: f64,
+    page_px: f64, // one page pixel, in device px
 }
 
 struct Sets {
@@ -398,6 +403,7 @@ struct Sets {
     itags: HashSet<String>,
     ltags: HashSet<String>,
     skip: HashSet<String>,
+    hidden: HashSet<String>,
 }
 
 struct Signals {
@@ -1149,6 +1155,20 @@ impl<'a> Scanner<'a> {
             if w < lim.min_w || h < lim.min_h {
                 continue;
             }
+            // Hidden in one page pixel, for screen readers: a click on it reaches nothing,
+            // and what shows instead (a label, a card) has a line of its own (measured:
+            // Skyscanner's sort cards). The limits above drop it at scale 1 only, as that
+            // pixel is 2 wide on a Mac's Retina screen. Which elements go is the config's list.
+            if b[2].max(b[3]) < 2.0 * lim.page_px {
+                let name = match tag.as_str() {
+                    "input" => attr(ni, "type").filter(|t| !t.is_empty()).unwrap_or("text".into()).to_lowercase(),
+                    _ => tag.clone(),
+                };
+                if sets.hidden.contains(&name) {
+                    emitted_els.insert(ni);
+                    continue;
+                }
+            }
             if style(li, S_VIS) == "hidden" {
                 continue;
             }
@@ -1593,6 +1613,7 @@ impl<'a> Scanner<'a> {
             itags: cfg_set(&cfg, "interactive_tags"),
             ltags: cfg_set(&cfg, "landmark_tags"),
             skip: cfg_set(&cfg, "skip_tags"),
+            hidden: cfg_set(&cfg, "skip_when_hidden"),
         };
         let sig = Signals {
             ax_role: cfg_bool(&cfg, "signals", "ax_role", true),
@@ -1601,7 +1622,7 @@ impl<'a> Scanner<'a> {
             cursor_pointer: cfg_bool(&cfg, "signals", "cursor_pointer", true),
             focusable: cfg_bool(&cfg, "signals", "focusable", false),
         };
-        let lim = Limits {
+        let mut lim = Limits {
             max_elements: cfg_f64(&cfg, "limits", "max_elements", 300.0) as usize,
             max_name: cfg_f64(&cfg, "limits", "max_name_chars", 90.0) as usize,
             max_text: cfg_f64(&cfg, "limits", "max_text_chars", 140.0) as usize,
@@ -1609,6 +1630,7 @@ impl<'a> Scanner<'a> {
             min_w: cfg_f64(&cfg, "limits", "min_width", 2.0),
             min_h: cfg_f64(&cfg, "limits", "min_height", 2.0),
             margin: cfg_f64(&cfg, "limits", "viewport_margin", 0.0),
+            page_px: 1.0,
         };
 
         let metrics = self.rpc("Page.getLayoutMetrics", json!({}), None)?;
@@ -1628,6 +1650,7 @@ impl<'a> Scanner<'a> {
             .and_then(|v| v.as_f64())
             .unwrap_or(vw);
         let dpr = if css_vw > 0.0 { vw / css_vw } else { 1.0 };
+        lim.page_px = dpr;
 
         let sessions = self.attach_all();
         let n_sessions = sessions.len();
