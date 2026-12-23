@@ -388,9 +388,9 @@ fn upto_200_bytes(text: &str) -> String {
 /// <Tool_Capability> / <os_interaction> / <task_completion> — the prompt stays
 /// the source of truth (it is user-managed and never edited from here); this
 /// just puts the same words where a native tool call can read them. Built
-/// twice, each with NO per-call params (`track` stays {}): quality mode with a
-/// dedicated notes tool in front, `reasoning` (thinking optional, memory +
-/// next_goal every step), fast mode with none.
+/// twice, each with NO per-call params (`track` stays {}) and a dedicated
+/// notes tool in front: quality mode `reasoning` (thinking optional, memory +
+/// next_goal every step), fast mode `memory` (one text).
 ///
 /// While the dataset recorder is on, live_tools withholds the tools a
 /// recorded run must not teach (data_extraction.OFF_TOOLS).
@@ -698,14 +698,21 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     //
     // In quality mode a `reasoning` tool carries the step's notes (thinking,
     // memory, next_goal) and every action tool carries only its own fields.
-    // Fast mode has no notes tool: a fast step is its action calls alone.
+    // In fast mode a `memory` tool carries them as one text (see
+    // MAIN_NOTES_FIELDS_FAST).
     // tool_choice is forced (required / {"type": "any"} / mode="ANY"), so a
     // text-only step is unrepresentable; the text channel remains for free
     // prose only.
     // ---------------------------------------------------------------------------
 
-    // The MAIN DRIVER's `reasoning` tool fields (quality mode; fast mode has
-    // none): the coder's design in screen terms. The verdict is judged on the CURRENT
+    // Fast mode's notes tool is `memory`, one text in three labeled parts: what
+    // the last step's calls really did, what to carry on from this screen, and
+    // the next goal (<memory> in fast_system_prompt.md).
+    let fields = display(py, &[("memory", note_field(py, "Follow <memory>, all three parts, every step: \"Last step worked | failed | unclear: <what the screen or the result shows>. Carry: <critical information shown now that the task needs later, copied exactly>. Next goal: <what you do in this turn>, so that <the change the next screenshot must show> → then <the move after it>.\" 2-5 tight lines.")?.as_any())])?;
+    store(m, "MAIN_NOTES_FIELDS_FAST", &fields)?;
+
+    // The MAIN DRIVER's `reasoning` tool fields (quality mode; fast mode's are
+    // above): the coder's design in screen terms. The verdict is judged on the CURRENT
     // screenshot, targets are named by name/role in `next_goal` and locked to
     // fresh [id]s in `memory`'s Targets line every step, and the guard is the
     // visible change the next screenshot must show. No S<n> codes, no "not
@@ -740,6 +747,22 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     let made = make.call((intern!(py, "reasoning"), fields, description), Some(&keyword(py, "optional", optional)?))?;
     store(m, "MAIN_REASONING_TOOL", &made)?;
 
+    // MAIN_NOTES_TOOL_FAST = _tool("memory", MAIN_NOTES_FIELDS_FAST, r"""...""")
+    let make = name(m, "_tool")?;
+    let fields = name(m, "MAIN_NOTES_FIELDS_FAST")?;
+    let description = PyString::new(py, concat!(
+        "Your one note for this step: a log entry, not an action. It has no result and nothing waits on it, so it NEVER ends a turn: emit it FIRST, and in the SAME turn the calls that do its \"Next goal\". A turn holding only this call is wasted. It is replayed in <agent_history>: your later steps know what came of each step, what you found and what you were about to do only from here.\n",
+        "- One text, three parts, all of them every step, in this order (see <memory>):\n",
+        "  1. \"Last step worked: / failed: / unclear:\" what the last step's calls really did, judged on the CURRENT screenshot, or on the returned result for work the screen does not show (`web`, `shell`, a sub-agent's report). First step: \"Task start.\"\n",
+        "  2. \"Carry:\" the critical information the screen or a result shows now and the task needs later, copied exactly. Nothing new: \"nothing new\".\n",
+        "  3. \"Next goal:\" what you do in this turn, its targets by name (an [id] is new on every scan), and the visible change that must come of it.\n",
+        "- Not used on the `done` step: `done` is always the only call of its turn.\n",
+        "- Format: memory {\"memory\": \"Last step worked: ... Carry: ... Next goal: ..., so that ... → then ...\"}\n",
+        "- Example: memory {\"memory\": \"Last step worked: the invoice mail is open in Outlook. Carry: Northwind, invoice 4471, $1,280.00, due 14 March. Next goal: bring the file 'Invoices' in Excel to the front (ToDo: enter the invoice), so that its table shows → then type the four values into the first empty row.\"}",
+    ));
+    let made = make.call1((intern!(py, "memory"), fields, description))?;
+    store(m, "MAIN_NOTES_TOOL_FAST", &made)?;
+
     // The tools that act on the screen. While the main driver's scan is off
     // (the `scan` tool) they are taken out of the tool list sent to the model and
     // out of the names it may call, and they come back with scan on.
@@ -755,14 +778,11 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     define(m, "_main_tools", wrap_pyfunction!(main_tools, m)?)?;
 
     // MAIN_TOOLS = _main_tools({}, notes=MAIN_REASONING_TOOL)
-    // MAIN_TOOLS_FAST = _main_tools({})
-    for (key, notes) in [("MAIN_TOOLS", Some("MAIN_REASONING_TOOL")), ("MAIN_TOOLS_FAST", None)] {
+    // MAIN_TOOLS_FAST = _main_tools({}, notes=MAIN_NOTES_TOOL_FAST)
+    for (key, notes) in [("MAIN_TOOLS", "MAIN_REASONING_TOOL"), ("MAIN_TOOLS_FAST", "MAIN_NOTES_TOOL_FAST")] {
         let make = name(m, "_main_tools")?;
         let track = PyDict::new(py);
-        let made = match notes {
-            Some(notes) => make.call((track,), Some(&keyword(py, "notes", name(m, notes)?)?))?,
-            None => make.call1((track,))?,
-        };
+        let made = make.call((track,), Some(&keyword(py, "notes", name(m, notes)?)?))?;
         store(m, key, &made)?;
     }
 
@@ -797,8 +817,11 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     ])?;
     store(m, "MAIN_ACTION_DEFAULTS", &defaults)?;
 
-    // Fast mode has no notes tool: the same map without `reasoning`.
-    store(m, "MAIN_ACTION_DEFAULTS_FAST", without_reasoning(m)?.as_any())?;
+    // Fast mode: the same map with `memory` in place of `reasoning`.
+    // tool_calls_to_steps reads it to find the mode's notes tool.
+    let fast = display(py, &[("memory", display(py, &[("memory", &empty)])?.as_any())])?;
+    fast.update(without_reasoning(m)?.as_mapping())?;
+    store(m, "MAIN_ACTION_DEFAULTS_FAST", &fast)?;
 
     store(m, "MAIN_TOOL_NAMES", &name_set(m, "MAIN_TOOLS")?)?;
     store(m, "MAIN_TOOL_NAMES_FAST", &name_set(m, "MAIN_TOOLS_FAST")?)?;

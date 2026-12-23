@@ -45,6 +45,42 @@ fn stopped() -> Value {
     json!({"status": "stopped", "action": "stop", "message": "Stopped by user"})
 }
 
+/// A turn of several actions that ended early, because one failed or Stop
+/// came: `reply` is about that action alone. Made a full batch here, one
+/// result per action, as the browser's controller does: an action that ran
+/// keeps what it returned, the failed one its error, and each one after it
+/// says that it was not run, and why. Any other reply as it is.
+fn each_result(action_data: &Value, mut results: Vec<Value>, reply: Value) -> Value {
+    let status = reply.get("status").and_then(Value::as_str).unwrap_or("").to_string();
+    let stopped = status == "stopped";
+    let actions = action_data.as_array().map(Vec::as_slice).unwrap_or_default();
+    if actions.len() < 2 || !(stopped || status == "error") {
+        return reply;
+    }
+    // Some failures are in the list already, as its last entry.
+    if reply.get("results").is_none() && results.last() != Some(&reply) {
+        results.push(reply.clone());
+    }
+    let at = results.len(); // the action that ended the turn, counted from 1
+    if at > actions.len() {
+        return reply;
+    }
+    let kind = |action: &Value| action.get("type").cloned().unwrap_or(Value::Null);
+    let message = if stopped {
+        "Stopped by user".to_string()
+    } else {
+        format!(
+            "not run - stopped by the failure of action {at} ({}). The screen may have changed, so re-read the latest element_tree before retrying.",
+            py_str_of(&kind(&actions[at - 1]))
+        )
+    };
+    for action in &actions[at..] {
+        results.push(json!({"status": if stopped { "stopped" } else { "not_run" }, "action": kind(action), "message": message}));
+    }
+    let said = reply.get("message").cloned().unwrap_or_else(|| json!("Unknown error"));
+    json!({"status": status, "action": "multiple", "results": results, "message": said})
+}
+
 /// The animated "🌐 Web..." line while a web search runs. Terminal only: the
 /// `\r` overwrite only works in a real terminal, and in the UI's piped
 /// subprocess it would just dump carriage returns into the reader.
@@ -223,11 +259,12 @@ impl ControllerView {
     /// Python error for a failed action: that becomes an error RESULT the
     /// model sees (a KeyboardInterrupt still flies).
     pub fn route_action(&self, py: Python<'_>, action_data: &Value) -> PyResult<Value> {
-        match self.route(py, action_data) {
-            Ok(result) => Ok(result),
+        let mut results: Vec<Value> = Vec::new();
+        let reply = match self.route(py, action_data, &mut results) {
+            Ok(result) => result,
             Err(ActErr::Msg(message)) => {
                 eprintln!("Error routing action: {message}");
-                Ok(json!({"status": "error", "message": message}))
+                json!({"status": "error", "message": message})
             }
             Err(ActErr::Py(e)) => {
                 if !e.is_instance_of::<PyException>(py) {
@@ -235,9 +272,10 @@ impl ControllerView {
                 }
                 let message = e.value(py).to_string();
                 eprintln!("Error routing action: {message}");
-                Ok(json!({"status": "error", "message": message}))
+                json!({"status": "error", "message": message})
             }
-        }
+        };
+        Ok(each_result(action_data, results, reply))
     }
 
     /// Web search status for the frontend's web animation: "start" or "end",
@@ -257,15 +295,15 @@ impl ControllerView {
         Ok(())
     }
 
-    fn route(&self, py: Python<'_>, action_data: &Value) -> Result<Value, ActErr> {
+    /// Every action in turn, then the reply. What each one returned goes into
+    /// `results`.
+    fn route(&self, py: Python<'_>, action_data: &Value, results: &mut Vec<Value>) -> Result<Value, ActErr> {
         // Accept a single flat action dict by wrapping it in a list
         let actions: Vec<Value> = match action_data {
             Value::Object(_) => vec![action_data.clone()],
             Value::Array(items) => items.clone(),
             _ => Vec::new(),
         };
-
-        let mut results: Vec<Value> = Vec::new();
 
         for action_item in &actions {
             // Check stop before every action

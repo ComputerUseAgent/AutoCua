@@ -7,9 +7,10 @@
 //! on the next request. That is the point of native tool calling: the model
 //! sees itself having called tools in the shape every provider was trained
 //! on, not a text that says it did. The notes ride on a call of their own:
-//! `reasoning` {thinking, memory, next_goal} in quality mode; fast mode has
-//! none. Older saves carry them as arguments of the action calls, or on the
-//! `memory` call fast mode had, and the renderers read all of them. Anything
+//! `reasoning` {thinking, memory, next_goal} in quality mode, `memory`
+//! {memory} in fast mode. Older saves carry them as arguments of the action
+//! calls or, in fast mode, as `next_goal` on the `memory` call or not at all,
+//! and the renderers read all of these. Anything
 //! that is not our JSON (a bridge note, a legacy "<Step_no=N />\n{...}" step,
 //! a request marker) is replayed as plain text, so resumed chats keep
 //! working. A legacy tool slot is wrapped in <tool_response> again, so saves
@@ -54,8 +55,8 @@ const BARE_SLOT_PREFIXES: [&str; 3] = ["<updated_user_request", "<tool_response"
 /// What the snapshot shows for `thinking` on a step that had none. The model
 /// never writes this word: a route step leaves the field out (or passes ""),
 /// and the renderer fills it in, so a reader can tell "nothing thought, on
-/// purpose" from "nothing recorded". Fast mode, which has no `thinking` at
-/// all, renders the same way.
+/// purpose" from "nothing recorded". Fast mode has no `thinking` at all, so
+/// its turns show none.
 const SKIPPED_THINKING: &str = "skipped";
 
 /// The `reasoning` call's result on the wire. Every provider needs a result
@@ -64,8 +65,7 @@ const SKIPPED_THINKING: &str = "skipped";
 const REASONING_RESULT: &str = "ok";
 
 /// The calls whose whole content is the notes: `reasoning`, Claude's
-/// `agent_memory`, and `memory` and `notes`, which fast mode had, still in
-/// older saves.
+/// `agent_memory`, fast mode's `memory`, and `notes`, its name in older saves.
 const NOTE_CALLS: [&str; 4] = ["reasoning", "agent_memory", "memory", "notes"];
 
 /// A legacy entry's '<Step_no=N />' line and the JSON after it, as the
@@ -377,13 +377,14 @@ fn wire_calls_from<'py>(calls: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyList>
 /// DISPLAY ONLY: one native assistant turn in the familiar four-block shape
 /// {"thinking", "memory", "next_goal", "action"}. The notes are taken OUT of
 /// the call arguments (the `reasoning` or `agent_memory` call in quality
-/// mode, fast mode's `memory` call or the first action call in older
+/// mode, fast mode's `memory` call, or the first action call in older
 /// saves) and shown as fields of their own. The notes call itself is NOT
 /// listed under action. A missing `thinking` renders as "skipped". The API
 /// payload is untouched: the model keeps getting the native transcript.
 /// What its screenshot showed comes first, as "image_to_text"
-/// (image_to_text/service.rs). Fast mode has no notes: such a turn, and any
-/// turn with `notes` false, shows them only when it has some.
+/// (image_to_text/service.rs). A fast turn shows the one note it has
+/// (`memory`, or `next_goal` in an older save), and such a turn without any,
+/// like any turn with `notes` false, shows none.
 #[pyfunction]
 #[pyo3(signature = (text, calls, notes = true))]
 fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>, notes: bool) -> PyResult<Bound<'py, PyAny>> {
@@ -392,6 +393,7 @@ fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>, notes: 
     let actions = PyList::empty(py);
     let (seen, text) = seen_first(text)?;
     let mut noted = notes && seen.is_empty();
+    let mut fast = false;
     // thinking, memory, next_goal
     let mut notes = [empty(), empty(), empty()];
     for tc in or_list(calls)?.try_iter()? {
@@ -430,9 +432,10 @@ fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>, notes: 
             }
         }
         let called = or_text(function.call_method1("get", ("name",))?)?;
-        if PyTuple::new(py, NOTE_CALLS)?.contains(called)? {
+        if PyTuple::new(py, NOTE_CALLS)?.contains(&called)? {
             // Its whole content is the note fields above.
             noted = true;
+            fast |= PyTuple::new(py, ["memory", "notes"])?.contains(called)?;
             continue;
         }
         // {"type": fn.get("name") or "", **args}
@@ -448,7 +451,7 @@ fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>, notes: 
         thinking
     } else {
         let spoken = or_text(text)?.call_method0("strip")?;
-        if spoken.is_truthy()? || !noted {
+        if spoken.is_truthy()? || !noted || fast {
             spoken
         } else {
             name(py, "SKIPPED_THINKING")?
@@ -461,8 +464,10 @@ fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>, notes: 
     if thinking.is_truthy()? {
         shown.set_item("thinking", thinking)?;
     }
-    if noted {
+    if noted && (!fast || memory.is_truthy()?) {
         shown.set_item("memory", memory)?;
+    }
+    if noted && (!fast || next_goal.is_truthy()?) {
         shown.set_item("next_goal", next_goal)?;
     }
     shown.set_item("action", actions)?;

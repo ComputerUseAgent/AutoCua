@@ -1345,7 +1345,9 @@ class ControllerView:
         """
         acting = False           # `_acting` is held: a step that sends input to the Agent screen is in flight
         try:
-            results = []
+            # Kept on the controller too: a turn that ends early (a failed action, Stop) returns that
+            # one result, and the loop gives the other calls theirs from here (each_result, computer/service.rs).
+            results = self.turn_results = []
             skip_reason = None   # set by agent_wait: the rest of the turn is not run
 
             for action_item in action_data:

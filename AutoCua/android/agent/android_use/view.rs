@@ -265,7 +265,7 @@ pub const REASONING_RESULT: &str = "ok";
 /// DISPLAY-ONLY rendering of one native assistant turn as the familiar block
 /// shape {"thinking", "memory", "next_goal", "action"}. The notes are pulled
 /// OUT of the call arguments (the `reasoning` or `agent_memory` call in
-/// quality mode, fast mode's `memory` call or the first action call in
+/// quality mode, fast mode's `memory` call, or the first action call in
 /// older saves) and shown as their own fields; the notes call itself is NOT
 /// listed under action, and a `thinking` the `reasoning` call left out
 /// renders as "skipped". The API payload is untouched: the model keeps
@@ -308,16 +308,16 @@ pub fn snapshot_value(text: &str, calls: &Value) -> Value {
             _ => Map::new(),
         };
         let name = func.get("name").and_then(Value::as_str).unwrap_or("");
-        // `agent_memory` is Claude's notes tool; `memory` and `notes` are the
-        // ones fast mode had, still in older saves.
+        // `agent_memory` is Claude's notes tool, `memory` fast mode's, and
+        // `notes` its name in older saves.
         let is_note = matches!(name, "reasoning" | "agent_memory" | "memory" | "notes");
         if name == "reasoning" || name == "agent_memory" {
             // The `reasoning` call carries all three by contract; an omitted
             // `thinking` is a route step and must still render (as "skipped").
             // Claude's `agent_memory` renders the same way: its thinking slot
             // carries the model's own prose when there is any, else "skipped".
-            // Fast mode's `memory` call, in older saves, carries `next_goal`
-            // alone, which the loop below picks up, so those turns keep
+            // Fast mode's `memory` call carries `memory` alone (`next_goal` in
+            // older saves), which the loop below picks up, so its turns keep
             // omitting `thinking`.
             present.extend(KEYS);
         }

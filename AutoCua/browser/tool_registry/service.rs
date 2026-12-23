@@ -41,8 +41,8 @@ pub const META_PROVIDERS: [&str; 2] = ["openrouter", "google"];
 // The step's notes ride on a dedicated tool, called FIRST in every step,
 // while the action tools carry only their own fields. Quality mode: the
 // `reasoning` tool, {thinking, memory, next_goal} (thinking optional: a route
-// step omits it). Fast mode has no notes tool: a fast step is its action
-// calls alone.
+// step omits it). Fast mode: the `memory` tool, one text that says what the
+// last step did, what to carry on and the next goal.
 // ---------------------------------------------------------------------------
 
 /// The `reasoning` tool's fields (quality mode), in page terms: the verdict
@@ -78,13 +78,21 @@ pub fn claude_reasoning_fields() -> &'static Vec<(String, String)> {
     ])
 }
 
-// }
+/// The fast `memory` tool's one field: a single text in three labeled parts,
+/// what the last batch did, what a later step needs, and the next goal
+/// (<memory> in fast_system_prompt.md).
+pub fn main_memory_fields_fast() -> &'static Vec<(String, String)> {
+    static P: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    P.get_or_init(|| vec![
+        ("memory".to_string(), r#"Follow <memory>, all three parts, every step: "Did: <last batch> - <worked | failed at <call> | unclear>, <what the page shows>. Need later: <facts this page will not be there to give, exactly as shown | none>. Next goal: <first ..., then ..., then ...>. If <visible change> → <next move | think: <decision>>.""#.to_string()),
+    ])
+}
 
 /// Build one canonical tool def — name + parameters + description. All
 /// params are required unless named in `optional`, so the controller always
 /// sees every field of an action (the only optional one today is the
-/// `reasoning` tool's `thinking`, which a route step omits). `track` (the
-/// `reasoning` tool's own three fields) rides ahead of the action fields.
+/// `reasoning` tool's `thinking`, which a route step omits). `track` (a notes
+/// tool's own fields) rides ahead of the action fields.
 fn tool(name: &str, params: &[(&str, Value)], description: &str, track: &[(String, String)]) -> Value {
     tool_opt(name, params, description, track, &[])
 }
@@ -128,8 +136,8 @@ fn tool_opt(
 /// only additions are schema-required params the prompt text never named
 /// (click's `times`, input's `enter` false case), appended as extra rules.
 /// Built twice, each with NO per-call params (`track` stays empty) and a
-/// notes tool in front for quality mode (`main_reasoning_tool()`); fast mode
-/// has none.
+/// notes tool in front: quality mode `main_reasoning_tool()`, fast mode
+/// `main_memory_tool_fast()`.
 fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
     let mut tools: Vec<Value> = Vec::new();
     if let Some(t) = notes {
@@ -509,7 +517,23 @@ pub fn main_reasoning_tool() -> &'static Value {
              main_reasoning_fields(), REASONING_OPTIONAL))
 }
 
-// }
+/// The fast notes tool: `memory`, one text (main_memory_fields_fast).
+pub fn main_memory_tool_fast() -> &'static Value {
+    static T: OnceLock<Value> = OnceLock::new();
+    T.get_or_init(|| tool("memory", &[],
+             r#"Your one note for this step, and your context for the next one: the page is replaced and your thinking is not kept, so what this note leaves out is lost. It is a log entry, not an action: it has no result and nothing waits on it, so it NEVER ends a turn. Emit it FIRST, and in the SAME turn the batch that does its "Next goal". A turn holding only this call is wasted.
+- One text, three parts, all of them every step, in this order (see <memory>):
+  1. "Did:" what the last batch did, judged on its results and the CURRENT page: worked, failed at <call> (nothing after it was executed) or unclear (still loading), and what the page shows. First step: "task start".
+  2. "Need later:" the facts a later step needs and this page will not be there to give, exactly as shown: a value, a url, the state you leave behind, what was ruled out and why. Only what is new; "none" when nothing is.
+  3. "Next goal:" the batch you send in this turn, told as the sequence it runs in - first, then, then - with targets by NAME/ROLE (an [id] is new on every scan). "If ..." is the visible change that proves the whole batch; behind the "→" goes the move after it, or "think: <what to decide>".
+- Results only, never the reasoning behind them, and no longer than the facts need.
+- Not used on the `done` step: `done` is always the only call of its turn.
+- Format: memory {"memory": "Did: <last batch> - <worked | failed at <call> | unclear>, <what the page shows>. Need later: <facts | none>. Next goal: <first ..., then ..., then ...>. If <visible change> → <next move | think: <decision>>."}
+- Examples:
+  1. memory {"memory": "Did: set the sort - worked, it reads Price: Low to High and the list reordered. Need later: the iPhone 16 128GB is $799, the first that meets the lines. Next goal: first tick cheapest, then open it. If its page shows the iPhone 16 title → think: check 128GB and stock."}
+  2. memory {"memory": "Did: filled the contact form - failed at Phone, it returned an error and Continue was not executed. Need later: Phone takes digits only. Next goal: first fill Phone with 07700900123, then click Continue. If the payment page opens → think: survey it."}"#,
+             main_memory_fields_fast()))
+}
 
 /// Claude's notes tool (quality mode): `agent_memory` {memory, next_goal},
 /// both required: the two fields the browser agent's prompt names in <blocks>.
@@ -530,10 +554,37 @@ pub fn main_tools_quality() -> &'static Vec<Value> {
 
 pub fn main_tools_fast() -> &'static Vec<Value> {
     static T: OnceLock<Vec<Value>> = OnceLock::new();
-    // No notes tool in front: a fast step is its action calls alone. The ToDo
-    // tools are quality mode's, `rewrite_todo` included: fast_system_prompt.md
-    // describes that ToDo now (owner, 2026-12-21).
-    T.get_or_init(|| main_tools(&[], None))
+    // `memory` in front, then a batch of actions, as in quality mode (owner,
+    // 2026-12-23). The ToDo tools are quality mode's, `rewrite_todo` included.
+    T.get_or_init(|| with_fast_scratchpad(main_tools(&[], Some(main_memory_tool_fast()))))
+}
+
+/// Fast mode's own `scratchpad` text, after <scratchpad> in
+/// fast_system_prompt.md: a note has to earn its call and several facts go into
+/// one entry, where the other modes write every milestone, one fact a call.
+fn with_fast_scratchpad(tools: Vec<Value>) -> Vec<Value> {
+    tools
+        .into_iter()
+        .map(|t| match t.get("name").and_then(Value::as_str) {
+            Some("scratchpad") => tool("scratchpad", &[("value", json!({"type": "string"}))],
+             r#"Your durable note store: the milestones achieved, plus the critical information a later step needs and no later page will show again. Follow <scratchpad>.
+  1. Format: scratchpad {"value": "<one_line_verified_note>"}
+  2. Examples:
+    1. Milestone: scratchpad {"value": "**Milestone:** signed in to amazon.com - account menu shows the user name"}
+    2. Several facts, one entry: scratchpad {"value": "Results page: sort reads **Price: Low to High**; first result that meets the lines is the iPhone 16 128GB at **$799**"}
+    3. Greater milestone: scratchpad {"value": "**Done:** iPhone 16 128GB in the cart on amazon.com - the cart lists it at **$799**"}
+    4. Key fact: scratchpad {"value": "Product page: https://www.amazon.com/dp/B0DGHYDZR9 - iPhone 16 128GB"}
+    5. Answer: scratchpad {"value": "**Key metric:** Disney+ revenue (Q3 2025) = **$2.1B**"}
+    6. Correction: scratchpad {"value": "Site note: the Sort menu opens from the 'Sort by' button only - a click on its label does nothing"}
+  3. Every write is a call, so a note has to earn it. Worth a call: a value the next page will no longer show, the url of a page you must come back to, a belief about this site that was just corrected, a milestone a later step could not tell from the page in front of it (signed in, the item in the cart, a message sent). Not worth one: what the current tree still shows, or what the last calls in <agent_history> already say.
+  4. Only write after visual confirmation on the CURRENT page - never assume an action landed.
+  5. Write in the same turn the page shows it. Several facts confirmed together go into ONE entry, one line, never one call each.
+  6. The live file is rendered in your input as <scratchpad> once any entries exist - check it before recording, so entries never duplicate.
+  7. Write `value` in Markdown - inline only (`**bold**`, backticks, links), never a line break.
+  8. The screenshot does not stay: once you act it is gone, and only a short text of it (`image_to_text`) is kept, which can leave a value out. So each number, name, date or price the task will need later is written here exactly as the page shows it BEFORE you leave that page, switch tab or tick its ToDo line."#, &[]),
+            _ => t,
+        })
+        .collect()
 }
 
 /// The ToDo tools as they were before `rewrite_todo`, word for word. Scrape
@@ -603,15 +654,16 @@ const USER_TOOLS: [&str; 2] = ["user_choice", "ask_user"];
 
 /// Per-action defaults — guarantees route_action always receives every field
 /// of an action, even one the model left out. The notes tools (`reasoning`
-/// in quality mode, `agent_memory` on a Claude model) are listed so the
-/// parser accepts the call; the service pulls it out before routing, and the
-/// mode's name set decides which is offered. Fast mode has none.
+/// in quality mode, `agent_memory` on a Claude model, `memory` in fast mode)
+/// are listed so the parser accepts the call; the service pulls it out before
+/// routing, and the mode's name set decides which is offered.
 pub fn main_action_defaults() -> &'static Value {
     static D: OnceLock<Value> = OnceLock::new();
     D.get_or_init(|| {
         json!({
             "reasoning": {"thinking": "", "memory": "", "next_goal": ""},
             "agent_memory": {"memory": "", "next_goal": ""},
+            "memory": {"memory": ""},
             "new_tab": {"value": ""},
             "switch_tab": {"id": 0},
             "close_tab": {"id": 0},
@@ -843,7 +895,7 @@ fn coerce(value: &Value, default: &Value) -> Value {
 /// track): actions for route_action (tracking params STRIPPED), calls echoed
 /// back next request keyed by id, rejects for unknown/empty calls, track =
 /// the tracking params stitched from the step's calls (the `reasoning` call
-/// in quality mode; none in fast mode). `names` is the
+/// in quality mode, `memory` in fast mode). `names` is the
 /// registry this mode sends (main_tool_names / main_tool_names_fast).
 #[allow(clippy::type_complexity)]
 pub fn tool_calls_to_steps(
@@ -1680,8 +1732,7 @@ pub fn _tool_calls_to_steps_debug<'py>(
         pythonize::depythonize(&tool_calls)?
     };
     let fast = speed.as_deref() == Some("fast");
-    // Fast carries no notes fields: it has no notes tool.
-    let track_params: &[(String, String)] = if fast { &[] } else { main_reasoning_fields() };
+    let track_params = if fast { main_memory_fields_fast() } else { main_reasoning_fields() };
     let names = if fast { main_tool_names_fast() } else { main_tool_names() };
     let (actions, calls, rejects, track) = tool_calls_to_steps(&calls_val, track_params, names);
     let track_map: Map<String, Value> =

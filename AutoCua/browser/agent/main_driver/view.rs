@@ -278,12 +278,11 @@ pub const REASONING_RESULT: &str = "ok";
 /// call in quality mode, the first action call in fast mode and in older
 /// saves) and shown as
 /// their own fields; the notes call itself is NOT listed under action, and a
-/// missing `thinking` renders as "skipped". A turn without notes (Fast has no
-/// notes tool, scrape mode neither) renders without those fields; an older
-/// fast turn (its notes on the `memory` call, `next_goal` alone) renders only
-/// {"next_goal", "action"}. What its screenshot showed comes first, as
-/// "image_to_text". Returned as a Value; snapshot_turn() renders it with
-/// indent=2.
+/// missing `thinking` renders as "skipped". A turn without notes (scrape mode
+/// has no notes tool) renders without those fields, and a fast turn (its note
+/// on the `memory` call) with the one it has: `memory`, or `next_goal` in an
+/// older save. What its screenshot showed comes first, as "image_to_text".
+/// Returned as a Value; snapshot_turn() renders it with indent=2.
 pub fn snapshot_value(text: &str, calls: &Value) -> Value {
     let mut actions: Vec<Value> = Vec::new();
     let mut fast_notes = false;
@@ -352,9 +351,6 @@ pub fn snapshot_value(text: &str, calls: &Value) -> Value {
             actions.push(Value::Object(action));
         }
     }
-    if fast_notes {
-        return json!({"next_goal": next_goal, "action": actions});
-    }
     let (seen, words) = text_parts(text);
     let mut turn = Map::new();
     if !seen.is_empty() {
@@ -365,14 +361,16 @@ pub fn snapshot_value(text: &str, calls: &Value) -> Value {
     if thinking.is_empty() {
         thinking = words.trim().to_string();
     }
-    if noted && thinking.is_empty() {
+    if noted && !fast_notes && thinking.is_empty() {
         thinking = SKIPPED_THINKING.to_string();
     }
     if !thinking.is_empty() {
         turn.insert("thinking".into(), json!(thinking));
     }
-    if noted {
+    if noted && !(fast_notes && memory.is_empty()) {
         turn.insert("memory".into(), json!(memory));
+    }
+    if noted && !(fast_notes && next_goal.is_empty()) {
         turn.insert("next_goal".into(), json!(next_goal));
     }
     turn.insert("action".into(), Value::Array(actions));

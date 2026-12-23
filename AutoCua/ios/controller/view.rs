@@ -748,13 +748,52 @@ fn unknown<'py>(py: Python<'py>, action_type: &Obj<'py>, results: &Bound<'py, Py
     Ok(None)
 }
 
-/// route_action's try block: every action in turn, then the reply.
-fn route<'py>(slf: &Obj<'py>, action_data: &Obj<'py>) -> PyResult<Obj<'py>> {
+/// A turn of several actions that ended early, because one failed or Stop
+/// came: `reply` is about that action alone. Made a full batch here, one
+/// result per action, as the browser's controller does: an action that ran
+/// keeps what it returned, the failed one its error, and each one after it
+/// says that it was not run, and why. Any other reply as it is.
+fn each_result<'py>(action_data: &Obj<'py>, results: &Bound<'py, PyList>, reply: Obj<'py>) -> PyResult<Obj<'py>> {
+    let py = reply.py();
+    let status = get(&reply, "status")?;
+    let stopped = status.eq("stopped")?;
+    if is_dict(action_data)? || action_data.len()? < 2 || !(stopped || status.eq("error")?) {
+        return Ok(reply);
+    }
+    // Some failures are in the list already, as its last entry.
+    let listed = get(&reply, "results")?.is(results)
+        || (!results.is_empty() && results.get_item(results.len() - 1)?.is(&reply));
+    let each = PyList::new(py, results.iter())?;
+    if !listed {
+        each.append(&reply)?;
+    }
+    let at = each.len(); // the action that ended the turn, counted from 1
+    if at > action_data.len()? {
+        return Ok(reply);
+    }
+    let message = if stopped {
+        text(py, "Stopped by user")
+    } else {
+        let parts = [
+            text(py, &format!("not run - stopped by the failure of action {at} (")),
+            text(py, "). The screen may have changed, so re-read the latest element_tree before retrying."),
+        ];
+        fstring(py, &[&parts[0], &get(&action_data.get_item(at - 1)?, "type")?, &parts[1]])?
+    };
+    let not_run = if stopped { "stopped" } else { "not_run" };
+    for action in action_data.try_iter()?.skip(at) {
+        each.append(display!(py, {"status": not_run, "action": get(&action?, "type")?, "message": &message}))?;
+    }
+    let said = reply.call_method1("get", ("message", "Unknown error"))?;
+    Ok(display!(py, {"status": &status, "action": "multiple", "results": &each, "message": &said}).into_any())
+}
+
+/// route_action's try block: every action in turn, then the reply. What each
+/// one returned goes into `results`.
+fn route<'py>(slf: &Obj<'py>, action_data: &Obj<'py>, results: &Bound<'py, PyList>) -> PyResult<Obj<'py>> {
     let py = slf.py();
     // Accept a single flat action dict by wrapping it in a list
     let action_data = if is_dict(action_data)? { PyList::new(py, [action_data])?.into_any() } else { action_data.clone() };
-
-    let results = PyList::empty(py);
 
     for action_item in action_data.try_iter()? {
         let action_item = action_item?;
@@ -772,44 +811,44 @@ fn route<'py>(slf: &Obj<'py>, action_data: &Obj<'py>) -> PyResult<Obj<'py>> {
         let item = &action_item;
 
         let ended = if action_type.eq("click")? {
-            click(slf, item, &results)?
+            click(slf, item, results)?
         } else if action_type.eq("ground_click")? {
-            ground_click(slf, item, &results)?
+            ground_click(slf, item, results)?
         } else if action_type.eq("ground_scroll")? {
-            ground_scroll(slf, item, &results)?
+            ground_scroll(slf, item, results)?
         } else if action_type.eq("input")? {
-            input(slf, item, &results)?
+            input(slf, item, results)?
         } else if action_type.eq("scroll")? {
-            scroll(slf, item, &results)?
+            scroll(slf, item, results)?
         } else if action_type.eq("open_app")? {
-            open_app(slf, item, &results)?
+            open_app(slf, item, results)?
         } else if action_type.eq("wait")? {
-            wait(slf, item, &results)?
+            wait(slf, item, results)?
         } else if action_type.eq("web")? {
-            web(slf, item, &results)?
+            web(slf, item, results)?
         } else if action_type.eq("shell")? {
-            shell(slf, item, &results)?
+            shell(slf, item, results)?
         } else if action_type.eq("vault")? && names_pin(item)? && off_text_field(slf, item)? {
             // A PIN aimed at no text field (id 0) goes to the keypad path:
             // the lock screen and app PIN pads have no field to type into.
             // A PIN field is filled like any other key, below.
-            vault_pin(slf, &action_data, &results)?
+            vault_pin(slf, &action_data, results)?
         } else if action_type.eq("vault")? {
-            vault_fill(slf, item, &results)?
+            vault_fill(slf, item, results)?
         } else if action_type.eq("video_player")? {
-            video_player(slf, item, &results)?
+            video_player(slf, item, results)?
         } else if action_type.eq("todo_list")? {
-            todo_list(slf, item, &results)?
+            todo_list(slf, item, results)?
         } else if action_type.eq("update_todo")? {
-            update_todo(slf, item, &results)?
+            update_todo(slf, item, results)?
         } else if action_type.eq("rewrite_todo")? {
-            rewrite_todo(slf, item, &results)?
+            rewrite_todo(slf, item, results)?
         } else if action_type.eq("scratchpad")? {
-            scratchpad(slf, item, &results)?
+            scratchpad(slf, item, results)?
         } else if action_type.eq("done")? {
             done(py, item)?
         } else {
-            unknown(py, &action_type, &results)?
+            unknown(py, &action_type, results)?
         };
         if let Some(reply) = ended {
             return Ok(reply);
@@ -821,12 +860,12 @@ fn route<'py>(slf: &Obj<'py>, action_data: &Obj<'py>) -> PyResult<Obj<'py>> {
         }
     }
 
-    if name(py, "len")?.call1((&results,))?.eq(0)? {
+    if name(py, "len")?.call1((results,))?.eq(0)? {
         Ok(display!(py, {"status": "error", "message": "No valid action found"}).into_any())
-    } else if name(py, "len")?.call1((&results,))?.eq(1)? {
+    } else if name(py, "len")?.call1((results,))?.eq(1)? {
         results.as_any().get_item(0)
     } else {
-        Ok(display!(py, {"status": "success", "action": "multiple", "results": &results}).into_any())
+        Ok(display!(py, {"status": "success", "action": "multiple", "results": results}).into_any())
     }
 }
 
@@ -990,11 +1029,13 @@ impl ControllerView {
     #[doc = "\nRoute actions to appropriate service based on action type.\n\nFlat action format (matching the macOS agent):\n    [{\"type\": \"click\", \"id\": 4}, {\"type\": \"wait\", \"value\": \"2\"}, ...]\n\nArgs:\n    action_data (list): The action list from the LLM response.\n        A single flat action dict is also accepted and wrapped.\n\nReturns:\n    dict: Result of the action execution (single result, or\n          {\"action\": \"multiple\", \"results\": [...]} for a sequence).\n"]
     fn route_action<'py>(slf: &Bound<'py, Self>, action_data: &Obj<'py>) -> PyResult<Obj<'py>> {
         let py = slf.py();
-        let routed = route(slf.as_any(), action_data);
-        except_exception(py, routed, |e| {
+        let results = PyList::empty(py);
+        let routed = route(slf.as_any(), action_data, &results);
+        let reply = except_exception(py, routed, |e| {
             log_error(py, "Error routing action: ", e)?;
             Ok(display!(py, {"status": "error", "message": &str_of(py, e)?}).into_any())
-        })
+        })?;
+        each_result(action_data, &results, reply)
     }
 
     /// Set the elements mapping in controller service

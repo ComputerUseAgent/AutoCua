@@ -10,8 +10,10 @@
 //! screenshot is a whole screen). Both get a screenshot at the same time, so its
 //! text is there about when the other's answer is. It gets the calls made since
 //! its last answer (they led to the screenshot), the user's request, the page's
-//! address or the name of the app in front, and the screenshot. Its own history
-//! holds its answers alone, never an input. When nothing changed since the
+//! address or the name of the app in front, the element tree and the screenshot:
+//! an element's number covers the first digit of a short text there ("4.0"), and
+//! the tree has it whole. Its own history holds its answers alone, never an
+//! input. When nothing changed since the
 //! screenshot before (same address or app, same pixels but for the browser
 //! agent's own glow), nothing is sent: the text of that one is used again,
 //! and it says first that nothing changed when the agent had acted on the page
@@ -282,9 +284,20 @@ impl ImageToText {
 
     /// The input of step `number` goes out, and its screenshot to a thread of its
     /// own here (None: a step without one). `place` is the page's address, or the
-    /// name of the app in front. `scale` is the screen's (same_page).
-    pub fn start(&self, py: Python<'_>, number: i64, picture: Option<&str>, request: &str, place: &str, scale: f64) {
-        // What the vault has typed until now may be on this screenshot.
+    /// name of the app in front, `tree` the element tree as the agent gets it, in
+    /// its tags. `scale` is the screen's (same_page).
+    #[allow(clippy::too_many_arguments)]
+    pub fn start(
+        &self,
+        py: Python<'_>,
+        number: i64,
+        picture: Option<&str>,
+        request: &str,
+        place: &str,
+        tree: &str,
+        scale: f64,
+    ) {
+        // What the vault has typed until now may be on this screenshot, and in the tree.
         let secrets = self.shows.secrets(py);
         let mut state = self.shared.lock();
         state.current = None;
@@ -330,8 +343,10 @@ impl ImageToText {
             ),
         };
         let place: String = hide_these(place, &secrets).chars().take(1000).collect();
+        let tree = hide_these(tree, &secrets);
         messages.push(json!({"role": "user", "content": format!(
-            "{calls}<user_request>\n{request}\n</user_request>\n\n<{tag}>{place}</{tag}>\n\n<image>The {what} now</image>"
+            "{calls}<user_request>\n{request}\n</user_request>\n\n<{tag}>{place}</{tag}>\n\n{tree}\n\n\
+             <image>The {what} now</image>"
         )}));
 
         let picture = Arc::new(Picture { base64: picture.to_string(), pixels: OnceLock::new() });

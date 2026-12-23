@@ -1508,15 +1508,15 @@ fn stripped(x: Bound<'_, PyAny>) -> PyResult<String> {
 }
 
 /// _render_tool_calls: a native assistant turn's tool_calls, readable. The
-/// notes are shown when the turn has them: Fast has no notes tool. `seen` is
-/// what a browser step's screenshot showed, which comes first.
+/// notes are shown when the turn has them: Fast has its `memory` call alone.
+/// `seen` is what a browser step's screenshot showed, which comes first.
 fn render_tool_calls(calls: &Bound<'_, PyAny>, seen: &str, coder: bool) -> PyResult<String> {
     if coder {
         return render_coder_calls(calls);
     }
     let py = calls.py();
     let (mut thinking, mut memory, mut next_goal) = (String::new(), String::new(), String::new());
-    let mut noted = false;
+    let (mut noted, mut fast) = (false, false);
     let actions = PyList::empty(py);
     for tc in or_list(calls.clone())?.try_iter()? {
         let tc = tc?;
@@ -1542,6 +1542,10 @@ fn render_tool_calls(calls: &Bound<'_, PyAny>, seen: &str, coder: bool) -> PyRes
             next_goal = step_next_goal;
         }
         let name = or_str(get(&function, "name")?)?;
+        if name.eq("memory")? {
+            fast = true; // the call is its note, shown above the actions
+            continue;
+        }
         actions.append(action_of(&name, &args)?)?;
     }
     let rendered = PyDict::new(py);
@@ -1549,11 +1553,15 @@ fn render_tool_calls(calls: &Bound<'_, PyAny>, seen: &str, coder: bool) -> PyRes
         rendered.set_item(IMAGE_TEXT, seen)?;
     }
     if noted {
-        rendered.set_item("thinking", if thinking.is_empty() { "skipped" } else { thinking.as_str() })?;
+        if !fast || !thinking.is_empty() {
+            rendered.set_item("thinking", if thinking.is_empty() { "skipped" } else { thinking.as_str() })?;
+        }
         if !memory.is_empty() {
             rendered.set_item("memory", memory)?;
         }
-        rendered.set_item("next_goal", next_goal)?;
+        if !fast || !next_goal.is_empty() {
+            rendered.set_item("next_goal", next_goal)?;
+        }
     }
     rendered.set_item("action", actions)?;
     json_dumps(py, rendered.as_any(), true, false)
@@ -3185,8 +3193,8 @@ impl ConversationService {
     /// substance rides in the calls).
     ///
     /// `memory` is a MAIN-DRIVER tracking param, so it is rendered only when
-    /// present, and a turn without notes (Fast has none) shows none of the
-    /// three. coder=True (a Coder chat): the Rust coder's turn as its own
+    /// present, and a turn shows only the notes it has (Fast: `memory` alone,
+    /// or none). coder=True (a Coder chat): the Rust coder's turn as its own
     /// conversation log shows it, `insight` and `next_goal` being calls of
     /// their own, and only what the turn has: {insight, next_goal, action}.
     #[staticmethod]

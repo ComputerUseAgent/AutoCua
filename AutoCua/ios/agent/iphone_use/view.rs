@@ -7,9 +7,10 @@
 //! on the next request. That is the point of native tool calling: the model
 //! sees itself having called tools in the shape every provider was trained
 //! on, not a text that says it did. The notes ride on a call of their own:
-//! `reasoning` {thinking, memory, next_goal} in quality mode; fast mode has
-//! none. Older saves carry them as arguments of the action calls, or on the
-//! `memory` call fast mode had, and the renderers read all of them. Anything
+//! `reasoning` {thinking, memory, next_goal} in quality mode, `memory`
+//! {memory} in fast mode. Older saves carry them as arguments of the action
+//! calls or, in fast mode, as `next_goal` on the `memory` call or not at all,
+//! and the renderers read all of these. Anything
 //! that is not our JSON (a bridge note, a legacy "<Step_no=N />\n{...}" step,
 //! a request marker) is replayed as plain text, so resumed chats keep
 //! working. A legacy tool slot is wrapped in <tool_response> again, so saves
@@ -67,8 +68,7 @@ const SKIPPED_THINKING: &str = "skipped";
 const REASONING_RESULT: &str = "ok";
 
 /// The calls whose whole content is the notes: `reasoning`, Claude's
-/// `agent_memory`, and `memory` and `notes`, which fast mode had, still in
-/// older saves.
+/// `agent_memory`, fast mode's `memory`, and `notes`, its name in older saves.
 const NOTE_CALLS: [&str; 4] = ["reasoning", "agent_memory", "memory", "notes"];
 
 /// A legacy entry's '<Step_no=N />' line and the JSON after it, as the
@@ -380,7 +380,7 @@ fn wire_calls_from<'py>(calls: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyList>
 /// DISPLAY ONLY: one native assistant turn in the familiar block shape
 /// {"thinking", "memory", "next_goal", "action"}. The notes are taken OUT of
 /// the call arguments (the `reasoning` or `agent_memory` call in quality
-/// mode, fast mode's `memory` call or the first action call in older
+/// mode, fast mode's `memory` call, or the first action call in older
 /// saves) and shown as fields of their own. The notes call itself is NOT
 /// listed under action, and a `thinking` the `reasoning` call left out
 /// renders as "skipped". The API payload is untouched: the model keeps
@@ -431,9 +431,9 @@ fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>) -> PyRe
             // `thinking` it left out is a route step and must still render
             // (as "skipped"). Claude's `agent_memory` renders the same way:
             // its thinking slot carries the model's own prose when there is
-            // any, else "skipped". Fast mode's `memory` call, in older
-            // saves, carries `next_goal` alone, which the loop below picks
-            // up, so those turns keep leaving `thinking` out.
+            // any, else "skipped". Fast mode's `memory` call carries `memory`
+            // alone (`next_goal` in older saves), which the loop below picks
+            // up, so its turns keep leaving `thinking` out.
             present = [true; 3];
         }
         // Popped UNCONDITIONALLY, then the first value that holds something

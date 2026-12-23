@@ -39,8 +39,8 @@
 //!       -> &'static HashSet<String>;
 //!     main_action_defaults() / main_action_defaults_fast() /
 //!       main_action_defaults_claude() -> &'static Value;
-//!     main_reasoning_fields() / claude_reasoning_fields()
-//!       -> &'static Vec<(String, String)>;
+//!     main_reasoning_fields() / main_notes_fields_fast() /
+//!       claude_reasoning_fields() -> &'static Vec<(String, String)>;
 //!     NOTE_TOOLS: the notes tools' names.
 //!   crate::android::controller::view
 //!     ControllerView::new(py, provider, model, web_callback, shell_callback,
@@ -362,7 +362,8 @@ struct RunState {
 /// Service for the Android automation agent.
 #[pyclass(frozen)]
 pub struct AgentService {
-    /// "fast" swaps in fast_system_prompt.md and leaves the notes tool out.
+    /// "fast" swaps in fast_system_prompt.md, and the `memory` notes tool for
+    /// the `reasoning` one.
     speed: String,
     save_conversation: bool,
     system_prompt: String,
@@ -372,8 +373,7 @@ pub struct AgentService {
     /// Quality: `reasoning` (thinking optional, memory + next_goal every
     /// step). Quality on Claude (any Claude model, any provider):
     /// `agent_memory` (memory + next_goal every step, no thinking field) and
-    /// its own prompt, claude_prompt.md. Fast: no notes tool, the action
-    /// calls alone.
+    /// its own prompt, claude_prompt.md. Fast: `memory`, one text.
     claude: bool,
     notes_tool: &'static str,
     track_params: &'static [(String, String)],
@@ -562,9 +562,8 @@ impl AgentService {
                     let tool_calls = m.call_method1("get", ("tool_calls",))?;
                     if tool_calls.is_truthy()? {
                         // A native assistant turn carries its substance in the
-                        // tool_calls (the `reasoning` call, or the notes on the
-                        // action calls in fast mode), so render it the
-                        // readable block way - otherwise every replayed step
+                        // tool_calls (the notes call among them), so render it
+                        // the readable block way - otherwise every replayed step
                         // shows up blank.
                         let calls: Value = pythonize::depythonize(&tool_calls)?;
                         out.push_str(&view::snapshot_turn(&Self::message_text(&content)?, &calls));
@@ -760,8 +759,8 @@ impl AgentService {
                 .map_err(|e| PyIOError::new_err(format!("{}: {e}", sandbox_root.display())))?;
         }
 
-        // Speed mode: "fast" swaps in fast_system_prompt.md and leaves the
-        // notes tool out.
+        // Speed mode: "fast" swaps in fast_system_prompt.md, and the `memory`
+        // notes tool for the `reasoning` one.
         let speed_str = match &speed {
             Some(v) if !v.is_none() => v.str()?.extract::<String>()?.to_lowercase(),
             _ => "quality".to_string(),
@@ -792,13 +791,13 @@ impl AgentService {
             &'static HashSet<String>,
             &'static Value,
         ) = if fast {
-            ("", &[], registry::main_tool_names_fast(), registry::main_action_defaults_fast())
+            ("memory", registry::main_notes_fields_fast(), registry::main_tool_names_fast(), registry::main_action_defaults_fast())
         } else if claude {
             ("agent_memory", registry::claude_reasoning_fields(), registry::main_tool_names_claude(), registry::main_action_defaults_claude())
         } else {
             ("reasoning", registry::main_reasoning_fields(), registry::main_tool_names(), registry::main_action_defaults())
         };
-        assert!(fast || registry::NOTE_TOOLS.contains(&notes_tool));
+        assert!(registry::NOTE_TOOLS.contains(&notes_tool));
 
         // Fast mode: the second agent, which turns each step's screenshot into
         // text beside the run (image_to_text).
@@ -845,9 +844,8 @@ impl AgentService {
             }
         };
         // An `async_tools` model (GPT-6 Astra) runs its calls after the turn
-        // ends; the block tells it what that changes. It orders the notes call
-        // first, so fast mode, which has none, goes without it.
-        if !fast && llm_manager.get().async_tools() {
+        // ends; the block tells it what that changes.
+        if llm_manager.get().async_tools() {
             system_prompt.push_str(ASYNC_TOOLS_ADDENDUM);
         }
 
@@ -1511,6 +1509,7 @@ impl AgentService {
                 &mut reasoning_only_count,
                 image_sent,
                 annotated_image_base64.as_deref(),
+                &formatted_element_tree,
                 waiting,
                 settled,
                 is_web_digest,
@@ -1602,6 +1601,7 @@ impl AgentService {
         reasoning_only_count: &mut i32,
         image_sent: bool,
         annotated_image_base64: Option<&str>,
+        formatted_element_tree: &str,
         waiting: Vec<String>,
         settled: usize,
         is_web_digest: bool,
@@ -1636,10 +1636,10 @@ impl AgentService {
         }
         let mut shots = waiting;
         shots.extend(annotated_image_base64.map(str::to_string));
-        // The small agent reads this step's screenshot at the same time.
+        // The small agent reads this step's screenshot and element tree at the same time.
         if let Some(images) = &self.images {
             let app = self.scanner.application_name();
-            images.get().start(py, *step_number, annotated_image_base64, task, &app, 0.0);
+            images.get().start(py, *step_number, annotated_image_base64, task, &app, formatted_element_tree, 0.0);
         }
         let outcome = py.detach(|| core.send_rust(&msgs, &shots)).map_err(PyErr::from)?;
         let raw_response: Value = match outcome {
@@ -1698,7 +1698,7 @@ impl AgentService {
             .unwrap_or_default();
         let provider_meta: Option<Value> = raw_response.get("provider_meta").cloned();
 
-        // The notes call (`reasoning` in quality mode; none in fast) is
+        // The notes call (`reasoning` in quality mode, `memory` in fast) is
         // the step's notes, not an action: pull it out before routing (the
         // controller has no handler for it) but keep it in `all_calls`,
         // which is what the assistant turn replays - and what Gemini's
@@ -1775,7 +1775,8 @@ impl AgentService {
                 let wired = view::wire_calls_from(&all_calls)
                     .map_err(|k| pyo3::exceptions::PyKeyError::new_err(k.to_string()))?;
                 let normalized = view::encode_step(&resp_text, &Value::Array(wired), provider_meta.as_ref());
-                // Only the fields this mode carries (Claude has no thinking, fast none).
+                // Only the fields this mode carries (Claude has no thinking,
+                // fast `memory` alone).
                 let display_payload = view::dumps_pretty(&display_block(&track, &resp_text, json!([])));
                 self.save_conversation_files(py, messages, &display_payload, image_sent, *step_number);
                 am.append(&normalized)?;
@@ -1849,8 +1850,8 @@ impl AgentService {
         // the tool-icon chain read this block view; the transcript sent to
         // the model does not. Only the params this mode actually carries:
         // quality has all three (on the `reasoning` call; memory + next_goal
-        // on Claude), fast has none. Rendering one the mode dropped would
-        // print an empty block in the terminal and the UI stream.
+        // on Claude), fast has `memory` alone. Rendering one the mode dropped
+        // would print an empty block in the terminal and the UI stream.
         let display_payload =
             view::dumps_pretty(&display_block(&track, &resp_text, Value::Array(actions.clone())));
 
@@ -2159,9 +2160,9 @@ impl AgentService {
 }
 
 /// The display block {thinking?, memory?, next_goal?, action}: only the
-/// fields this mode carries (fast has none, Claude's `agent_memory` has no
-/// thinking), a `thinking` the model left out shown as the prose it wrote,
-/// else "skipped".
+/// fields this mode carries (fast has `memory` alone, on the turns that call
+/// it; Claude's `agent_memory` has no thinking), a `thinking` the model left
+/// out shown as the prose it wrote, else "skipped".
 fn display_block(track: &Map<String, Value>, resp_text: &str, actions: Value) -> Value {
     let mut display = Map::new();
     if let Some(t) = track.get("thinking") {
@@ -2174,7 +2175,7 @@ fn display_block(track: &Map<String, Value>, resp_text: &str, actions: Value) ->
         };
         display.insert("thinking".into(), value);
     }
-    if let Some(m) = track.get("memory") {
+    if let Some(m) = track.get("memory").filter(|m| track.contains_key("next_goal") || truthy(m)) {
         display.insert("memory".into(), m.clone());
     }
     if let Some(g) = track.get("next_goal") {

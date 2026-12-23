@@ -819,9 +819,8 @@ impl AgentService {
         // Clean up scratchpad for a fresh start
         cleanup_scratchpad(&agent_dir, session_id.as_deref())?;
 
-        // Speed mode: "fast" swaps in fast_system_prompt.md AND drops the
-        // `reasoning` notes tool (fast has no notes tool: a step is its action
-        // calls alone). The two halves move together or not
+        // Speed mode: "fast" swaps in fast_system_prompt.md AND the `memory`
+        // notes tool for the `reasoning` one. The two halves move together or not
         // at all: without the fast prompt the WHOLE mode falls back to quality
         // rather than run that contradiction.
         let speed_str = match &speed {
@@ -1009,8 +1008,7 @@ impl AgentService {
                  </single_tab_mode>\n",
             );
         }
-        // The block orders a notes call first; fast mode has no notes tool.
-        if speed_final != "fast" && llm_manager.get().async_tools() {
+        if llm_manager.get().async_tools() {
             system_prompt.push_str(ASYNC_TOOLS_ADDENDUM);
         }
 
@@ -1641,6 +1639,7 @@ impl AgentService {
                 &mut reasoning_only_count,
                 image_sent,
                 annotated_image_base64.as_deref(),
+                &formatted_element_tree,
                 waiting,
                 settled,
                 &mut step_ctx,
@@ -1725,6 +1724,7 @@ impl AgentService {
         reasoning_only_count: &mut i32,
         image_sent: bool,
         annotated_image_base64: Option<&str>,
+        formatted_element_tree: &str,
         waiting: Vec<String>,
         settled: usize,
         step_ctx: &mut Option<StepCtx>,
@@ -1767,11 +1767,11 @@ impl AgentService {
             println!("{} screenshot(s) of the scrape read sent to LLM", scrape_shots.len());
             shots.extend(scrape_shots);
         }
-        // The small agent reads the page's screenshot at the same time.
+        // The small agent reads the page's screenshot and element tree at the same time.
         if let Some(images) = &self.images {
             let page = self.scanner.get();
             let (url, scale) = (page.current_url(py)?, page.dpr(py)?);
-            images.get().start(py, *step_number, annotated_image_base64, task, &url, scale);
+            images.get().start(py, *step_number, annotated_image_base64, task, &url, formatted_element_tree, scale);
         }
         let Some(outcome) = self.send_or_stop(py, msgs, shots)? else {
             println!("\nAgent stopped by user (model call let go).");
@@ -1825,16 +1825,17 @@ impl AgentService {
         // [{type, ...}] action dicts route_action has always consumed.
         // Where this mode's notes live. Quality: on the `reasoning` tool
         // (thinking optional, memory + next_goal every step), action tools
-        // carry only their own fields. Fast: no notes tool at all: the
-        // action calls alone.
+        // carry only their own fields. Fast: on the `memory` tool, one text.
         // A Claude model in quality mode: `agent_memory`, memory + next_goal
         // every step and no thinking field at all.
         let fast = self.speed == "fast";
         let claude = !fast && self.llm_manager.get().claude;
         // Scraping mode has no notes tool and a short registry of its own.
         let in_scrape_mode = self.state.lock().map(|st| st.scrape_mode).unwrap_or(false);
-        let track_params: &[(String, String)] = if in_scrape_mode || fast {
+        let track_params: &[(String, String)] = if in_scrape_mode {
             &[]
+        } else if fast {
+            crate::browser::tool_registry::service::main_memory_fields_fast()
         } else if claude {
             crate::browser::tool_registry::service::claude_reasoning_fields()
         } else {
@@ -1866,14 +1867,16 @@ impl AgentService {
             .unwrap_or_default();
         let provider_meta: Option<Value> = raw_response.get("provider_meta").cloned();
 
-        // The notes call (`reasoning` in quality mode; none in fast) is
+        // The notes call (`reasoning` in quality mode, `memory` in fast) is
         // the step's notes, not an action: pull it out before routing (the controller has no handler
         // for it) but keep it in `replay_calls`, which is what the assistant
         // turn replays - and what Gemini's thought signature binds to. Each
         // note call is answered with the bare REASONING_RESULT; the snapshot
         // and the compression dump hide it.
-        let notes_tool = if in_scrape_mode || fast {
+        let notes_tool = if in_scrape_mode {
             ""
+        } else if fast {
+            "memory"
         } else if claude {
             "agent_memory"
         } else {
@@ -1965,8 +1968,8 @@ impl AgentService {
                 .map_err(|k| pyo3::exceptions::PyKeyError::new_err(k.to_string()))?;
             let normalized =
                 view::encode_step(&resp_text, &Value::Array(wired), provider_meta.as_ref());
-            // Only the fields this mode carries (fast has none, Claude's
-            // `agent_memory` has no thinking).
+            // Only the fields this mode carries (fast has `memory` alone,
+            // Claude's `agent_memory` has no thinking).
             let mut display = Map::new();
             let mut thinking: Option<String> = None;
             if let Some(t) = track.get("thinking") {
@@ -2083,7 +2086,8 @@ impl AgentService {
             };
             display.insert("thinking".into(), value);
         }
-        if let Some(m) = track.get("memory") {
+        // Fast: a turn without its `memory` call (`done`) shows no empty line.
+        if let Some(m) = track.get("memory").filter(|m| !fast || truthy(m)) {
             display.insert("memory".into(), m.clone());
         }
         if let Some(g) = track.get("next_goal") {

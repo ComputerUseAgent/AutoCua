@@ -562,8 +562,8 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
         me.getattr("sandbox_root")?.call_method("mkdir", (), Some(&kwargs))?;
     }
 
-    // Speed mode: "fast" swaps in fast_system_prompt.md and leaves the notes
-    // tool out.
+    // Speed mode: "fast" swaps in fast_system_prompt.md, and the `memory`
+    // notes tool for the `reasoning` one.
     let fast = args.speed.str()?.call_method0("lower")?.eq("fast")?;
     me.setattr("speed", if fast { "fast" } else { "quality" })?;
 
@@ -581,15 +581,14 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
     // Quality: `reasoning` (thinking optional, memory + next_goal every
     // step). Quality on Claude (any Claude model, any provider):
     // `agent_memory` (memory + next_goal every step, no thinking field) and
-    // its own prompt, claude_prompt.md. Fast: no notes tool, the action calls
-    // alone.
+    // its own prompt, claude_prompt.md. Fast: `memory`, one text.
     let fast = me.getattr("speed")?.eq("fast")?;
     // self._claude = not fast and self.llm_manager.claude
     let claude = if fast { boolean(py, false) } else { me.getattr("llm_manager")?.getattr("claude")? };
     me.setattr("_claude", claude)?;
     if fast {
-        me.setattr("_notes_tool", "")?;
-        me.setattr("_track_params", PyDict::new(py))?;
+        me.setattr("_notes_tool", "memory")?;
+        me.setattr("_track_params", g(py, "MAIN_NOTES_FIELDS_FAST")?)?;
         me.setattr("_allowed_tools", g(py, "MAIN_TOOL_NAMES_FAST")?)?;
         me.setattr("_action_defaults", g(py, "MAIN_ACTION_DEFAULTS_FAST")?)?;
     } else if me.getattr("_claude")?.is_truthy()? {
@@ -603,8 +602,8 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
         me.setattr("_allowed_tools", g(py, "MAIN_TOOL_NAMES")?)?;
         me.setattr("_action_defaults", g(py, "MAIN_ACTION_DEFAULTS")?)?;
     }
-    // assert fast or self._notes_tool in NOTE_TOOLS (python -O drops an assert)
-    if !fast && !py.import("sys")?.getattr("flags")?.getattr("optimize")?.is_truthy()? {
+    // assert self._notes_tool in NOTE_TOOLS (python -O drops an assert)
+    if !py.import("sys")?.getattr("flags")?.getattr("optimize")?.is_truthy()? {
         let notes_tool = me.getattr("_notes_tool")?;
         if !g(py, "NOTE_TOOLS")?.contains(notes_tool)? {
             return Err(PyAssertionError::new_err(()));
@@ -662,9 +661,8 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
     // Load system prompt
     me.setattr("system_prompt", load_system_prompt(me)?)?;
     // An `async_tools` model (GPT-6 Astra) runs its calls after the turn
-    // ends; the block tells it what that changes. It orders the notes call
-    // first, so fast mode, which has none, goes without it.
-    if !fast && me.getattr("llm_manager")?.call_method0("async_tools")?.is_truthy()? {
+    // ends; the block tells it what that changes.
+    if me.getattr("llm_manager")?.call_method0("async_tools")?.is_truthy()? {
         let prompt = me.getattr("system_prompt")?;
         let addendum = g(py, "ASYNC_TOOLS_ADDENDUM")?;
         me.setattr("system_prompt", iadd(&prompt, &addendum)?)?;
@@ -897,9 +895,8 @@ fn save_conversation_snapshot<'py>(
                     }
                     write(f, || fstr(py, &[L("--- "), V(&role), L(" ---\n")]))?;
                     // A native assistant turn carries its substance in the
-                    // tool_calls (the `reasoning` call, or the notes on the
-                    // action calls in fast mode), so render it the readable
-                    // block way. Otherwise every replayed step shows
+                    // tool_calls (the notes call among them), so render it the
+                    // readable block way. Otherwise every replayed step shows
                     // up blank.
                     if m.call_method1("get", ("tool_calls",))?.is_truthy()? {
                         write(f, || {
@@ -1266,6 +1263,7 @@ impl<'py> Run<'py> {
 /// What one step gathered before it asked the model.
 struct Step<'py> {
     messages: Obj<'py>,
+    formatted_element_tree: Obj<'py>,
     annotated_image_base64: Obj<'py>,
     image_sent: bool,
     /// The screenshots of earlier steps that go out in front of this one's:
@@ -1390,8 +1388,9 @@ fn close_pairing<'py>(run: &Run<'py>, note: &Obj<'py>) -> PyResult<()> {
 /// The block view the terminal print, the frontend text stream and the
 /// tool-icon chain read; the transcript sent to the model does not. Only
 /// the params this mode carries: quality has all three (memory + next_goal
-/// on Claude), fast has none. Rendering one the mode dropped
-/// would print an empty block in the terminal and the UI stream.
+/// on Claude), fast has `memory` alone, on the turns that call it (`done`
+/// does not). Rendering one the mode dropped would print an empty block in
+/// the terminal and the UI stream.
 fn display_payload<'py>(py: Python<'py>, reply: &Reply<'py>, action: &Obj<'py>) -> PyResult<Obj<'py>> {
     let track = &reply.track;
     let display = PyDict::new(py);
@@ -1408,7 +1407,10 @@ fn display_payload<'py>(py: Python<'py>, reply: &Reply<'py>, action: &Obj<'py>) 
         display.set_item("thinking", thinking)?;
     }
     if track.contains("memory")? {
-        display.set_item("memory", track.get_item("memory")?)?;
+        let memory = track.get_item("memory")?;
+        if track.contains("next_goal")? || memory.is_truthy()? {
+            display.set_item("memory", memory)?;
+        }
     }
     if track.contains("next_goal")? {
         display.set_item("next_goal", track.get_item("next_goal")?)?;
@@ -1915,7 +1917,8 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
         }
     }
 
-    let step = Step { messages: messages.into_any(), annotated_image_base64, image_sent, waiting, settled };
+    let messages = messages.into_any();
+    let step = Step { messages, formatted_element_tree, annotated_image_base64, image_sent, waiting, settled };
     match ask(me, task, run, &step) {
         Ok(flow) => Ok(flow),
         Err(e) if is_exception(py, &e) => {
@@ -1975,11 +1978,20 @@ fn ask<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>
         shots = all.into_any();
     }
     if let Some(images) = images(me)? {
-        // The small agent reads this step's screenshot at the same time.
+        // The small agent reads this step's screenshot and element tree at the same time.
         let picture: Option<String> = if step.image_sent { step.annotated_image_base64.extract()? } else { None };
         let (request, app) = (task.str()?, or_empty(me.getattr("scanner")?.getattr("application_name")?)?.str()?);
         let (request, app) = (request.to_string_lossy(), app.to_string_lossy());
-        images.get().start(py, run.step_number, picture.as_deref(), &request, &app, 0.0);
+        let tree = step.formatted_element_tree.str()?;
+        images.get().start(
+            py,
+            run.step_number,
+            picture.as_deref(),
+            &request,
+            &app,
+            &tree.to_string_lossy(),
+            0.0,
+        );
     }
     let raw_response =
         me.getattr("llm_manager")?.call_method1("send_request", (&step.messages, &shots))?;
@@ -2038,7 +2050,7 @@ fn ask<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>
     run.calls = calls;
     let resp_text = or_empty(raw_response.call_method1("get", ("text",))?)?.call_method0("strip")?;
 
-    // The notes call (`reasoning` in quality mode; none in fast) is the
+    // The notes call (`reasoning` in quality mode, `memory` in fast) is the
     // step's notes, not an action: pull it out before routing (the
     // controller has no handler for it) but keep it in `all_calls`, which is
     // what the assistant turn replays, and what Gemini's thought signature
@@ -2137,7 +2149,8 @@ fn ask<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>
             let wire_calls = g(py, "wire_calls_from")?.call1((&all_calls,))?;
             let provider_meta = reply.raw_response.call_method1("get", ("provider_meta",))?;
             run.normalized = encode_step.call1((&reply.resp_text, wire_calls, provider_meta))?;
-            // Only the fields this mode carries (Claude has no thinking, fast none).
+            // Only the fields this mode carries (Claude has no thinking, fast
+            // `memory` alone).
             let display_payload = display_payload(py, &reply, PyList::empty(py).as_any())?;
             save_conversation(me, &step.messages, &display_payload, &image_sent, &step_number)?;
             run.assistant_messages.call_method1("append", (&run.normalized,))?;

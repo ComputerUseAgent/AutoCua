@@ -461,7 +461,14 @@ fn responses_tools<'py>(tools: Obj<'py>) -> PyResult<Obj<'py>> {
 /// 2026-12-22). `step` holds the notes' fields AND `calls`, the turn's tool
 /// calls, so one call is the whole batch (14 of 14).
 const STEP: &str = "step";
+/// The notes call it takes in: `memory` is fast mode's.
 const NOTES: &str = "reasoning";
+const NOTES_FAST: &str = "memory";
+
+fn is_notes(name: &Obj<'_>) -> PyResult<bool> {
+    Ok(eq(name, NOTES)? || eq(name, NOTES_FAST)?)
+}
+
 /// A reply's `step` call is opened into the registry's own calls: the notes
 /// are `<call_id>__step0`, its `calls` `__step1`, `__step2`, ... This is what
 /// tells their results, and the calls in the history, which call they are.
@@ -473,17 +480,17 @@ fn step_of(id: &Obj<'_>) -> PyResult<Option<String>> {
     Ok(id.rfind(STEP_ID).map(|at| id[..at].to_string()))
 }
 
-/// The flat tools as the one `step` tool. None for a set without the notes
-/// call (fast and scrape mode, the coder), which is sent as it is.
-fn step_tools<'py>(tools: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
+/// The flat tools as the one `step` tool, and the name of the notes call in it.
+/// None for a set without one (scrape mode, the coder), which is sent as it is.
+fn step_tools<'py>(tools: &Obj<'py>) -> PyResult<Option<(Obj<'py>, Obj<'py>)>> {
     let py = tools.py();
     let mut notes = None;
     let choices = PyList::empty(py);
     for t in tools.try_iter()? {
         let t = t?;
         let name = t.get_item("name")?;
-        if eq(&name, NOTES)? {
-            notes = Some(t);
+        if is_notes(&name)? {
+            notes = Some((t, name));
             continue;
         }
         let given = t.get_item("parameters")?;
@@ -502,7 +509,7 @@ fn step_tools<'py>(tools: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
         choice.set_item("required", needed)?;
         choices.append(choice)?;
     }
-    let Some(notes) = notes else { return Ok(None) };
+    let Some((notes, name)) = notes else { return Ok(None) };
     let given = notes.get_item("parameters")?;
     let one_of = PyDict::new(py);
     one_of.set_item("anyOf", choices)?;
@@ -524,11 +531,13 @@ fn step_tools<'py>(tools: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
     let step = PyDict::new(py);
     step.set_item("type", "function")?;
     step.set_item("name", STEP)?;
-    let about = "One whole turn in ONE call: the fields of `reasoning`, and in `calls` every tool call of this \
-                 turn, in the order they must run. About the notes: ";
-    step.set_item("description", Fmt::new(py).s(about).v(&notes.get_item("description")?)?.done()?)?;
+    let about = format!(
+        "One whole turn in ONE call: the fields of `{name}`, and in `calls` every tool call of this turn, in the \
+         order they must run. About the notes: "
+    );
+    step.set_item("description", Fmt::new(py).s(&about).v(&notes.get_item("description")?)?.done()?)?;
     step.set_item("parameters", parameters)?;
-    Ok(Some(PyList::new(py, [step])?.into_any()))
+    Ok(Some((PyList::new(py, [step])?.into_any(), name)))
 }
 
 #[pyfunction]
@@ -581,7 +590,7 @@ fn add_to_step<'py>(
             (item.into_any(), whole)
         }
     };
-    if eq(name, NOTES)? {
+    if is_notes(name)? {
         // The notes' fields first, `calls` last, as the model wrote them.
         let calls = whole.call_method1("pop", ("calls",))?;
         whole.call_method1("update", (fields,))?;
@@ -798,11 +807,13 @@ fn send<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, PyDict>>) ->
 
     let mut offered = g(py, "responses_tools")?.call1((&tools,))?;
     let mut room = "MAX_OUTPUT_TOKENS";
+    let mut notes = lit(py, NOTES);
     if isinstance(&info, "dict")? && get(&info, "step_call")?.is_truthy()? {
-        if let Some(step) = step_tools(&offered)? {
+        if let Some((step, name)) = step_tools(&offered)? {
             // It never idles (not async) and a cut one loses the whole turn:
             // the thinking at `max` alone runs past 2,000.
             offered = step;
+            notes = name;
             room = "CLI_MAX_OUTPUT_TOKENS";
         }
     }
@@ -881,7 +892,7 @@ fn send<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, PyDict>>) ->
             post.call1((&session, &url, &headers, &degraded, &error_prefix, timeout))
         })?,
     };
-    g(py, "_normalize_responses")?.call1((result, &provider_tag))
+    g(py, "_normalize_responses")?.call1((result, &provider_tag, notes))
 }
 
 #[pyfunction]
@@ -1040,14 +1051,16 @@ fn post_responses<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, Py
 }
 
 #[pyfunction]
-#[pyo3(name = "_normalize_responses")]
+#[pyo3(name = "_normalize_responses", signature = (result, provider_tag, notes=None))]
 #[doc = "A Responses reply folded into the chat-path envelope: function_call\n\
 items become tool_calls keyed by call_id, the first output_text becomes\n\
 the content, and (under a provider tag) the output array rides along as\n\
 `provider_meta.responses_output` so the next request replays it\n\
-verbatim, reasoning items included."]
-fn normalize_responses<'py>(result: Obj<'py>, provider_tag: Obj<'py>) -> PyResult<Obj<'py>> {
+verbatim, reasoning items included. `notes` is the notes call a `step`\n\
+call is opened into (`reasoning` when none is given)."]
+fn normalize_responses<'py>(result: Obj<'py>, provider_tag: Obj<'py>, notes: Option<Obj<'py>>) -> PyResult<Obj<'py>> {
     let py = result.py();
+    let notes_call = notes.unwrap_or_else(|| lit(py, NOTES));
     let output = or(get(&result, "output")?, || Ok(empty_list(py)))?;
     let mut text = lit(py, "");
     let calls = PyList::empty(py);
@@ -1083,7 +1096,7 @@ fn normalize_responses<'py>(result: Obj<'py>, provider_tag: Obj<'py>) -> PyResul
                 // replayed as the model wrote it.
                 let notes = args.call_method0("copy")?;
                 let listed = notes.call_method1("pop", ("calls", py.None()))?;
-                let mut opened = vec![(lit(py, NOTES), notes)];
+                let mut opened = vec![(notes_call.clone(), notes)];
                 if isinstance(&listed, "list")? {
                     for one in listed.try_iter()? {
                         let one = one?;
