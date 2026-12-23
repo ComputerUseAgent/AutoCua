@@ -455,15 +455,20 @@ fn responses_tools<'py>(tools: Obj<'py>) -> PyResult<Obj<'py>> {
     Ok(out.into_any())
 }
 
-/// The one tool of a `step_call` model (GPT-6 Luna), on the wire only. Luna
-/// ends its turn after the notes call and never reaches the actions, with
-/// async tools, parallel_tool_calls or neither (0 of 16 browser runs,
-/// 2026-12-22). `step` holds the notes' fields AND `calls`, the turn's tool
-/// calls, so one call is the whole batch (14 of 14).
+/// The one tool of a `step_call` model (every GPT-6 entry), on the wire only.
+/// They end their turn after the notes call and do not reach the actions, with
+/// async tools, parallel_tool_calls, tool_choice auto or none of it (Luna 0 of
+/// 16 browser runs, 2026-12-22; Terra and Sol one call in each of 49 turns,
+/// 2026-12-23). `step` holds the notes' fields AND `calls`, the turn's tool
+/// calls, so one call is the whole batch.
 const STEP: &str = "step";
 /// The notes call it takes in: `memory` is fast mode's.
 const NOTES: &str = "reasoning";
 const NOTES_FAST: &str = "memory";
+/// The coder and its subagent have two notes calls, so `step` has a field for
+/// each: `insight`, null when nothing new came up, and `next_goal`.
+const INSIGHT: &str = "insight";
+const GOAL: &str = "next_goal";
 
 fn is_notes(name: &Obj<'_>) -> PyResult<bool> {
     Ok(eq(name, NOTES)? || eq(name, NOTES_FAST)?)
@@ -480,17 +485,23 @@ fn step_of(id: &Obj<'_>) -> PyResult<Option<String>> {
     Ok(id.rfind(STEP_ID).map(|at| id[..at].to_string()))
 }
 
-/// The flat tools as the one `step` tool, and the name of the notes call in it.
-/// None for a set without one (scrape mode, the coder), which is sent as it is.
+/// The flat tools as the one `step` tool, and the name of the notes call in it
+/// (`next_goal` for the coder's two). None for a set without one (scrape mode),
+/// which is sent as it is.
 fn step_tools<'py>(tools: &Obj<'py>) -> PyResult<Option<(Obj<'py>, Obj<'py>)>> {
     let py = tools.py();
     let mut notes = None;
+    let mut insight = None;
     let choices = PyList::empty(py);
     for t in tools.try_iter()? {
         let t = t?;
         let name = t.get_item("name")?;
-        if is_notes(&name)? {
+        if is_notes(&name)? || eq(&name, GOAL)? {
             notes = Some((t, name));
+            continue;
+        }
+        if eq(&name, INSIGHT)? {
+            insight = Some(t);
             continue;
         }
         let given = t.get_item("parameters")?;
@@ -519,10 +530,40 @@ fn step_tools<'py>(tools: &Obj<'py>) -> PyResult<Option<(Obj<'py>, Obj<'py>)>> {
     calls.set_item("description", "The tool calls of this turn, run top to bottom.")?;
     calls.set_item("items", one_of)?;
     // Copies: the registry's own dicts are never touched.
-    let fields = get(&given, "properties")?.call_method0("copy")?;
-    fields.set_item("calls", calls)?;
-    let needed = PyList::empty(py);
+    let mut fields = get(&given, "properties")?.call_method0("copy")?;
+    let mut needed = PyList::empty(py);
     needed.call_method1("extend", (or(get(&given, "required")?, || Ok(empty_list(py)))?,))?;
+    let mut about = Fmt::new(py)
+        .s(&format!(
+            "One whole turn in ONE call: the fields of `{name}`, and in `calls` every tool call of this turn, in the \
+             order they must run. About the notes: "
+        ))
+        .v(&notes.get_item("description")?)?
+        .done()?;
+    if let Some(insight) = insight {
+        let found = insight.get_item("parameters")?.call_method0("copy")?;
+        found.set_item("description", insight.get_item("description")?)?;
+        let nothing = empty_dict(py);
+        nothing.set_item("type", "null")?;
+        let either = PyDict::new(py);
+        either.set_item("anyOf", PyList::new(py, [found, nothing])?)?;
+        let goal = fields.get_item("value")?.call_method0("copy")?;
+        goal.set_item("description", notes.get_item("description")?)?;
+        fields = empty_dict(py);
+        fields.set_item(INSIGHT, either)?;
+        fields.set_item(GOAL, goal)?;
+        needed = PyList::new(py, [INSIGHT, GOAL])?;
+        // The last sentence is needed: the coder's prompt wants `exit` alone in
+        // its turn, and without it Luna never called `exit`, since a
+        // `next_goal` always goes along (0 of 4 runs, 2026-12-23).
+        about = lit(
+            py,
+            "One whole turn in ONE call: `insight` when your thinking found something new (null when not), \
+             `next_goal`, and in `calls` every other tool call of this turn, in the order they must run. When the task is \
+             done, `calls` holds `exit` and nothing else; `insight` and `next_goal` may stand beside it.",
+        );
+    }
+    fields.set_item("calls", calls)?;
     needed.append("calls")?;
     let parameters = PyDict::new(py);
     parameters.set_item("type", "object")?;
@@ -531,11 +572,7 @@ fn step_tools<'py>(tools: &Obj<'py>) -> PyResult<Option<(Obj<'py>, Obj<'py>)>> {
     let step = PyDict::new(py);
     step.set_item("type", "function")?;
     step.set_item("name", STEP)?;
-    let about = format!(
-        "One whole turn in ONE call: the fields of `{name}`, and in `calls` every tool call of this turn, in the \
-         order they must run. About the notes: "
-    );
-    step.set_item("description", Fmt::new(py).s(&about).v(&notes.get_item("description")?)?.done()?)?;
+    step.set_item("description", about)?;
     step.set_item("parameters", parameters)?;
     Ok(Some((PyList::new(py, [step])?.into_any(), name)))
 }
@@ -590,10 +627,17 @@ fn add_to_step<'py>(
             (item.into_any(), whole)
         }
     };
-    if is_notes(name)? {
+    if is_notes(name)? || eq(name, INSIGHT)? || eq(name, GOAL)? {
         // The notes' fields first, `calls` last, as the model wrote them.
         let calls = whole.call_method1("pop", ("calls",))?;
-        whole.call_method1("update", (fields,))?;
+        if eq(name, INSIGHT)? {
+            whole.set_item(INSIGHT, fields)?;
+        } else if eq(name, GOAL)? {
+            whole.call_method1("setdefault", (INSIGHT, py.None()))?;
+            whole.set_item(GOAL, get(&fields, "value")?)?;
+        } else {
+            whole.call_method1("update", (fields,))?;
+        }
         whole.set_item("calls", calls)?;
     } else {
         let one = empty_dict(py);
@@ -641,7 +685,7 @@ fn input_text<'py>(content: &Obj<'py>, text: &Obj<'py>) -> PyResult<Bound<'py, P
 #[pyfunction]
 #[pyo3(name = "_responses_input")]
 #[doc = "The canonical transcript in the Responses dialect: the system prompt\n\
-as `instructions`, user text as input_text (the screenshot as an\n\
+apart (`send` puts it first), user text as input_text (the screenshot as an\n\
 input_image on the LAST user message only), a previous turn from this\n\
 path replayed verbatim from `provider_meta.responses_output` (its\n\
 function_call and reasoning items), any other assistant turn\n\
@@ -823,7 +867,16 @@ fn send<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, PyDict>>) ->
     let data = PyDict::new(py);
     data.set_item("model", &model)?;
     if instructions.is_truthy()? {
-        data.set_item("instructions", &instructions)?;
+        // The first message of `input`, not the top-level `instructions`: from
+        // GPT-6.2 on the API puts those after `input`, where the long system
+        // prompt is never cached and costs its full price on every step.
+        let block = PyDict::new(py);
+        block.set_item("type", "input_text")?;
+        block.set_item("text", &instructions)?;
+        let first = PyDict::new(py);
+        first.set_item("role", "developer")?;
+        first.set_item("content", PyList::new(py, [block])?)?;
+        items.call_method1("insert", (0, first))?;
     }
     data.set_item("input", &items)?;
     // data["max_output_tokens"] = out_cap(cli_agent, MAX_OUTPUT_TOKENS, info, CLI_MAX_OUTPUT_TOKENS)
@@ -1057,7 +1110,8 @@ items become tool_calls keyed by call_id, the first output_text becomes\n\
 the content, and (under a provider tag) the output array rides along as\n\
 `provider_meta.responses_output` so the next request replays it\n\
 verbatim, reasoning items included. `notes` is the notes call a `step`\n\
-call is opened into (`reasoning` when none is given)."]
+call is opened into (`reasoning` when none is given; `next_goal` stands\n\
+for the coder's two, `insight` and `next_goal`)."]
 fn normalize_responses<'py>(result: Obj<'py>, provider_tag: Obj<'py>, notes: Option<Obj<'py>>) -> PyResult<Obj<'py>> {
     let py = result.py();
     let notes_call = notes.unwrap_or_else(|| lit(py, NOTES));
@@ -1094,9 +1148,22 @@ fn normalize_responses<'py>(result: Obj<'py>, provider_tag: Obj<'py>, notes: Opt
             if eq(&name, STEP)? {
                 // The notes, then each of its `calls`. Copies: the item is
                 // replayed as the model wrote it.
-                let notes = args.call_method0("copy")?;
+                let mut notes = args.call_method0("copy")?;
                 let listed = notes.call_method1("pop", ("calls", py.None()))?;
-                let mut opened = vec![(notes_call.clone(), notes)];
+                let mut opened = Vec::new();
+                if eq(&notes_call, GOAL)? {
+                    // The coder's two, `insight` only when it wrote one.
+                    let insight = get(&notes, INSIGHT)?;
+                    if isinstance(&insight, "dict")? {
+                        opened.push((lit(py, INSIGHT), insight.call_method0("copy")?));
+                    }
+                    let goal = empty_dict(py);
+                    if notes.contains(GOAL)? {
+                        goal.set_item("value", notes.get_item(GOAL)?)?;
+                    }
+                    notes = goal;
+                }
+                opened.push((notes_call.clone(), notes));
                 if isinstance(&listed, "list")? {
                     for one in listed.try_iter()? {
                         let one = one?;

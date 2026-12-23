@@ -67,9 +67,11 @@ use Value::{Flag, Number, Text};
 const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
     ("gpt-6.3-astra", &[
         ("api_name", Text("gpt-6.3-astra")),
-        // Batches only on the Responses endpoint with async tools; the
-        // provider routes it there (see ../responses.py).
+        // With tools it runs on the Responses endpoint; the provider routes it
+        // there. `step_call`: the notes and all actions of a turn are one call
+        // (see STEP in ../responses.rs).
         ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6.3 Astra")),
         ("json_mode", Flag(true)),
@@ -84,15 +86,17 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("coder_reasoning_effort", Text("high")),
         ("coder_max_tokens", Number(16000)),
     ]),
-    // GPT-6.2 Sol and GPT-6.1 Terra: like Astra they batch only on the
-    // Responses route with async tools. Same levels as OpenRouter's GPT-6.2
-    // Sol and GPT-6.1 Terra entries: `low`, and `medium` for the coder.
+    // GPT-6.2 Sol and GPT-6.1 Terra: the same route as Astra. With a separate
+    // call for each tool they sent one call a turn, often the notes alone
+    // (2026-12-23), so they have `step_call` too. Same levels as OpenRouter's
+    // GPT-6.2 Sol and GPT-6.1 Terra entries: `low`, and `medium` for the coder.
     // 2026-12-19: GPT-6.3 Astra and GPT-6.2 Sol replaced GPT-6 Astra and
     // GPT-6.1 Sol; both take low/medium/high/xhigh/max (none and minimal
     // refused).
     ("gpt-6.2-sol", &[
         ("api_name", Text("gpt-6.2-sol")),
         ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6.2 Sol")),
         ("json_mode", Flag(true)),
@@ -103,6 +107,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
     ("gpt-6.1-terra", &[
         ("api_name", Text("gpt-6.1-terra")),
         ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6.1 Terra")),
         ("json_mode", Flag(true)),
