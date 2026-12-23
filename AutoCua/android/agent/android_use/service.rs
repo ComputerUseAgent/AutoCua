@@ -82,6 +82,7 @@ use crate::android::agent::skills::service::DomainKnowledgeService;
 use crate::android::controller::view::ControllerView;
 use crate::android::tool_registry::service::{self as registry, LLMManager, SendOutcome};
 use crate::android::tree::element::UIElementScanner;
+use crate::image_to_text::service::{image_line, into_turn, mark, previous_run, ImageToText, Shows};
 use view::{py_str_of, truthy};
 
 // Run-boundary request markers: on resume, the bridge entry that ended the
@@ -403,12 +404,25 @@ pub struct AgentService {
     /// not here). Scratchpad/todo are still wiped on start; continuity comes
     /// ONLY from this memory, not files.
     prior_history: Option<Py<PyAny>>,
+    /// Fast mode: turns each step's screenshot into text, beside the run
+    /// (image_to_text). None in quality mode, and when it could not be built:
+    /// the run then goes on as one without it.
+    images: Option<Py<ImageToText>>,
     /// The sandbox workspace on the Desktop, made on start.
     sandbox_root: PathBuf,
     state: Mutex<RunState>,
 }
 
 impl AgentService {
+    /// Tells the image-to-text agent the step just added to the history: its
+    /// screenshot's text goes there, and its calls go with the next one.
+    fn tie_image_text(&self, am: &Bound<'_, PyList>, calls: &[Value]) -> PyResult<()> {
+        if let Some(images) = &self.images {
+            images.get().added(am.get_item(am.len() - 1)?.cast_into::<PyString>()?, calls);
+        }
+        Ok(())
+    }
+
     fn stop_set(&self, py: Python<'_>) -> PyResult<bool> {
         match &self.stop_event {
             Some(ev) => ev.bind(py).call_method0("is_set")?.is_truthy(),
@@ -786,6 +800,11 @@ impl AgentService {
         };
         assert!(fast || registry::NOTE_TOOLS.contains(&notes_tool));
 
+        // Fast mode: the second agent, which turns each step's screenshot into
+        // text beside the run (image_to_text).
+        let images =
+            if fast { ImageToText::beside(py, Shows::Phone, &provider, &model, api_key_str.clone()) } else { None };
+
         // Initialize UI Element Scanner with optional frontend callback for image streaming
         let scanner = UIElementScanner::new(py, frontend_callback)?;
         let skills = DomainKnowledgeService::new(py);
@@ -934,6 +953,7 @@ impl AgentService {
             tool_callback,
             token_callback,
             prior_history: prior,
+            images,
             sandbox_root,
             state: Mutex::new(RunState {
                 assistant_messages: PyList::empty(py).into_any().unbind(),
@@ -976,6 +996,12 @@ impl AgentService {
     #[getter]
     fn system_prompt(&self) -> &str {
         &self.system_prompt
+    }
+
+    /// The app waits for its last texts once the run's end is told (`finish`).
+    #[getter]
+    fn images(&self, py: Python<'_>) -> Option<Py<ImageToText>> {
+        self.images.as_ref().map(|images| images.clone_ref(py))
     }
 
     #[getter]
@@ -1089,6 +1115,9 @@ impl AgentService {
                         }
                     }
                     tr.set_item(tr.len() - 1, request_marker(max_no + 1, &task))?;
+                }
+                if let Some(images) = &self.images {
+                    images.get().resume(&am)?;
                 }
                 println!("🧠 Resumed memory: {} prior step(s) loaded", am.len());
             }
@@ -1226,6 +1255,18 @@ impl AgentService {
                 }
             }
 
+            // The steps whose screenshot has become text by now get it in the
+            // history (image_to_text). `settled`: the first step still waiting
+            // for its own. The waiting screenshots go out in front of this
+            // step's, when it has one.
+            let (mut settled, mut waiting) = (am.len(), Vec::new());
+            if let Some(images) = &self.images {
+                (settled, waiting) = images.get().place(&am)?;
+                if !image_sent {
+                    waiting.clear();
+                }
+            }
+
             // Construct user message based on iteration
             let mut user_message: String;
             if is_first_iteration {
@@ -1289,7 +1330,7 @@ impl AgentService {
                     user_message.push_str(&format!("\n\n{formatted_element_tree}"));
                     // Add image tag if image is provided
                     if image_sent {
-                        user_message.push_str("\n\n<image>Annotated screenshot with bounding boxes</image>");
+                        user_message.push_str(&image_line(waiting.len(), "screen"));
                         user_message.push_str("\n\n<critical>Pure vision first: decide which element to interact with from the screenshot alone, then refer to <element_tree> for its [id].</critical>");
                     }
                 }
@@ -1336,7 +1377,12 @@ impl AgentService {
             }
 
             let n_hist = am.len();
+            // Where the steps still waiting for their screenshot's text start.
+            let mut cut = 0;
             for i in 0..n_hist {
+                if i == settled {
+                    cut = messages.len();
+                }
                 let is_recent = i == n_hist - 1;
                 let step_msg: String = am.get_item(i)?.str()?.extract()?;
                 let step = view::decode_step(&step_msg);
@@ -1356,9 +1402,16 @@ impl AgentService {
                         // every other provider never sees the key.
                         asst.set_item("provider_meta", pythonize::pythonize(py, &step.meta)?)?;
                     }
+                    // What its screenshot showed, in front of its calls (image_to_text).
+                    into_turn(&step_msg, &asst)?;
                 } else {
                     // Legacy step: keep the old trim for older entries.
-                    let content = if is_recent { step_msg.clone() } else { trim_history_entry(&step_msg) };
+                    let ended = if self.speed == "fast" { previous_run(&step_msg) } else { None };
+                    let content = match ended {
+                        Some(ended) => ended,
+                        None if is_recent => step_msg.clone(),
+                        None => trim_history_entry(&step_msg),
+                    };
                     asst.set_item("content", content)?;
                 }
                 messages.append(asst)?;
@@ -1376,6 +1429,10 @@ impl AgentService {
                         }
                     }
                 }
+            }
+
+            if settled == n_hist {
+                cut = messages.len();
             }
 
             // Live user message (screen + todo + scratchpad + element tree).
@@ -1402,7 +1459,10 @@ impl AgentService {
             // request's prefix, so each call reads the cache the previous
             // one wrote.
             let provider_name = self.provider_name();
-            if (provider_name == "openrouter" || provider_name == "anthropic" || provider_name == "aws")
+            if let Some(images) = &self.images {
+                // Never a step still waiting for its screenshot's text (image_to_text).
+                mark(images.get().manager.get(), &messages, cut)?;
+            } else if (provider_name == "openrouter" || provider_name == "anthropic" || provider_name == "aws")
                 && messages.len() > 2
             {
                 for i in (0..messages.len()).rev() {
@@ -1440,6 +1500,7 @@ impl AgentService {
             let mut step_ctx: Option<StepCtx> = None;
             let outcome = self.run_step(
                 py,
+                &task,
                 &original_task,
                 &messages,
                 &am,
@@ -1450,6 +1511,8 @@ impl AgentService {
                 &mut reasoning_only_count,
                 image_sent,
                 annotated_image_base64.as_deref(),
+                waiting,
+                settled,
                 is_web_digest,
                 &mut pending_web_response,
                 &mut web_memory_index,
@@ -1493,6 +1556,14 @@ impl AgentService {
         }
         self.emit_flow(py, "run_end", None); // tool-flow chain: run finished
 
+        // The run is over, however it ended: the last screenshots still become
+        // text. The app has its end on screen first and calls `finish` itself
+        // (ui/service.py). Nobody reads a parallel task's history after it.
+        let read = self.tool_callback.is_none() && std::env::var_os(SESSION_ENV).is_none();
+        if let (Some(images), true) = (&self.images, read) {
+            images.get().finish(py, &am)?;
+        }
+
         // Expose the final conversation lists so the conversation service
         // (NOT the agent) can optimize + persist them after the run. Memory
         // management is kept entirely out of the agent. Return shape is
@@ -1520,6 +1591,7 @@ impl AgentService {
     fn run_step<'py>(
         &self,
         py: Python<'py>,
+        task: &str,
         original_task: &str,
         messages: &Bound<'py, PyList>,
         am: &Bound<'py, PyList>,
@@ -1530,6 +1602,8 @@ impl AgentService {
         reasoning_only_count: &mut i32,
         image_sent: bool,
         annotated_image_base64: Option<&str>,
+        waiting: Vec<String>,
+        settled: usize,
         is_web_digest: bool,
         pending_web_response: &mut Option<String>,
         web_memory_index: &mut Option<usize>,
@@ -1556,7 +1630,17 @@ impl AgentService {
             other => vec![other],
         };
         let core = self.llm_manager.get();
-        let shots: Vec<String> = annotated_image_base64.map(str::to_string).into_iter().collect();
+        // The screenshots still without their text come first (image_to_text).
+        if !waiting.is_empty() {
+            println!("{} earlier screenshot(s) sent along, their text is not written yet", waiting.len());
+        }
+        let mut shots = waiting;
+        shots.extend(annotated_image_base64.map(str::to_string));
+        // The small agent reads this step's screenshot at the same time.
+        if let Some(images) = &self.images {
+            let app = self.scanner.application_name();
+            images.get().start(py, *step_number, annotated_image_base64, task, &app, 0.0);
+        }
         let outcome = py.detach(|| core.send_rust(&msgs, &shots)).map_err(PyErr::from)?;
         let raw_response: Value = match outcome {
             SendOutcome::Native(v) => v,
@@ -1578,9 +1662,10 @@ impl AgentService {
         }
 
         // Runtime compression trigger: context size is fresh in last_usage.
-        self.compression
-            .bind(py)
-            .call_method1("maybe_trigger", (am, tr, original_task))?;
+        // Only the steps up to `settled`: one still waiting for its
+        // screenshot's text would be compressed without it.
+        let done = (am.get_slice(0, settled), tr.get_slice(0, settled), original_task);
+        self.compression.bind(py).call_method1("maybe_trigger", done)?;
 
         println!("✓ LLM response received");
 
@@ -1694,6 +1779,7 @@ impl AgentService {
                 let display_payload = view::dumps_pretty(&display_block(&track, &resp_text, json!([])));
                 self.save_conversation_files(py, messages, &display_payload, image_sent, *step_number);
                 am.append(&normalized)?;
+                self.tie_image_text(am, &all_calls)?;
                 tr.append(view::encode_results(&note_results))?;
                 println!("{}", view::format_response_impl(&display_payload, true));
                 if let Some(cb) = &self.text_callback {
@@ -1721,6 +1807,7 @@ impl AgentService {
                 // snapshot shows the prose the model wrote, not the codec JSON
                 self.save_conversation_files(py, messages, &resp_text, image_sent, *step_number);
                 am.append(&normalized)?;
+                self.tie_image_text(am, &[])?;
                 // Feedback in the SAME envelope every real result uses: the
                 // environment reporting "nothing ran", not an instruction
                 // breaking the loop's rhythm.
@@ -1776,6 +1863,7 @@ impl AgentService {
         // Record the turn with an empty result slot, backfilled after
         // routing - so a `done` turn also lands in the conversation.
         am.append(&normalized)?;
+        self.tie_image_text(am, &replay)?;
         tr.append(py.None())?;
 
         // A call naming a tool that doesn't exist is answered with an error

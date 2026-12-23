@@ -86,6 +86,7 @@ Each step includes:
 <agent_history>  
 - Previous steps are stored as real conversation turns:
   - the ONE tool call each step made, with its result attached to it (click outcome with the element's text, whether a scroll moved anything, what a `run_script` scrape returned).
+- An earlier step has its image description (`image_to_text`, in <agent_history>) in place of its screenshot, or the screenshot itself until that is written: those come first, the CURRENT one after them.
 - No note sits beside a call - your thinking was never written out. Read the latest call and its result first: they tell you what the last step attempted, so you can name the change it should have produced and judge that on the current tree.
 - What a past step chose to carry forward lives in <scratchpad>, not here.
 - Older steps may be replaced by a compressed summary once history grows large; recent steps always keep all their detail. Steps from an older session or the handoff document may instead appear as one JSON block {"action": [{"type": ..., ...}]} (`action` = the call that step made; a `next_goal` key, where an older run left one, is that step's note); read it the same way.

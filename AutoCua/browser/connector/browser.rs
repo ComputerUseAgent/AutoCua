@@ -5742,7 +5742,7 @@ impl BrowserScanner {
     }
 
     #[getter]
-    fn dpr(&self, py: Python<'_>) -> PyResult<f64> {
+    pub fn dpr(&self, py: Python<'_>) -> PyResult<f64> {
         self.locked(py, |s| Ok(s.dpr))
     }
 

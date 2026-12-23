@@ -612,6 +612,23 @@ fn loads<'py>(raw: Obj<'py>) -> PyResult<Obj<'py>> {
     if isinstance(&args, "dict")? { Ok(args) } else { Ok(empty_dict(py)) }
 }
 
+/// The agent loop's mark on a content's text block: GPT-6 caches a history only
+/// up to one. The API takes it on an input_text, never on an assistant's text.
+const CACHE_MARK: &str = "prompt_cache_breakpoint";
+
+/// `text` as an input_text block, with the mark when `content` has it.
+fn input_text<'py>(content: &Obj<'py>, text: &Obj<'py>) -> PyResult<Bound<'py, PyDict>> {
+    let block = PyDict::new(content.py());
+    block.set_item("type", "input_text")?;
+    block.set_item("text", text)?;
+    if isinstance(content, "list")? && content.len()? > 0 {
+        if let Ok(mark) = content.get_item(0)?.get_item(CACHE_MARK) {
+            block.set_item(CACHE_MARK, mark)?;
+        }
+    }
+    Ok(block)
+}
+
 #[pyfunction]
 #[pyo3(name = "_responses_input")]
 #[doc = "The canonical transcript in the Responses dialect: the system prompt\n\
@@ -620,7 +637,8 @@ input_image on the LAST user message only), a previous turn from this\n\
 path replayed verbatim from `provider_meta.responses_output` (its\n\
 function_call and reasoning items), any other assistant turn\n\
 reconstructed from its text and tool_calls, and every tool result as a\n\
-function_call_output. `provider_meta` never leaves the process."]
+function_call_output. A prompt_cache_breakpoint on a user text or a tool\n\
+result goes along. `provider_meta` never leaves the process."]
 fn responses_input<'py>(messages: Obj<'py>, shot: Obj<'py>, cli_agent: Obj<'py>) -> PyResult<Obj<'py>> {
     let py = messages.py();
     let mut instructions = none(py);
@@ -635,16 +653,22 @@ fn responses_input<'py>(messages: Obj<'py>, shot: Obj<'py>, cli_agent: Obj<'py>)
         } else if eq(&role, "tool")? {
             let mut id = or(get(&msg, "tool_call_id")?, || Ok(lit(py, "")))?;
             let output = g(py, "_text")?.call1((&content,))?;
+            // The one marked result is the newest: the last of its `step`.
+            let marked = |text: Obj<'py>| -> PyResult<Obj<'py>> {
+                let block = input_text(&content, &text)?;
+                Ok(if block.contains(CACHE_MARK)? { PyList::new(py, [block])?.into_any() } else { text })
+            };
             let step = step_of(&id)?;
             if let Some(step) = &step {
                 // The results of one `step` call are that call's one result.
                 if let Some(item) = step_results.get_item(step)? {
                     let so_far = item.get_item("output")?;
-                    item.set_item("output", Fmt::new(py).v(&so_far)?.s("\n").v(&output)?.done()?)?;
+                    item.set_item("output", marked(Fmt::new(py).v(&so_far)?.s("\n").v(&output)?.done()?)?)?;
                     continue;
                 }
                 id = lit(py, step);
             }
+            let output = marked(output)?;
             let item = PyDict::new(py);
             item.set_item("type", "function_call_output")?;
             item.set_item("call_id", id)?;
@@ -699,9 +723,7 @@ fn responses_input<'py>(messages: Obj<'py>, shot: Obj<'py>, cli_agent: Obj<'py>)
                 items.append(item)?;
             }
         } else if eq(&role, "user")? {
-            let block = PyDict::new(py);
-            block.set_item("type", "input_text")?;
-            block.set_item("text", g(py, "_text")?.call1((&content,))?)?;
+            let block = input_text(&content, &g(py, "_text")?.call1((&content,))?)?;
             let item = PyDict::new(py);
             item.set_item("role", "user")?;
             item.set_item("content", PyList::new(py, [block])?)?;

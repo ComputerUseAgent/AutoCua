@@ -210,7 +210,7 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
     3. ground_click {"x": 96, "y": 284, "text": "Name\tAge\nRavi\t31\n"} - "\t" presses Tab: one call fills a small table from that cell on (in Google Sheets and Excel, Enter goes back to the column it began in)
   4. The text is typed right after the click, where the click put the cursor, and nothing is cleared first: a selected cell is replaced by it, in a text field it is added at the cursor. Outside a table Tab leaves the field, as on a keyboard: for the next field of a form, not inside a message. Typing stops, and says where, when no text field follows.
   5. A control that HAS an [id] is `click` and `input` first: an id is exact, a point is read by eye. The rule to refer to a target by `id` only is for those tools: coordinates are how this one and `ground_drag` aim.
-  6. <element_tree> does not show what happens on a canvas. The next input brings this screenshot back beside the new one: compare the two, and when the click landed beside the target, correct the point by how far it was off."#, track),
+  6. <element_tree> does not show what happens on a canvas: check it on the next screenshot, and when the click landed beside the target, correct the point by how far it was off."#, track),
 
         tool("ground_drag", &[
                 ("from_x", json!({"type": "integer"})),
@@ -228,7 +228,7 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
     4. ground_drag {"from_x": 310, "from_y": 240, "to_x": 640, "to_y": 240} - hold a chart that lies on the table by its middle, release it on the empty space beside the table: both can be read again
   4. It is for everything that is moved, resized, reordered, drawn or selected by dragging, with an [id] or without: no other tool drags.
   5. For a straight move keep the other coordinate the same, as in example 1.
-  6. The next input brings this screenshot back beside the new one: compare the two. If nothing moved, the hold was beside the thing: an edge or a handle is only a few pixels wide, so aim at its exact middle and drag again."#, track),
+  6. Check it on the next screenshot. If nothing moved, the hold was beside the thing: an edge or a handle is only a few pixels wide, so aim at its exact middle and drag again."#, track),
 
         tool("input", &[("id", json!({"type": "integer"})), ("value", json!({"type": "string"})), ("enter", json!({"type": "boolean"}))],
              r#"Clear the element, then type the value into it.
@@ -1046,9 +1046,9 @@ pub fn send_py(provider: &Py<PyAny>, messages: &[Value], model: &str, shots: &[S
         let reply = (|| -> PyResult<Value> {
             let messages = pythonize::pythonize(py, messages)?;
             // One image goes as the string every provider has always taken;
-            // several (the screenshot a point was aimed on, the page's own, the
-            // screens a scrape read covered) as a list of them (llm_provider
-            // screenshots()).
+            // several (earlier ones still without their text, the page's own,
+            // the screens a scrape read covered) as a list of them
+            // (llm_provider screenshots()).
             let shot: Option<Bound<'_, PyAny>> = match shots.len() {
                 0 => None,
                 1 => Some(pyo3::types::PyString::new(py, &shots[0]).into_any()),
@@ -1110,7 +1110,7 @@ pub struct LLMManager {
     /// Set once from the primary model.
     pub claude: bool,
     cli_fallback_model: Option<String>,
-    primary_model_info: Value,
+    pub primary_model_info: Value,
     /// The shared Python provider for this mode's tool list.
     provider_impl: Py<PyAny>,
     /// The same provider with the `dialog` tool in its list (dialog_tool), for a step
@@ -1472,6 +1472,29 @@ impl LLMManager {
             &self.dialog_impl
         } else {
             &self.provider_impl
+        }
+    }
+
+    /// Puts `name` in front of the model's in this manager's lines in the
+    /// terminal, so a second agent's calls are told apart from the run's.
+    pub fn sign(&self, name: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.display_name = format!("{name}, {}", state.display_name);
+    }
+
+    /// `text` as a message's content, marked as the end of what the provider
+    /// is to cache where it caches only up to a mark: Claude and GPT-6, each
+    /// in its own words. The others cache by themselves, or not at all, and
+    /// get the text as it is.
+    pub fn cached(&self, text: &str) -> Value {
+        let gpt_6 = self.state.lock().unwrap().model.contains("gpt-6");
+        match self.provider.as_str() {
+            "openai" | "openrouter" if gpt_6 => {
+                json!([{"type": "text", "text": text, "prompt_cache_breakpoint": {"mode": "explicit"}}])
+            }
+            "anthropic" | "aws" => json!([{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]),
+            "openrouter" if self.claude => json!([{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]),
+            _ => json!(text),
         }
     }
 

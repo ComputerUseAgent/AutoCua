@@ -73,7 +73,7 @@ Each step includes:
   3. `collapsed` marks a control whose content is hidden (closed menu/dropdown/section) - click it to expand; its children arrive in the NEXT tree.
   4. Ids are re-assigned on every scan - never reuse an id from an earlier step.
   5. `[1] <page scrollable>` is the page itself, present in every tree. Scroll it to move the whole document; to move a list, panel or dropdown instead, scroll the [id] of any element sitting inside that region - the scroll lands on that element, so whatever scrolls around it moves.
-3. <image>: annotated screenshot where color boxes contain the [id] at the top-left of each detected element. Only the CURRENT screenshot is provided - previous images are not retained, except on the step right after a `ground_click` or `ground_drag`: there the previous screenshot comes first and the current one second, so you can compare them. [1] carries no box: it is the whole page, not a region of it.
+3. <image>: annotated screenshot where color boxes contain the [id] at the top-left of each detected element. An earlier step has its image description (`image_to_text`, in <agent_history>) in place of its screenshot, or the screenshot itself until that is written: those come first, the CURRENT one after them. [1] carries no box: it is the whole page, not a region of it.
 4. <all_tabs>: every open tab with its url, and which one is current.
 5. <scrape_mode>: after a `run_script` scrape until `exit_scrape_mode`, in place of <element_tree> and <image>: the records your read returned and a clean screenshot of each screen it covered.
 6. <scraped_index>: this run's stored indexes, one line each ("[n]: title. pending: ..."), once there is one. `index_read` brings one back in full.

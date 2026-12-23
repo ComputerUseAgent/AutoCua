@@ -101,12 +101,46 @@ fn py_str_or_empty(v: Option<&Value>) -> String {
 // Codec
 // ---------------------------------------------------------------------------
 
+/// The key of a persisted turn that holds its screenshot as text.
+pub const IMAGE_TEXT: &str = "image_to_text";
+
 pub struct Step {
     pub content: String,
     /// Always a JSON array.
     pub tool_calls: Value,
     /// Always a JSON object.
     pub meta: Value,
+    /// What the step's screenshot showed, once the image-to-text agent has
+    /// written it (image_to_text/service.rs). Empty until then, and for a step
+    /// that had no screenshot.
+    pub image_text: String,
+}
+
+impl Step {
+    /// What the screenshot showed, as the model gets it. Empty while there is
+    /// no text.
+    pub fn seen(&self) -> String {
+        if self.image_text.is_empty() { String::new() } else { dumps(&json!({IMAGE_TEXT: self.image_text})) }
+    }
+
+    /// The turn's text as the model gets it: what the screenshot showed, then
+    /// the model's own words, when it wrote any beside its calls.
+    pub fn text(&self) -> String {
+        let parts = [self.seen(), self.content.clone()];
+        parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// Step::text taken apart again, for showing the turn: what the screenshot
+/// showed (empty when it is not in there), and the model's own words.
+pub fn text_parts(text: &str) -> (String, &str) {
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    match serde_json::from_str::<Value>(first) {
+        Ok(Value::Object(seen)) if seen.len() == 1 && seen.contains_key(IMAGE_TEXT) => {
+            (py_str_or_empty(seen.get(IMAGE_TEXT)), rest)
+        }
+        _ => (String::new(), text),
+    }
 }
 
 /// Persisted assistant turn -> content + tool_calls + provider meta. `meta`
@@ -116,6 +150,7 @@ pub fn decode_step(raw: &str) -> Step {
         content: raw.to_string(),
         tool_calls: json!([]),
         meta: json!({}),
+        image_text: String::new(),
     };
     let Ok(Value::Object(data)) = serde_json::from_str::<Value>(raw) else {
         return fallback(raw);
@@ -130,6 +165,7 @@ pub fn decode_step(raw: &str) -> Step {
                 content: py_str_or_empty(data.get("content")),
                 tool_calls: Value::Array(calls.clone()),
                 meta,
+                image_text: py_str_or_empty(data.get(IMAGE_TEXT)),
             };
         }
     }
@@ -242,12 +278,16 @@ pub const REASONING_RESULT: &str = "ok";
 /// call in quality mode, the first action call in fast mode and in older
 /// saves) and shown as
 /// their own fields; the notes call itself is NOT listed under action, and a
-/// missing `thinking` renders as "skipped". A fast turn (its notes on the
-/// `memory` call, `next_goal` alone) renders only {"next_goal", "action"}.
-/// Returned as a Value; snapshot_turn() renders it with indent=2.
+/// missing `thinking` renders as "skipped". A turn without notes (Fast has no
+/// notes tool, scrape mode neither) renders without those fields; an older
+/// fast turn (its notes on the `memory` call, `next_goal` alone) renders only
+/// {"next_goal", "action"}. What its screenshot showed comes first, as
+/// "image_to_text". Returned as a Value; snapshot_turn() renders it with
+/// indent=2.
 pub fn snapshot_value(text: &str, calls: &Value) -> Value {
     let mut actions: Vec<Value> = Vec::new();
     let mut fast_notes = false;
+    let mut noted = false;
     let mut thinking = String::new();
     let mut memory = String::new();
     let mut next_goal = String::new();
@@ -293,6 +333,7 @@ pub fn snapshot_value(text: &str, calls: &Value) -> Value {
             }
             // `agent_memory` is Claude's notes tool (quality mode).
             if name_str == "reasoning" || name_str == "agent_memory" || name_str == "memory" {
+                noted = true;
                 continue; // its whole content is the note fields above
             }
             let mut action = Map::new();
@@ -314,18 +355,28 @@ pub fn snapshot_value(text: &str, calls: &Value) -> Value {
     if fast_notes {
         return json!({"next_goal": next_goal, "action": actions});
     }
-    let thinking_final = if !thinking.is_empty() {
-        thinking
-    } else {
-        let t = text.trim();
-        if t.is_empty() { SKIPPED_THINKING.to_string() } else { t.to_string() }
-    };
-    json!({
-        "thinking": thinking_final,
-        "memory": memory,
-        "next_goal": next_goal,
-        "action": actions,
-    })
+    let (seen, words) = text_parts(text);
+    let mut turn = Map::new();
+    if !seen.is_empty() {
+        turn.insert(IMAGE_TEXT.into(), json!(seen));
+    }
+    // Older saves have the notes on the first action call.
+    noted |= !(thinking.is_empty() && memory.is_empty() && next_goal.is_empty());
+    if thinking.is_empty() {
+        thinking = words.trim().to_string();
+    }
+    if noted && thinking.is_empty() {
+        thinking = SKIPPED_THINKING.to_string();
+    }
+    if !thinking.is_empty() {
+        turn.insert("thinking".into(), json!(thinking));
+    }
+    if noted {
+        turn.insert("memory".into(), json!(memory));
+        turn.insert("next_goal".into(), json!(next_goal));
+    }
+    turn.insert("action".into(), Value::Array(actions));
+    Value::Object(turn)
 }
 
 pub fn snapshot_turn(text: &str, calls: &Value) -> String {
@@ -383,7 +434,7 @@ fn dump_step(raw_entry: &str, full: bool) -> String {
     let step = decode_step(raw_entry);
     let has_calls = matches!(&step.tool_calls, Value::Array(a) if !a.is_empty());
     if has_calls || looks_native(raw_entry) {
-        let mut rendered = snapshot_value(&step.content, &step.tool_calls);
+        let mut rendered = snapshot_value(&step.text(), &step.tool_calls);
         if !full {
             if let Some(Value::Array(actions)) = rendered.get("action").cloned() {
                 let clipped: Vec<Value> = actions

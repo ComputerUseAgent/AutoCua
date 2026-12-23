@@ -41,7 +41,9 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySlice, PyString, PyTuple, PyType};
 use pyo3::PyTypeInfo;
 
+use crate::browser::agent::main_driver::view::{text_parts, IMAGE_TEXT};
 use crate::computer::{as_python_class, unpack2, Handling, NATIVE};
+use crate::image_to_text::service::with_seen;
 use crate::memory_compression::{format_value, global, is_exception, join_str};
 
 /// Slot strings that must replay BARE, not wrapped again: the request
@@ -197,6 +199,16 @@ impl<'py> FromPyObject<'_, 'py> for Given<'py> {
 
     fn extract(obj: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
         Ok(Given::Value(obj.to_owned()))
+    }
+}
+
+/// A turn's text in its two parts: what its screenshot showed ("" without
+/// it), and the model's own words (into_turn in image_to_text/service.rs).
+fn seen_first<'py>(text: Bound<'py, PyAny>) -> PyResult<(String, Bound<'py, PyAny>)> {
+    let Ok(all) = text.extract::<String>() else { return Ok((String::new(), text)) };
+    match text_parts(&all) {
+        (seen, _) if seen.is_empty() => Ok((seen, text)),
+        (seen, words) => Ok((seen, PyString::new(text.py(), words).into_any())),
     }
 }
 
@@ -369,11 +381,17 @@ fn wire_calls_from<'py>(calls: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyList>
 /// saves) and shown as fields of their own. The notes call itself is NOT
 /// listed under action. A missing `thinking` renders as "skipped". The API
 /// payload is untouched: the model keeps getting the native transcript.
+/// What its screenshot showed comes first, as "image_to_text"
+/// (image_to_text/service.rs). Fast mode has no notes: such a turn, and any
+/// turn with `notes` false, shows them only when it has some.
 #[pyfunction]
-fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+#[pyo3(signature = (text, calls, notes = true))]
+fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>, notes: bool) -> PyResult<Bound<'py, PyAny>> {
     let py = text.py();
     let empty = || PyString::new(py, "").into_any();
     let actions = PyList::empty(py);
+    let (seen, text) = seen_first(text)?;
+    let mut noted = notes && seen.is_empty();
     // thinking, memory, next_goal
     let mut notes = [empty(), empty(), empty()];
     for tc in or_list(calls)?.try_iter()? {
@@ -402,6 +420,7 @@ fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>) -> PyRe
         // is kept: later calls carry "" and must not render as action fields.
         let mut step_notes = Vec::with_capacity(3);
         for field in ["thinking", "memory", "next_goal"] {
+            noted |= args.contains(field)?;
             let value = or_text(args.call_method1("pop", (field, ""))?)?;
             step_notes.push(value.str()?.call_method0("strip")?);
         }
@@ -413,6 +432,7 @@ fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>) -> PyRe
         let called = or_text(function.call_method1("get", ("name",))?)?;
         if PyTuple::new(py, NOTE_CALLS)?.contains(called)? {
             // Its whole content is the note fields above.
+            noted = true;
             continue;
         }
         // {"type": fn.get("name") or "", **args}
@@ -428,16 +448,23 @@ fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>) -> PyRe
         thinking
     } else {
         let spoken = or_text(text)?.call_method0("strip")?;
-        if spoken.is_truthy()? {
+        if spoken.is_truthy()? || !noted {
             spoken
         } else {
             name(py, "SKIPPED_THINKING")?
         }
     };
     let shown = PyDict::new(py);
-    shown.set_item("thinking", thinking)?;
-    shown.set_item("memory", memory)?;
-    shown.set_item("next_goal", next_goal)?;
+    if !seen.is_empty() {
+        shown.set_item(IMAGE_TEXT, seen)?;
+    }
+    if thinking.is_truthy()? {
+        shown.set_item("thinking", thinking)?;
+    }
+    if noted {
+        shown.set_item("memory", memory)?;
+        shown.set_item("next_goal", next_goal)?;
+    }
     shown.set_item("action", actions)?;
     dumps.call((shown,), Some(&pretty(py)?))
 }
@@ -512,7 +539,8 @@ fn dump_step<'py>(raw_entry: Bound<'py, PyAny>, full: Bound<'py, PyAny>) -> PyRe
     if step.get_item("tool_calls")?.is_truthy()? || name(py, "_looks_native")?.call1((&raw_entry,))?.is_truthy()? {
         let loads = json_loads(py)?;
         let snapshot = name(py, "snapshot_turn")?;
-        let rendered = loads.call1((snapshot.call1((step.get_item("content")?, step.get_item("tool_calls")?))?,))?;
+        let content = with_seen(&raw_entry, step.get_item("content")?);
+        let rendered = loads.call1((snapshot.call1((content, step.get_item("tool_calls")?))?,))?;
         if !full.is_truthy()? {
             // rendered["action"] = [{key: _clip(val) for key, val in action.items()}
             //                       for action in rendered.get("action", [])]

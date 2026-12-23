@@ -1010,7 +1010,7 @@ fn thinking_levels(py: Python<'_>) -> PyResult<Obj<'_>> {
 
 /// A model's levels in thinking.json; None when the file, the provider or
 /// the model is not there.
-fn listed_levels(py: Python<'_>, provider: &str, model: &str) -> Option<Vec<String>> {
+pub fn listed_levels(py: Python<'_>, provider: &str, model: &str) -> Option<Vec<String>> {
     let table = thinking_levels(py).ok()?;
     table.get_item(provider).ok()?.get_item(model).ok()?.extract::<Vec<String>>().ok()
 }
@@ -1115,7 +1115,7 @@ fn apply_thinking(py: Python<'_>, provider: &Obj<'_>) -> PyResult<()> {
 /// "medium" on Ollama, "low" elsewhere: each of them turns it on. Bedrock's
 /// Claude thinks (adaptive) at every level but off. The keys are put back
 /// as the table had them first, so a level never leaves one behind.
-fn write_level(py: Python<'_>, provider: &str, model: &str, entry: &Bound<'_, PyDict>, level: &str) -> PyResult<()> {
+pub fn write_level(py: Python<'_>, provider: &str, model: &str, entry: &Bound<'_, PyDict>, level: &str) -> PyResult<()> {
     let field = match provider {
         "google" => "thinking_level",
         "openai" => "reasoning_effort",

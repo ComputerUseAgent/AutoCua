@@ -52,8 +52,10 @@ use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PySlice, PyString, PyTuple};
+use serde_json::Value;
 
 use crate::computer::{as_python_class, type_name, Handling};
+use crate::image_to_text::service::{image_line, into_turn, mark, previous_run, ImageToText, Shows};
 use crate::memory_compression::{format_value, global, is_exception};
 
 // Run-boundary request markers: on resume, the bridge entry that ended the
@@ -608,6 +610,17 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
             return Err(PyAssertionError::new_err(()));
         }
     }
+
+    // Fast mode: the second agent, which turns each step's screenshot into
+    // text beside the run (image_to_text). A run goes on without it when it
+    // cannot be built.
+    let images = if fast {
+        let (provider, model): (String, String) = (args.provider.extract()?, args.model.extract()?);
+        ImageToText::beside(py, Shows::Phone, &provider, &model, args.api_key.extract().unwrap_or(None))
+    } else {
+        None
+    };
+    me.setattr("images", images)?;
 
     // Store stop event
     me.setattr("stop_event", &args.stop_event)?;
@@ -1255,6 +1268,12 @@ struct Step<'py> {
     messages: Obj<'py>,
     annotated_image_base64: Obj<'py>,
     image_sent: bool,
+    /// The screenshots of earlier steps that go out in front of this one's:
+    /// their text is not written yet (image_to_text).
+    waiting: Vec<String>,
+    /// The first step in the history still waiting for its screenshot's text;
+    /// the history's end when none is.
+    settled: usize,
 }
 
 /// What the model answered, once its calls were sorted.
@@ -1262,6 +1281,22 @@ struct Reply<'py> {
     raw_response: Obj<'py>,
     track: Obj<'py>,
     resp_text: Obj<'py>,
+}
+
+/// The agent that turns each step's screenshot into text (image_to_text). None
+/// in quality mode, and when it could not be built.
+fn images<'py>(me: &Obj<'py>) -> PyResult<Option<Bound<'py, ImageToText>>> {
+    Ok(me.getattr("images")?.cast_into().ok())
+}
+
+/// Tells it the step just added to the history: its screenshot's text goes
+/// there, and its calls go with the next one.
+fn tie_image_text<'py>(me: &Obj<'py>, run: &Run<'py>, calls: &Obj<'py>) -> PyResult<()> {
+    if let Some(images) = images(me)? {
+        let entry = run.assistant_messages.get_item(-1)?.cast_into::<PyString>()?;
+        images.get().added(entry, &pythonize::depythonize::<Vec<Value>>(calls).unwrap_or_default());
+    }
+    Ok(())
 }
 
 // -- Closing a step's call/result pairing ------------------------------------
@@ -1494,6 +1529,9 @@ fn process_request<'py>(me: &Obj<'py>, task: &Obj<'py>) -> PyResult<Obj<'py>> {
                 let next = g(py, "max")?.call1((numbers,))?.add(1)?;
                 run.tool_responses.set_item(-1, request_marker.call1((next, task))?)?;
             }
+            if let Some(images) = images(me)? {
+                images.get().resume(run.assistant_messages.cast()?)?;
+            }
             say_text(py, &format!("🧠 Resumed memory: {} prior step(s) loaded", run.assistant_messages.len()?))?;
         }
     }
@@ -1531,6 +1569,14 @@ fn process_request<'py>(me: &Obj<'py>, task: &Obj<'py>) -> PyResult<Obj<'py>> {
     }
     // Tool-flow chain: run finished
     emit_flow(me, &txt(py, "run_end"), &none(py))?;
+
+    // The run is over, however it ended: the last screenshots still become
+    // text. The app has its end on screen first and calls `finish` itself
+    // (ui/service.py). Nobody reads a parallel task's history after it.
+    let read = me.getattr("tool_callback")?.is_none() && std::env::var_os("AutoCua_IOS_SESSION").is_none();
+    if let (Some(images), true) = (images(me)?, read) {
+        images.get().finish(py, run.assistant_messages.cast()?)?;
+    }
 
     // Compression still pending at run end (in flight or deposited but never
     // applied): the result is discarded; make sure the indicator stops.
@@ -1648,6 +1694,18 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
         }
     }
 
+    // The steps whose screenshot has become text by now get it in the history
+    // (image_to_text). `settled`: the first step still waiting for its own. The
+    // waiting screenshots go out in front of this step's, when it has one.
+    let images = images(me)?;
+    let (mut settled, mut waiting) = (run.assistant_messages.len()?, Vec::new());
+    if let Some(images) = &images {
+        (settled, waiting) = images.get().place(run.assistant_messages.cast()?)?;
+        if !image_sent {
+            waiting.clear();
+        }
+    }
+
     // Construct user message based on iteration
     let mut user_message;
     if run.is_first_iteration {
@@ -1716,7 +1774,7 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
 
             // Add image tag if image is provided
             if image_sent {
-                user_message = user_message.add("\n\n<image>Annotated screenshot with bounding boxes</image>")?;
+                user_message = user_message.add(image_line(waiting.len(), "screen"))?;
                 user_message = user_message.add("\n\n<critical>Pure vision first: decide which element to interact with from the screenshot alone, then refer to <element_tree> for its [id].</critical>")?;
             }
         }
@@ -1755,7 +1813,12 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
     }
 
     let n_hist = run.assistant_messages.len()? as i64;
+    // Where the steps still waiting for their screenshot's text start.
+    let mut cut = 0;
     for (i, step_msg) in run.assistant_messages.try_iter()?.enumerate() {
+        if i == settled {
+            cut = messages.len();
+        }
         let step_msg = step_msg?;
         let is_recent = i as i64 == n_hist - 1;
         let step = g(py, "decode_step")?.call1((&step_msg,))?;
@@ -1776,10 +1839,19 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
                 // provider never sees the key.
                 asst.set_item("provider_meta", step.get_item("meta")?)?;
             }
+            // What its screenshot showed, in front of its calls (image_to_text).
+            if let Ok(entry) = step_msg.extract::<String>() {
+                into_turn(&entry, &asst)?;
+            }
             messages.append(asst)?;
         } else {
             // Legacy step: keep the old trim for older entries.
-            let content = if is_recent { step_msg.clone() } else { trim_history_entry(&step_msg)? };
+            let ended = if me.getattr("speed")?.eq("fast")? { step_msg.extract().ok().and_then(|s: String| previous_run(&s)) } else { None };
+            let content = match ended {
+                Some(ended) => txt(py, &ended),
+                None if is_recent => step_msg.clone(),
+                None => trim_history_entry(&step_msg)?,
+            };
             messages.append(dict_of(py, &[("role", &txt(py, "assistant")), ("content", &content)])?)?;
         }
 
@@ -1791,6 +1863,10 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
             let extend = messages.getattr("extend")?;
             extend.call1((g(py, "decode_results")?.call1((&tr,))?,))?;
         }
+    }
+
+    if settled as i64 == n_hist {
+        cut = messages.len();
     }
 
     // Live user message (screen + todo + scratchpad + element tree).
@@ -1813,7 +1889,10 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
     // the next request's prefix, so each call reads the cache the previous
     // one wrote.
     let provider_name = me.getattr("llm_manager")?.call_method0("get_provider_name")?;
-    if PyTuple::new(py, ["openrouter", "anthropic", "aws"])?.contains(provider_name)? && messages.len() > 2 {
+    if let Some(images) = &images {
+        // Never a step still waiting for its screenshot's text (image_to_text).
+        mark(images.get().manager.get(), &messages, cut)?;
+    } else if PyTuple::new(py, ["openrouter", "anthropic", "aws"])?.contains(provider_name)? && messages.len() > 2 {
         for cache_msg in g(py, "reversed")?.call1((&messages,))?.try_iter()? {
             let cache_msg = cache_msg?;
             let role = cache_msg.call_method1("get", ("role",))?;
@@ -1836,8 +1915,8 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
         }
     }
 
-    let step = Step { messages: messages.into_any(), annotated_image_base64, image_sent };
-    match ask(me, run, &step) {
+    let step = Step { messages: messages.into_any(), annotated_image_base64, image_sent, waiting, settled };
+    match ask(me, task, run, &step) {
         Ok(flow) => Ok(flow),
         Err(e) if is_exception(py, &e) => {
             let _handling = Handling::new(py, &e);
@@ -1867,7 +1946,7 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
 /// The outer try of a step: ask the model, sort its calls, record the turn
 /// and run the actions. An Exception out of here ends the run with status
 /// "error" (see step).
-fn ask<'py>(me: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>) -> PyResult<Flow> {
+fn ask<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>) -> PyResult<Flow> {
     let py = me.py();
     let image_sent = boolean(py, step.image_sent);
     let step_number = int(py, run.step_number)?;
@@ -1884,9 +1963,26 @@ fn ask<'py>(me: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>) -> PyResult<Flo
     }
 
     // Get raw response from LLM, with the annotated image
-    let raw_response = me
-        .getattr("llm_manager")?
-        .call_method1("send_request", (&step.messages, &step.annotated_image_base64))?;
+    let mut shots = step.annotated_image_base64.clone();
+    if !step.waiting.is_empty() {
+        // The screenshots still without their text come first (image_to_text).
+        say_text(
+            py,
+            &format!("{} earlier screenshot(s) sent along, their text is not written yet", step.waiting.len()),
+        )?;
+        let all = PyList::new(py, &step.waiting)?;
+        all.append(shots)?;
+        shots = all.into_any();
+    }
+    if let Some(images) = images(me)? {
+        // The small agent reads this step's screenshot at the same time.
+        let picture: Option<String> = if step.image_sent { step.annotated_image_base64.extract()? } else { None };
+        let (request, app) = (task.str()?, or_empty(me.getattr("scanner")?.getattr("application_name")?)?.str()?);
+        let (request, app) = (request.to_string_lossy(), app.to_string_lossy());
+        images.get().start(py, run.step_number, picture.as_deref(), &request, &app, 0.0);
+    }
+    let raw_response =
+        me.getattr("llm_manager")?.call_method1("send_request", (&step.messages, &shots))?;
 
     // Memory bar: forward this call's exact token usage (input+output).
     if me.getattr("token_callback")?.is_truthy()? {
@@ -1908,10 +2004,13 @@ fn ask<'py>(me: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>) -> PyResult<Flo
         return Ok(Flow::Stop);
     }
 
-    // Runtime compression trigger: context size is fresh in last_usage.
+    // Runtime compression trigger: context size is fresh in last_usage. Only
+    // the steps up to `settled`: one still waiting for its screenshot's text
+    // would be compressed without it.
+    let settled = slice(&none(py), &int(py, step.settled as i64)?)?;
     me.getattr("_compression")?.call_method1(
         "maybe_trigger",
-        (&run.assistant_messages, &run.tool_responses, &run.original_task),
+        (run.assistant_messages.get_item(&settled)?, run.tool_responses.get_item(&settled)?, &run.original_task),
     )?;
 
     say_text(py, "✓ LLM response received")?;
@@ -2042,6 +2141,7 @@ fn ask<'py>(me: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>) -> PyResult<Flo
             let display_payload = display_payload(py, &reply, PyList::empty(py).as_any())?;
             save_conversation(me, &step.messages, &display_payload, &image_sent, &step_number)?;
             run.assistant_messages.call_method1("append", (&run.normalized,))?;
+            tie_image_text(me, run, &all_calls)?;
             let append = run.tool_responses.getattr("append")?;
             append.call1((g(py, "encode_results")?.call1((&run.note_results,))?,))?;
             let print = g(py, "print")?;
@@ -2076,6 +2176,7 @@ fn ask<'py>(me: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>) -> PyResult<Flo
             // Snapshot shows the prose the model wrote, not the codec JSON
             save_conversation(me, &step.messages, &reply.resp_text, &image_sent, &step_number)?;
             run.assistant_messages.call_method1("append", (&run.normalized,))?;
+            tie_image_text(me, run, PyList::empty(py).as_any())?;
             // Feedback in the SAME envelope every real result uses: the
             // environment reporting "nothing ran", not an instruction
             // breaking the loop's rhythm.
@@ -2106,7 +2207,8 @@ fn ask<'py>(me: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>) -> PyResult<Flo
     // included) has to pair with a call of the same id or the next request
     // is malformed.
     let encode_step = g(py, "encode_step")?;
-    let wire_calls = g(py, "wire_calls_from")?.call1((all_calls.add(&rejects)?,))?;
+    let all_calls = all_calls.add(&rejects)?;
+    let wire_calls = g(py, "wire_calls_from")?.call1((&all_calls,))?;
     let provider_meta = reply.raw_response.call_method1("get", ("provider_meta",))?;
     run.normalized = encode_step.call1((&reply.resp_text, wire_calls, provider_meta))?;
 
@@ -2121,6 +2223,7 @@ fn ask<'py>(me: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>) -> PyResult<Flo
     // Record the turn with an empty result slot, backfilled after routing,
     // so a `done` turn also lands in the conversation.
     run.assistant_messages.call_method1("append", (&run.normalized,))?;
+    tie_image_text(me, run, &all_calls)?;
     run.tool_responses.call_method1("append", (py.None(),))?;
 
     // A call naming a tool that doesn't exist is answered with an error
