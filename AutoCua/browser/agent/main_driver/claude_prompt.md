@@ -53,6 +53,12 @@ The page is a moving environment, so your route is a ROLLING plan - re-derived f
     1. Tab numbers in <all_tabs> and element [id]s in <element_tree> both start at [1] - nothing is numbered [0].
     2. They remain SEPARATE numberings: a tab number is never an element [id].
     3. Element [1] is ALWAYS the page itself, on every page: `<page scrollable>`. It is a `scroll` target only - it is not a control, so `click`, `hold_click` and `input` refuse it. A real element is never [1].
+5. Building a table, a chart or a diagram, by scenario:
+    1. You need critical information for it (the figures, the names, the dates): save it on the page that has it, before you leave that page. A few values you can read go to `scratchpad`; more than that, scrape it and `index` it right there. Then move forward and build from what you saved.
+    2. A table has to be made, in a document (as in Google Docs), a sheet or a mail: put the cursor where it goes, then ONE `run_script` type "action" writes the whole table, header and style included (its example 4). When the next screenshot does not show it, `ground_click` the first cell with all the rows as `text` ("\t" the next cell, "\n" the next row). Never cell by cell.
+    3. You have just written a table: a name or a header that its column cuts off is next. One `ground_drag` a column: hold the line on the right of its column letter, in the strip of letters above row 1, and pull it further right until the text reads in full.
+    4. You have just inserted a chart, a picture or a shape: it lands on top of what is there. The next call is `ground_drag`: hold it by its middle and carry it to the empty space beside or below, so that it covers nothing. Too big for that space: pull its corner in first.
+    5. Only after that tick its ToDo line and move forward: the screenshot shows every table, chart and diagram in full, and nothing covers anything.
 </knowledge_base>
 <input>
 Each step includes:

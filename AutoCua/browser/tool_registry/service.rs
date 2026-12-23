@@ -137,7 +137,7 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
     }
     tools.extend(vec![
         tool("new_tab", &[("value", json!({"type": "string"}))],
-             r#"Open a new browser tab. ALWAYS recommended when the current tab already holds task-relevant content - never hijack an occupied tab; check <all_tabs> first.
+             r#"Open a new browser tab. ALWAYS recommended when the current tab already holds task-relevant content - never hijack an occupied tab; check <all_tabs> first. The page you leave is out of your sight then: figures, names or dates on it that the task needs go to `scratchpad` first (more than a few: scrape and `index`).
   1. Format: new_tab {"value": "<url_or_empty>"} - keep value "" to open a blank tab when the destination url is unknown.
   2. Examples:
     1. new_tab {"value": "https://www.amazon.com"}
@@ -145,7 +145,7 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
   3. A page landing in a new tab is a NEW SURFACE: survey before routing deep (see <operating_rhythm>)."#, track),
 
         tool("switch_tab", &[("id", json!({"type": "integer"}))],
-             r#"Switch to a tab that is already open, making it current so the next scan and every following action land on it.
+             r#"Switch to a tab that is already open, making it current so the next scan and every following action land on it. The page you leave is out of your sight then: figures, names or dates on it that the task needs go to `scratchpad` first (more than a few: scrape and `index`).
   1. Format: switch_tab {"id": <n_from_all_tabs>}
   2. Example: switch_tab {"id": 2}
   3. `id` is the [n] from <all_tabs>, NOT an [id] from <element_tree>. They are separate numberings that both look like small integers.
@@ -222,9 +222,10 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
   1. Format: ground_drag {"from_x": <0-1000>, "from_y": <0-1000>, "to_x": <0-1000>, "to_y": <0-1000>}
   2. `from_x`, `from_y` is the point to hold: exactly ON the thing you grab (the card, the knob of a slider, the line of an edge). `to_x`, `to_y` is the location to release it at. Both are read off the current screenshot on the 0-1000 scale of `ground_click`, never in pixels.
   3. Examples:
-    1. ground_drag {"from_x": 259, "from_y": 199, "to_x": 358, "to_y": 199} - hold the right edge of a column's header, release it further right: the column is wider
+    1. ground_drag {"from_x": 259, "from_y": 199, "to_x": 358, "to_y": 199} - in the strip of column letters at the top of a sheet, hold the line between two letters, release it further right: the column on its left is wider
     2. ground_drag {"from_x": 180, "from_y": 420, "to_x": 520, "to_y": 360} - hold a card, release it in another list
     3. ground_drag {"from_x": 96, "from_y": 284, "to_x": 330, "to_y": 460} - hold the first cell, release on the last: the whole block is selected
+    4. ground_drag {"from_x": 310, "from_y": 240, "to_x": 640, "to_y": 240} - hold a chart that lies on the table by its middle, release it on the empty space beside the table: both can be read again
   4. It is for everything that is moved, resized, reordered, drawn or selected by dragging, with an [id] or without: no other tool drags.
   5. For a straight move keep the other coordinate the same, as in example 1.
   6. The next input brings this screenshot back beside the new one: compare the two. If nothing moved, the hold was beside the thing: an edge or a handle is only a few pixels wide, so aim at its exact middle and drag again."#, track),
@@ -276,7 +277,7 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
                 ("value", json!({"type": "string"})),
              ],
              r#"Run JavaScript inside a tab's page. Two types, named in `type`. What the script RETURNS decides the type: page content the task will use, keep or report is a "scrape", however little of it; a receipt or a note on page structure is an "action".
-  "action" DOES something the ordinary tools cannot reach: put the cursor in a field, take away what covers a control, open a collapsed section, set a plain form value. It returns a receipt - what changed, true/false, a count - or, to plan a scrape, how the page is built: selectors, tag and attribute names, how many of a thing there are. Never content: text, numbers or records returned by an action come back bare - no screenshots to check them against, no `more` for the rest, no scraping skill - and are cut at 1000 characters.
+  "action" DOES something the ordinary tools cannot reach: put the cursor in a field, take away what covers a control, open a collapsed section, set a plain form value, write a whole table. It returns a receipt - what changed, true/false, a count - or, to plan a scrape, how the page is built: selectors, tag and attribute names, how many of a thing there are. Never content: text, numbers or records returned by an action come back bare - no screenshots to check them against, no `more` for the rest, no scraping skill - and are cut at 1000 characters.
   "scrape" READS the data the task needs out of the page - records, exact numbers, full text, table rows, a list of anything, even one value - as JSON, with your own selectors and fields, three screens at a time (`more` pages on). Every read of content is a scrape, however small.
   USE SPARINGLY: sites that watch for automation can notice page JavaScript and block the session. For actions the ordinary tools come first - `click`, `input`, `keyboard`, `scroll`, and <element_tree> to see what is there. Do each job in ONE call.
   1. Format: run_script {"id": <n_from_all_tabs>, "type": "<action|scrape>", "value": "<javascript>"}
@@ -284,6 +285,7 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
     1. run_script {"id": 1, "type": "action", "value": "const box = document.querySelector('#t-name-box'); box.focus(); box.select(); return box.value"} - put the cursor in a field and select what is already in it, so `keyboard` or `input` types over it instead of after it
     2. run_script {"id": 1, "type": "action", "value": "document.querySelector('.sticky-header, .overlay-backdrop')?.remove(); return 'cleared'"} - take away the banner or overlay sitting on top of the control you need to click
     3. run_script {"id": 1, "type": "action", "value": "const t = document.querySelector('table.results'); return {rows: t?.rows.length, cellClasses: [...(t?.rows[1]?.cells || [])].map(c => c.className)}"} - how a table is built, to write the scrape: counts, tags and class names, not the cell text
+    4. run_script {"id": 1, "type": "action", "value": "const rows = [['Plan', 'Price', 'Seats'], ['Basic', '$9', '1'], ['Team', '$29', '10']]; const html = '<table>' + rows.map((r, i) => '<tr>' + r.map(c => `<td style=\"border:1px solid #bbb;padding:6px 10px${i ? '' : ';background:#1f4e79;color:#fff;font-weight:bold'}\">${c}</td>`).join('') + '</tr>').join('') + '</table>'; const dt = new DataTransfer(); dt.setData('text/html', html); dt.setData('text/plain', rows.map(r => r.join('\\t')).join('\\n')); let at = document.activeElement; while (at.tagName === 'IFRAME') at = at.contentDocument.activeElement; const taken = !at.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})) || at.ownerDocument.execCommand('insertHTML', false, html); return {taken, rows: rows.length}"} - a whole table in one call, where the cursor is (as in Google Docs, a sheet, a mail): change only `rows` and the colours, keep the rest whole. It is a paste that carries its own data, so the editor builds a real table of it; where a page has no paste of its own, the `execCommand` at the end writes it. `taken` false means the cursor is in no editor
   3. type "scrape", examples:
     1. run_script {"id": 1, "type": "scrape", "value": "return [...document.querySelectorAll('shreddit-comment')].map(el => ({author: el.getAttribute('author'), upvotes: Number(el.getAttribute('score')), depth: Number(el.getAttribute('depth')), text: document.getElementById(el.getAttribute('thingid') + '-comment-rtjson-content')?.innerText.trim().slice(0, 400)}))"} - the comments of a Reddit thread on these screens: the exact count from the score attribute (the screen rounds it to "8.2K"), the depth (0 is a top-level comment), and each comment's own words from its own text element (its innerText repeats every reply under it)
     2. run_script {"id": 1, "type": "scrape", "value": "const num = c => Number((c?.innerText || '').replace(/\\[.*?\\]/g, '').replace(/\\D/g, '')) || null; return [...document.querySelectorAll('table.wikitable tr')].filter(tr => tr.querySelector('td')).map(tr => ({city: tr.children[0].innerText.replace(/\\[.*?\\]/g, '').trim(), country: tr.children[1]?.innerText.trim(), un_2025: num(tr.children[2])}))"} - the rows of a Wikipedia table on these screens: header rows left out, cells by position, footnote marks ("[14]") stripped, numbers as numbers
@@ -298,7 +300,7 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
     1. run_script {"id": 1, "type": "action", "value": "return [...document.querySelectorAll('.price')].map(e => e.innerText)"} - WRONG: the return value is content the task needs, so this is a scrape; as an action it comes back with no screenshots to check it against, no `more` for the rest and no skill, and is cut at the action cap
     2. run_script {"id": 1, "type": "scrape", "value": "document.body.innerText"} - WRONG: the whole page as one blob, past the limit and stripped of its structure; read the records the task needs, field by field
     3. run_script {"id": 1, "type": "scrape", "value": "document.querySelectorAll('shreddit-comment')"} - WRONG: DOM nodes are not data; map each record to the fields the task needs
-    4. run_script {"id": 1, "type": "action", "value": "el.dispatchEvent(new KeyboardEvent('keydown', {key: 'a'}))"} - WRONG: events made by script are untrusted and apps ignore them; press real keys with `keyboard`, type with `input`, click with `click`
+    4. run_script {"id": 1, "type": "action", "value": "el.dispatchEvent(new KeyboardEvent('keydown', {key: 'a'}))"} - WRONG: events made by script are untrusted and apps ignore them; press real keys with `keyboard`, type with `input`, click with `click` (the paste of action example 4 is the one exception)
   7. `id` is the [n] from <all_tabs>, NOT an [id] from <element_tree>, and it must be the tab you are working in - `switch_tab` to it first to work in another one.
   8. Return plain data - strings, numbers, arrays, objects. A single expression gives its value; code with statements produces nothing unless it says `return`, and `await` works there. A thrown error comes back as a failed action carrying its message. A script still running after 10 seconds is stopped. An action's result is a receipt or a structural note and is cut at 1000 characters; content comes back only from a scrape.
   9. What an action changes is REAL: DOM edits, form values and storage stay changed and the next <element_tree> shows them. But a value set by script is one the page was never told about, so an app may ignore it - confirm it took, and leave anything a person would do by hand to `click`, `keyboard` and `input`.
@@ -341,6 +343,7 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
              r#"Write the ToDo: the parts of <user_request>, one line each, never the steps to reach them. Follow <todo_capability>.
   1. Format: todo_list {"value": "Objective: <goal>\n- [ ] <part>: <what the page will show when it holds>\n- [ ] <part>: <what the page will show when it holds>"}
   2. Example: todo_list {"value": "Objective: the cheapest iPhone 16 128GB on amazon.com, in the cart\n- [ ] an iPhone 16, not a Plus or Pro: the item's title says so\n- [ ] 128GB: the item's own page says 128GB\n- [ ] cheapest: no result that meets the other lines is cheaper\n- [ ] in the cart: the cart lists it"}
+     Something to build: todo_list {"value": "Objective: the prices of the three plans in the sheet, with a chart\n- [ ] the table: every plan and price reads in full, no name or header cut off\n- [ ] the chart: it stands on empty cells, the table and the chart both read in full"}
   3. Write it again only when the request changes or a part it implies comes to light; to re-word one line, use `rewrite_todo`."#, track),
 
         tool("update_todo", &[("value", json!({"type": "string"}))],
