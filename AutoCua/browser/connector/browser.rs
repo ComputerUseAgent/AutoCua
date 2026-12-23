@@ -3698,11 +3698,10 @@ impl ScannerInner {
         // tab that just opened, or a page that just navigated, is running a
         // brand-new glow.js that has never heard of the cursor.
         self.cursor_sync();
-        // Nothing is hidden for the scan. The old click bloom was, because it
-        // was a per-action mark that would have frozen into the screenshot as
-        // if it were part of the page; the cursor that replaced it is a
-        // standing part of the overlay, like the edge glow, and the model
-        // reads the page from the element tree and its marks either way.
+        // The arrow and the edge glow stay for the picture; the words in the
+        // arrow's bubble do not, since a model reads them as the page's
+        // (element.rs bubble_away, AutoCuaBridge's element.js). Neither scanner
+        // reads any of the overlay.
 
         let (marks, cfg, fast) = (self.marks, self.cfg.clone(), self.fast_scan);
         let mut out = if self.bridged() {

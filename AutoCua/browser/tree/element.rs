@@ -540,8 +540,8 @@ impl<'a> Scanner<'a> {
     ///
     /// The signal is in-flight requests, counted from Network events.
     /// document.readyState would be the obvious answer anywhere else, but
-    /// reading it means Runtime.evaluate — JavaScript in the page, which is
-    /// the one thing this scanner does not do.
+    /// reading it means Runtime.evaluate — JavaScript in the page, which this
+    /// scanner uses for AutoCua's own bubble only (`bubble_away`).
     ///
     /// Deliberately NOT waiting on `load`: a modern app fires that with an
     /// empty shell and renders afterwards, so it would report ready on a page
@@ -747,6 +747,19 @@ impl<'a> Scanner<'a> {
             }),
             sess,
         )
+    }
+
+    /// The cursor's speech bubble (glow.js) off the page, or back on it. Sent,
+    /// not waited for. Fast mode's cursor has no bubble.
+    fn bubble_away(&mut self, away: bool) {
+        if self.fast {
+            return;
+        }
+        let _ = self.cdp.send(
+            "Runtime.evaluate",
+            json!({ "expression": format!("window.__AutoCuaBubbleAway && window.__AutoCuaBubbleAway({away})") }),
+            Some(&self.page),
+        );
     }
 
     /// The viewport as JPEG bytes, nothing drawn on it.
@@ -1048,6 +1061,19 @@ impl<'a> Scanner<'a> {
         }
 
         let mut emitted_els: HashSet<usize> = HashSet::new();
+        // AutoCua's own overlay (glow.js: the edges, the cursor, the words in its
+        // bubble) is not the page. Its nodes, one run in document order, count as
+        // done, so neither pass below reads them. The tab's own document only: no
+        // other has one.
+        if frame == 0 && depth == 0 {
+            let n = node_name.len();
+            if let Some(top) = (0..n).find(|&ni| attr(ni, "data-autocua").as_deref() == Some("overlay")) {
+                let end = (top + 1..n)
+                    .find(|&ni| parent_idx.get(ni).copied().unwrap_or(-1) < top as i64)
+                    .unwrap_or(n);
+                emitted_els.extend(top..end);
+            }
+        }
         for ni in 0..node_name.len() {
             if node_type.get(ni).copied().unwrap_or(0) != 1 {
                 continue; // elements only
@@ -1673,6 +1699,13 @@ impl<'a> Scanner<'a> {
                 origins.insert(s.clone(), base);
             }
 
+            // The agent's own speech bubble is not in the picture. It goes ahead
+            // of the snapshot, unanswered: the page takes the two in order, so it
+            // is gone once the snapshot is back, and that costs no wait.
+            let picture = screenshot && sess.is_none() && shot_raw.is_none();
+            if picture {
+                self.bubble_away(true);
+            }
             let snap = self.snapshot(sess.as_deref());
             // The frame goes with the root snapshot, not at the end of the
             // scan where it used to be. Between the two sat the root's AX
@@ -1682,8 +1715,10 @@ impl<'a> Scanner<'a> {
             // from the picture, so the marks outlined a calendar the
             // screenshot no longer showed. Same call, same cost; only the
             // moment changes.
-            if screenshot && sess.is_none() && shot_raw.is_none() {
-                shot_raw = Some(self.capture_frame()?);
+            if picture {
+                let shot = self.capture_frame();
+                self.bubble_away(false);
+                shot_raw = Some(shot?);
             }
             let snap = match snap {
                 Ok(s) => s,
