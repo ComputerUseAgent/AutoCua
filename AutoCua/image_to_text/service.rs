@@ -13,7 +13,9 @@
 //! address or the name of the app in front, and the screenshot. Its own history
 //! holds its answers alone, never an input. When nothing changed since the
 //! screenshot before (same address or app, same pixels but for the browser
-//! agent's own glow), nothing is sent: the text of that one is used again.
+//! agent's own glow), nothing is sent: the text of that one is used again,
+//! and it says first that nothing changed when the agent had acted on the page
+//! (ACTS).
 //!
 //! An agent's loop (browser/agent/main_driver/service.rs, computer/service.rs,
 //! ios/agent/iphone_use/service.rs, android/agent/android_use/service.rs) uses
@@ -75,6 +77,20 @@ const LAST_WAIT: Duration = Duration::from_secs(30);
 /// further in, and it ends at 80. Past it only what a JPEG adds is let through.
 const SAME: [(f64, u8); 2] = [(40.0, 96), (80.0, 32)];
 const SAME_PAST_IT: u8 = 12;
+
+/// The calls that act on a page or a screen with the pointer, the keys or a
+/// script, by their names in the agents' tool lists. When the screenshot after
+/// one of them is the one before again, the call changed nothing, and the text
+/// says so (unchanged). After any other call (a note, a ToDo tick, a wait) the
+/// same screenshot is what to expect, and the text stays as it is.
+const ACTS: [&str; 15] = [
+    "click", "hold_click", "left_click", "right_click", "ground_click", "ground_drag", "drag_drop", "input",
+    "typewrite", "keyboard", "hotkey", "scroll", "ground_scroll", "back", "run_script",
+];
+
+/// How such a text says it: also what it is known by in a chat that goes on
+/// (resume).
+const UNCHANGED: &str = "the screenshot taken next is exactly the same as the one before";
 
 /// What the screenshots of a run show.
 #[derive(Clone, Copy, PartialEq)]
@@ -181,12 +197,14 @@ impl Shared {
     }
 
     /// A step's text, waited for. It always comes: its own thread gives one, or
-    /// an empty one.
+    /// an empty one. For a step that used a text again it is that text as it
+    /// was first written, without what `unchanged` may have put in front.
     fn text_of(&self, step: usize) -> String {
         let mut state = self.lock();
         loop {
-            if let Some(text) = &state.steps[step].text {
-                return text.clone();
+            if state.steps[step].text.is_some() {
+                let first = (0..=step).rev().find(|i| !state.steps[*i].again).unwrap_or(step);
+                return state.steps[first].text.clone().unwrap_or_default();
             }
             state = self.answered.wait(state).unwrap_or_else(PoisonError::into_inner);
         }
@@ -253,7 +271,9 @@ impl ImageToText {
         for entry in history.iter() {
             let text = view::decode_step(&entry.str()?.to_string_lossy()).image_text;
             if !text.is_empty() {
-                let again = state.steps.last().is_some_and(|s| s.text.as_ref() == Some(&text));
+                // The text before once more: as it was, or with "nothing changed" in front.
+                let first = state.steps.iter().rev().find(|s| !s.again);
+                let again = text.contains(UNCHANGED) || first.is_some_and(|s| s.text.as_ref() == Some(&text));
                 state.steps.push(Step { picture: None, entry: None, text: Some(text), again });
             }
         }
@@ -290,6 +310,11 @@ impl ImageToText {
         let last = answered.last().map_or(0, |(_, count)| count);
         let calls = state.calls.iter().filter(|(count, _)| *count >= last).map(|(_, calls)| calls.as_str());
         let calls = calls.collect::<Vec<_>>().join("\n");
+        // What the agent called on the screenshot before this one, of the calls that act on the page.
+        let made = state.calls.iter().filter(|(count, _)| *count == steps.len()).flat_map(|(_, calls)| calls.lines());
+        let mut acted: Vec<String> =
+            made.filter_map(|call| call.split(' ').next()).filter(|name| ACTS.contains(name)).map(String::from).collect();
+        acted.dedup();
         let mut messages = vec![json!({"role": "system", "content": self.prompt})];
         for (_, answer) in answers {
             messages.push(json!({"role": "user", "content": NEXT}));
@@ -328,6 +353,7 @@ impl ImageToText {
         let started = std::thread::Builder::new().name("image-to-text".into()).spawn(move || {
             let same = || before.filter(|(_, old)| old.same_page(&picture, scale)).map(|(old, _)| shared.text_of(old));
             if let Some(text) = catch_unwind(AssertUnwindSafe(same)).ok().flatten().filter(|t| !t.is_empty()) {
+                let text = if acted.is_empty() { text } else { unchanged(&text, &acted) };
                 if DEBUG {
                     keep(number, &about, None, &picture, &text);
                 }
@@ -447,6 +473,17 @@ fn lowest(py: Python<'_>, manager: &LLMManager) -> PyResult<(String, Py<PyDict>)
     let entry = pythonize::pythonize(py, &manager.primary_model_info)?.cast_into::<PyDict>()?;
     write_level(py, provider, model, &entry, &level)?;
     Ok((level, entry.unbind()))
+}
+
+/// The text for a screenshot that is the one before again after calls that act
+/// on the page (`calls`, their names): that one's text, and in front of it that
+/// they changed nothing, so the agent does not make them once more.
+fn unchanged(text: &str, calls: &[String]) -> String {
+    let said = format!("Nothing changed after `{}`: {UNCHANGED}. The record of that one, repeated:", calls.join("`, `"));
+    match text.split_once("ImageToText:") {
+        Some((place, record)) => format!("{place}ImageToText: {said} {}", record.trim_start()),
+        None => format!("{said}\n{text}"),
+    }
 }
 
 // ---------------------------------------------------------------------------

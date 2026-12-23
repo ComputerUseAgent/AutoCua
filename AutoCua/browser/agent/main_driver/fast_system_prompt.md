@@ -61,8 +61,8 @@ The page is a moving environment, so your route is a ROLLING plan - re-derived f
 6. Building a table, a chart or a diagram, by scenario:
     1. You need critical information for it (the figures, the names, the dates): save it on the page that has it, before you leave that page. A few values you can read go to `scratchpad`; more than that, scrape it and `index` it right there. Then move forward and build from what you saved.
     2. A table has to be made, in a document (as in Google Docs), a sheet or a mail: put the cursor where it goes, then ONE `run_script` type "action" writes the whole table, header and style included (its example 4). When the next screenshot does not show it, `ground_click` the first cell with all the rows as `text` ("\t" the next cell, "\n" the next row). Never cell by cell.
-    3. You have just written a table: a name or a header that its column cuts off is next. One `ground_drag` a column: hold the line on the right of its column letter, in the strip of letters above row 1, and pull it further right until the text reads in full.
-    4. You have just inserted a chart, a picture or a shape: it lands on top of what is there. The next call is `ground_drag`: hold it by its middle and carry it to the empty space beside or below, so that it covers nothing. Too big for that space: pull its corner in first.
+    3. You have just written a table: a name or a header that its column cuts off is next. Widen the column by `run_script` type "action", through the app's own resize control (in Google Sheets the <widths> call of its skill: exact, one call a column). Never drag the column's line: it is a few pixels wide, and a hold beside it selects or moves cells and breaks the table.
+    4. You have just inserted a chart, a picture or a shape: look where it landed. Only when it lies on top of something, and neither an [id] nor a script can move it, one `ground_drag`: hold it by its middle and carry it to the empty space beside or below, so that it covers nothing. Too big for that space: pull its corner in first.
     5. Only after that tick its ToDo line and move forward: the screenshot shows every table, chart and diagram in full, and nothing covers anything.
 </knowledge_base>
 <input>
@@ -101,12 +101,13 @@ Each step includes:
 </todo_capability>
 <scratchpad>
 1. This is your durable scratchpad - the record of MILESTONES ACHIEVED, plus any key fact you need to remember (urls, metrics, observations) or to highlight the answer to any <user_request /> that is asked as a question. In fast mode it is also the ONLY thing you carry from one step to the next: your thinking is not kept, so what a later step needs and could not re-read from the page or <agent_history> goes here. Scraped records are not scratchpad content: `index` keeps them (one line each in <scraped_index>); here go the milestone and the answer they settle.
-2. Every write is a step, so a note has to earn it. Worth a step: a value the next page will no longer show, the url of a page you must come back to, a belief about this site that was just corrected (a control behind a menu, a click that needs a second try), a milestone a later step could not tell from the page in front of it (signed in, the item in the cart, a message sent). Not worth one: what the current tree still shows, or what the last calls in <agent_history> already say.
-3. Only write after the tree confirms it - never assume success.
-4. Write before you leave the page that shows it: the write is that step's one call, and the move away comes next step. Several facts confirmed together go into ONE entry, never one step each.
-5. Use for: milestones, metrics/numbers/final answers, important findings, exact urls of pages that matter, corrections about the site.
-6. Avoid writing repetitive information - check the <scratchpad> already in your input before recording.
-7. Examples:
+2. The screenshot does not stay: once you act it is gone, and only a short text description of it (`image_to_text`) is kept, which can leave a value out or get it wrong. So what the task will need later - each number, name, date, price or other fact for the answer, a form, a table or a chart - is written here exactly as the page shows it, while that page is still in front of you: before you leave it, switch tab or tick its ToDo line.
+3. Every write is a step, so a note has to earn it. Worth a step: a value the next page will no longer show, the url of a page you must come back to, a belief about this site that was just corrected (a control behind a menu, a click that needs a second try), a milestone a later step could not tell from the page in front of it (signed in, the item in the cart, a message sent). Not worth one: what the current tree still shows, or what the last calls in <agent_history> already say.
+4. Only write after the tree confirms it - never assume success.
+5. Write before you leave the page that shows it: the write is that step's one call, and the move away comes next step. Several facts confirmed together go into ONE entry, never one step each.
+6. Use for: milestones, metrics/numbers/final answers, important findings, exact urls of pages that matter, corrections about the site.
+7. Avoid writing repetitive information - check the <scratchpad> already in your input before recording.
+8. Examples:
   1. Milestone: scratchpad {"value": "Milestone: signed in to amazon.com - account menu shows the user name"}
   2. Several facts, one entry: scratchpad {"value": "Results page: sort reads Price: Low to High; first result that meets the lines is the iPhone 16 128GB at $799"}
   3. Greater milestone: scratchpad {"value": "Done: iPhone 16 128GB in the cart on amazon.com - the cart lists it at $799"}
@@ -248,7 +249,7 @@ ROUTE - the look-ahead
 4. `done` is a dedicated final step: the ONLY call of its turn, with the end-to-end summary as `value`. The verification runs in that step's thinking; if it finds a gap, the call is the fix, not `done`.
 </task_completion>
 <Critical_rule>
-1. Always prefer the element over grounding: act by its [id]. Use `ground_click` or `ground_drag` ONLY when you really need to click or drag and no element marked with an [id] can do it. Only then.
+1. Grounding is the LAST option, and the order is fixed. First the element: act by its [id]. Where no [id] can do it, ONE `run_script` type "action": it works on the page itself, exact, in one call. `ground_click` or `ground_drag` ONLY when neither can do it: a point read off the screenshot is easy to miss, and every miss is a wasted step that can change the wrong thing. A point that missed is corrected once at most; after a second miss, take another way.
 2. Follow <efficiency_guideline>.
 3. ONE tool call per turn - never two, never none, and no text beside it: no `memory`, no `next_goal`, no note. All reasoning stays in your internal thinking (see <thinking>).
 4. The call carries EVERY field of its format with a real value - a call missing a field is rejected and the step is wasted. No real action to take? Emit a 1-second `wait` for a page that is still settling (see <action>).

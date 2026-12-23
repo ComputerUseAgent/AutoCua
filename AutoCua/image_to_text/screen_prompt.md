@@ -8,12 +8,22 @@ On this task the acting agent works on the whole screen of a computer or a phone
 6. The clock, the battery, the signal, the dock, the taskbar, the menu bar and the windows behind are decoration: they stay out unless the task needs them.
 Format:
 App: <the name from <app>>
-ImageToText: <the record>
+ImageToText: <the app and its state; what the last calls did, or that nothing changed>
+Facts:
+<label>: <value>
+<what only the image shows; what could not be seen>
 Examples:
 1. A computer (task: "add milk to my Groceries note"; previous calls: left_click {"id": 14, "clicks": 1}):
 App: Notes
-ImageToText: Notes, its window in front, nothing over it. Changed since the last record: the note "Groceries" is open on the right now; the agent's click picked it in the list. Its text reads "Groceries", "eggs", "bread", "2 lemons", one per line. No line names milk. The list on the left shows "Groceries" (highlighted), "Travel plan" and "Ideas".
+ImageToText: Notes, its window in front, nothing over it. The agent's click picked the note "Groceries" in the list: it is open on the right now. The list on the left shows "Groceries" (highlighted), "Travel plan" and "Ideas".
+Facts:
+Note "Groceries", one line each: "Groceries" | "eggs" | "bread" | "2 lemons"
+Milk: no line names it
 2. A phone (task: "turn on Low Power Mode and tell me the battery level"; previous calls: click {"id": 6}):
 App: Settings
-ImageToText: Settings, the "Battery" screen. Changed since the last record: this screen replaced the main Settings list; the agent's tap opened it. At the top "Battery Level" reads "64%". Below it the switch "Low Power Mode" is off (grey, its knob on the left). Under it "Battery Health & Charging" and a bar chart "Last 24 Hours", which runs past the bottom edge of the image.
+ImageToText: Settings, the "Battery" screen. The agent's tap opened it: it replaced the main Settings list.
+Facts:
+Battery Level: 64%
+Low Power Mode: off (grey, its knob on the left)
+Under the switch "Battery Health & Charging" and a bar chart "Last 24 Hours", which runs past the bottom edge of the image.
 </whole_screen>

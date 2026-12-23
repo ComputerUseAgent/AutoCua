@@ -209,8 +209,8 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
     2. ground_click {"x": 96, "y": 284, "text": "Total\n"} - click the cell and write Total in it; "\n" presses Enter, which is what keeps it in the cell
     3. ground_click {"x": 96, "y": 284, "text": "Name\tAge\nRavi\t31\n"} - "\t" presses Tab: one call fills a small table from that cell on (in Google Sheets and Excel, Enter goes back to the column it began in)
   4. The text is typed right after the click, where the click put the cursor, and nothing is cleared first: a selected cell is replaced by it, in a text field it is added at the cursor. Outside a table Tab leaves the field, as on a keyboard: for the next field of a form, not inside a message. Typing stops, and says where, when no text field follows.
-  5. A control that HAS an [id] is `click` and `input` first: an id is exact, a point is read by eye. The rule to refer to a target by `id` only is for those tools: coordinates are how this one and `ground_drag` aim.
-  6. <element_tree> does not show what happens on a canvas: check it on the next screenshot, and when the click landed beside the target, correct the point by how far it was off."#, track),
+  5. This tool is the LAST option. A control that HAS an [id] is `click` and `input` first: an id is exact, a point is read by eye. What one `run_script` type "action" can do on the page comes second: it is exact too. Only then this tool. The rule to refer to a target by `id` only is for those tools: coordinates are how this one and `ground_drag` aim.
+  6. <element_tree> does not show what happens on a canvas: check it on the next screenshot, and when the click landed beside the target, correct the point by how far it was off, once. After a second miss stop aiming and take another way."#, track),
 
         tool("ground_drag", &[
                 ("from_x", json!({"type": "integer"})),
@@ -222,13 +222,13 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
   1. Format: ground_drag {"from_x": <0-1000>, "from_y": <0-1000>, "to_x": <0-1000>, "to_y": <0-1000>}
   2. `from_x`, `from_y` is the point to hold: exactly ON the thing you grab (the card, the knob of a slider, the line of an edge). `to_x`, `to_y` is the location to release it at. Both are read off the current screenshot on the 0-1000 scale of `ground_click`, never in pixels.
   3. Examples:
-    1. ground_drag {"from_x": 259, "from_y": 199, "to_x": 358, "to_y": 199} - in the strip of column letters at the top of a sheet, hold the line between two letters, release it further right: the column on its left is wider
+    1. ground_drag {"from_x": 259, "from_y": 199, "to_x": 358, "to_y": 199} - hold the knob of a slider, release it further right: its value is higher
     2. ground_drag {"from_x": 180, "from_y": 420, "to_x": 520, "to_y": 360} - hold a card, release it in another list
     3. ground_drag {"from_x": 96, "from_y": 284, "to_x": 330, "to_y": 460} - hold the first cell, release on the last: the whole block is selected
     4. ground_drag {"from_x": 310, "from_y": 240, "to_x": 640, "to_y": 240} - hold a chart that lies on the table by its middle, release it on the empty space beside the table: both can be read again
-  4. It is for everything that is moved, resized, reordered, drawn or selected by dragging, with an [id] or without: no other tool drags.
+  4. It is the LAST option. No other tool drags, but most of what a drag does can be done exactly another way, and that way comes first: a `click` or an `input` on an [id], or one `run_script` type "action" through the page's own controls (a column's width in a sheet is set in its resize dialog, never by dragging its thin line). Drag only what nothing else moves: a chart, a card, a shape, a slider.
   5. For a straight move keep the other coordinate the same, as in example 1.
-  6. Check it on the next screenshot. If nothing moved, the hold was beside the thing: an edge or a handle is only a few pixels wide, so aim at its exact middle and drag again."#, track),
+  6. Check it on the next screenshot. If nothing moved, the hold was beside the thing: an edge or a handle is only a few pixels wide. Aim at its exact middle and drag once more. After a second miss stop dragging and take another way: more drags only move the wrong things."#, track),
 
         tool("input", &[("id", json!({"type": "integer"})), ("value", json!({"type": "string"})), ("enter", json!({"type": "boolean"}))],
              r#"Clear the element, then type the value into it.
@@ -337,7 +337,8 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
   5. One fact per call, one line. If several things are confirmed in the same step, emit one separate `scratchpad` call for each - never batch them into one entry.
   6. The live file is rendered in your input as <scratchpad> once any entries exist - check it before recording, so entries never duplicate.
   7. Use for: milestones (small and large), metrics/numbers/final answers, important findings, exact urls of pages that matter.
-  8. Write `value` in Markdown - inline only (`**bold**`, backticks, links), never a line break."#, track),
+  8. Write `value` in Markdown - inline only (`**bold**`, backticks, links), never a line break.
+  9. The screenshot does not stay: once you act it is gone, and only a short text of it (`image_to_text`) is kept, which can leave a value out. So each number, name, date or price the task will need later is written here exactly as the page shows it BEFORE you leave that page, switch tab or tick its ToDo line."#, track),
 
         tool("todo_list", &[("value", json!({"type": "string"}))],
              r#"Write the ToDo: the parts of <user_request>, one line each, never the steps to reach them. Follow <todo_capability>.
