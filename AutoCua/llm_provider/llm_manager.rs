@@ -123,7 +123,7 @@ const CLI_FALLBACK_CANDIDATES: [(&str, &[&str]); 10] = [
     ("openrouter", &["gemini-3.6-flash", "gpt-6.3-astra"]),
     ("anthropic", &["claude-haiku-5.5", "claude-sonnet-5.6"]),
     ("google", &["gemini-3.6-flash", "gemini-4-argon"]),
-    ("perplexity", &["gemini-3.6-flash", "kimi-k3"]),
+    ("perplexity", &["gemini-3.8-flash", "gpt-6.2-sol"]),
     ("together", &["minimax-m3", "inkling"]),
     // Single entry, like groq: one registered model, so nothing to fall back TO.
     ("cerebras", &["qwen-3.8-27b"]),

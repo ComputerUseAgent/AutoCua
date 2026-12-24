@@ -93,12 +93,23 @@ provider="perplexity"
 --------------------------------------------------------------
 model name                thinking  coder     vision
 --------------------------------------------------------------
+claude-opus-5.6           low       medium    yes
+gpt-6.3-astra             medium    high      yes
+gpt-6.2-astra             medium    high      yes
+gpt-6.2-sol               low       medium    yes
+gpt-6.1-sol               low       medium    yes
+gpt-6.1-terra             low       medium    yes
+gpt-6-astra               medium    high      yes
+gpt-6-sol                 low       medium    yes
+gpt-6-luna                low       medium    yes
 gemini-4-argon            low       medium    yes
-gemini-3.6-flash          low       medium    yes
+gemini-4-carbon           low       medium    yes
+gemini-4-neon             xhigh     high      yes
+gemini-4-helium           low       medium    yes
+gemini-4-hydrogen         low       medium    yes
 gemini-3.8-flash          low       medium    yes
-grok-4.5                  low       medium    yes
-kimi-k3                   low       medium    yes
-glm-5.3-flash             low       high      yes
+deepseek-v4.1-flash       low       high      yes
+deepseek-v4.1-flash-1214  low       high      yes
 
 
 

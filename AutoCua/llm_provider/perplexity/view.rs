@@ -20,7 +20,7 @@ use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::pyclass::CompareOp;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBool, PyDict, PyString, PyTuple};
+use pyo3::types::{PyBool, PyDict, PyInt, PyString, PyTuple};
 
 use crate::ios::controller;
 
@@ -30,60 +30,149 @@ type Obj<'py> = Bound<'py, PyAny>;
 // The table
 // ---------------------------------------------------------------------------
 
-/// One value in a model's entry: a str (Text) or a bool (Flag).
+/// One value in a model's entry: a str (Text), a bool (Flag) or a whole
+/// number (Number).
 #[derive(Clone, Copy)]
 enum Value {
     Text(&'static str),
     Flag(bool),
+    Number(i64),
 }
 
-use Value::{Flag, Text};
+use Value::{Flag, Number, Text};
 
 // Model mappings for Perplexity provider
 // Maps user-friendly names to actual Perplexity Agent API model names
 
 // Perplexity fronts other vendors' models, so api_name here is a PERPLEXITY
-// route, not the vendor's own ID, and the spelling differs from the same model
-// on other providers. Two traps live in this table:
-//
-//   xAI       Perplexity says `xai/`, OpenRouter says `x-ai/`
-//   Moonshot  Perplexity says `perplexity/kimi-k3` — its OWN namespace, not
-//             `moonshotai/` as on OpenRouter
+// route, not the vendor's own ID, and the spelling can differ from the same
+// model on other providers: Gemini 4 Helium is `google/gemini-helium`, and
+// DeepSeek stands under Perplexity's own name, `perplexity/deepseek-...`.
 //
 // So a slug copied across provider maps will 404 even though it names the same
 // model. Short names are kept identical to the other maps on purpose — that is
 // what makes a model switchable between providers — but api_name never is.
 //
 // `effort` is carried as the Agent API's reasoning config,
-// {"reasoning": {"effort": ...}} — the same shape OpenRouter uses. The endpoint
-// accepts minimal/low/medium/high/xhigh/max, but that is the API's range, NOT
-// any single model's: `minimal` does not exist on the Grok or Kimi routes,
-// `xhigh` does not exist on the Gemini, Grok or Kimi ones, and `max` not on
-// the Gemini or Grok ones.
-// Every value below was checked against the underlying model's own published
-// ladder.
-//
-// Not probed live: whether Perplexity clamps an out-of-range level to the
-// nearest supported one (as OpenRouter does) or rejects it outright. That is
-// the reason to keep these conservative: every level here exists on its own
-// model either way.
+// {"reasoning": {"effort": ...}} — the same shape OpenRouter uses. Every model
+// below takes every level from none to max; the ones worth offering are in
+// ../thinking.json (a level left out there is served as its neighbour).
+
+// max_tokens: how long one answer may be, its thinking included, for every
+// agent and the coder. Each model's own maximum.
+
+/// Perplexity's second API, the Orchestrator: the same request, other models.
+/// It asks for more bought credit than the Agent API does ($50 for GPT-6 and
+/// Gemini 4, $250 for Opus), so only what the Agent API lacks goes there.
+const ORCHESTRATOR: &str = "https://api.perplexity.ai/orchestrator/v1/responses";
 
 // One block per model, in the table's order, and in each block the entry's
 // keys in their order. To add a Perplexity model, copy a block and change its
-// values: Text("...") for a str, Flag(true) / Flag(false) for a bool. The api
-// name is Perplexity's own route (see the traps above). The app rebuilds this
-// file by itself on its next start.
+// values: Text("...") for a str, Flag(true) / Flag(false) for a bool,
+// Number(65536) for a number. The api name is Perplexity's own route (see
+// above). The app rebuilds this file by itself on its next start.
 const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
-    // No OpenAI entry. GPT-6 batches only through the `async` tool flag, and
-    // Perplexity strips it (probed 2026-10-01), so here GPT-6 makes one call
-    // per turn. Use the openrouter or openai provider for GPT-6.
-    // Google. Gemini 4 Argon replaces Gemini 3.1 Pro Preview here, as on
-    // OpenRouter. Probed 2026-11-04 with the real driver, coder and minion
-    // prompts: `low` batches the notes call with the actions.
+    // Anthropic: the newest Opus. `tool_choice` as in every Claude entry: the
+    // model picks its tool call itself.
+    ("claude-opus-5.6", &[
+        ("api_name", Text("anthropic/claude-opus-5-6")),
+        ("vision", Flag(true)),
+        ("display_name", Text("Claude Opus 5.6")),
+        ("max_tokens", Number(128000)),
+        ("effort", Text("low")),
+        ("coder_effort", Text("medium")),
+        ("tool_choice", Text("auto")),
+    ]),
+    // OpenAI. With a separate call for each tool GPT-6 sends the notes and
+    // stops (4 of these 8, probed 2026-12-24), so the notes and all actions of
+    // a turn are one call (`step_call`, see STEP in ../responses.rs, which
+    // `async_tools` routes them to). Same levels as in the openai table.
+    ("gpt-6.3-astra", &[
+        ("api_name", Text("openai/gpt-6.3-astra")),
+        ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
+        ("vision", Flag(true)),
+        ("display_name", Text("GPT-6.3 Astra")),
+        ("max_tokens", Number(128000)),
+        ("effort", Text("medium")),
+        ("coder_effort", Text("high")),
+    ]),
+    ("gpt-6.2-astra", &[
+        ("api_name", Text("openai/gpt-6.2-astra")),
+        ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
+        ("vision", Flag(true)),
+        ("display_name", Text("GPT-6.2 Astra")),
+        ("max_tokens", Number(128000)),
+        ("effort", Text("medium")),
+        ("coder_effort", Text("high")),
+    ]),
+    ("gpt-6.2-sol", &[
+        ("api_name", Text("openai/gpt-6.2-sol")),
+        ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
+        ("vision", Flag(true)),
+        ("display_name", Text("GPT-6.2 Sol")),
+        ("max_tokens", Number(128000)),
+        ("effort", Text("low")),
+        ("coder_effort", Text("medium")),
+    ]),
+    ("gpt-6.1-sol", &[
+        ("api_name", Text("openai/gpt-6.1-sol")),
+        ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
+        ("vision", Flag(true)),
+        ("display_name", Text("GPT-6.1 Sol")),
+        ("max_tokens", Number(128000)),
+        ("effort", Text("low")),
+        ("coder_effort", Text("medium")),
+    ]),
+    ("gpt-6.1-terra", &[
+        ("api_name", Text("openai/gpt-6.1-terra")),
+        ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
+        ("vision", Flag(true)),
+        ("display_name", Text("GPT-6.1 Terra")),
+        ("max_tokens", Number(128000)),
+        ("effort", Text("low")),
+        ("coder_effort", Text("medium")),
+    ]),
+    ("gpt-6-astra", &[
+        ("api_name", Text("openai/gpt-6-astra")),
+        ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
+        ("vision", Flag(true)),
+        ("display_name", Text("GPT-6 Astra")),
+        ("max_tokens", Number(128000)),
+        ("effort", Text("medium")),
+        ("coder_effort", Text("high")),
+    ]),
+    ("gpt-6-sol", &[
+        ("api_name", Text("openai/gpt-6-sol")),
+        ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
+        ("vision", Flag(true)),
+        ("display_name", Text("GPT-6 Sol")),
+        ("max_tokens", Number(128000)),
+        ("effort", Text("low")),
+        ("coder_effort", Text("medium")),
+    ]),
+    ("gpt-6-luna", &[
+        ("api_name", Text("openai/gpt-6-luna")),
+        ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
+        ("vision", Flag(true)),
+        ("display_name", Text("GPT-6 Luna")),
+        ("max_tokens", Number(128000)),
+        ("effort", Text("low")),
+        ("coder_effort", Text("medium")),
+    ]),
+    // Google: the Gemini 4 family and 3.8 Flash, nothing older (owner, 2026-12-24).
     ("gemini-4-argon", &[
         ("api_name", Text("google/gemini-4-argon")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Argon")),
+        ("max_tokens", Number(65536)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
@@ -91,13 +180,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("google/gemini-4-carbon")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Carbon")),
-        ("effort", Text("low")),
-        ("coder_effort", Text("medium")),
-    ]),
-    ("gemini-4-hydrogen", &[
-        ("api_name", Text("google/gemini-4-hydrogen")),
-        ("vision", Flag(true)),
-        ("display_name", Text("Gemini 4 Hydrogen")),
+        ("max_tokens", Number(65536)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
@@ -105,6 +188,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("google/gemini-4-neon")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Neon")),
+        ("max_tokens", Number(65536)),
         ("effort", Text("xhigh")),
         ("coder_effort", Text("high")),
     ]),
@@ -113,13 +197,15 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("google/gemini-helium")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Helium")),
+        ("max_tokens", Number(65536)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
-    ("gemini-3.6-flash", &[
-        ("api_name", Text("google/gemini-3.6-flash")),
+    ("gemini-4-hydrogen", &[
+        ("api_name", Text("google/gemini-4-hydrogen")),
         ("vision", Flag(true)),
-        ("display_name", Text("Gemini 3.6 Flash")),
+        ("display_name", Text("Gemini 4 Hydrogen")),
+        ("max_tokens", Number(65536)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
@@ -127,41 +213,29 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("google/gemini-3.8-flash")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 3.8 Flash")),
+        ("max_tokens", Number(65536)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
-    // xAI — note the `xai/` prefix, NOT `x-ai/` as on OpenRouter.
-    ("grok-4.5", &[
-        ("api_name", Text("xai/grok-4.5")),
+    // DeepSeek, on the Orchestrator only: the Agent API answers 400 "not
+    // supported" (2026-12-24). The first is the October checkpoint, the second
+    // the one of 14 December. Their levels are none / low / high / max.
+    ("deepseek-v4.1-flash", &[
+        ("api_name", Text("perplexity/deepseek-v4.1-flash")),
+        ("api_url", Text(ORCHESTRATOR)),
         ("vision", Flag(true)),
-        ("display_name", Text("Grok 4.5")),
-        // Grok 4.5 cannot switch reasoning off at all, so `low` is its floor.
+        ("display_name", Text("DeepSeek V4.1 Flash")),
+        ("max_tokens", Number(65536)),
         ("effort", Text("low")),
-        ("coder_effort", Text("medium")),
+        ("coder_effort", Text("high")),
     ]),
-    // No Grok 4.3 or 4.7: on this route both answer 400 "invalid request" to
-    // any request that carries a screenshot, and the same request without it
-    // goes through (probed 2026-11-04), so they cannot drive a screen.
-    // Moonshot — routed under Perplexity's own namespace, not `moonshotai/`.
-    ("kimi-k3", &[
-        ("api_name", Text("perplexity/kimi-k3")),
+    ("deepseek-v4.1-flash-1214", &[
+        ("api_name", Text("perplexity/deepseek-v4.1-flash-1214")),
+        ("api_url", Text(ORCHESTRATOR)),
         ("vision", Flag(true)),
-        ("display_name", Text("Kimi K3")),
-        // K3 defaults to `max`, the most expensive default of anything in
-        // this table. Perplexity takes every level for it, `medium` (the
-        // coder's) included.
+        ("display_name", Text("DeepSeek V4.1 Flash 1214")),
+        ("max_tokens", Number(65536)),
         ("effort", Text("low")),
-        ("coder_effort", Text("medium")),
-    ]),
-    // Z.ai GLM: also under Perplexity's own namespace, like Kimi. Only the
-    // Flash model: plain glm-5.3 rejects any request with an image here.
-    ("glm-5.3-flash", &[
-        ("api_name", Text("perplexity/glm-5.3-flash")),
-        ("vision", Flag(true)),
-        ("display_name", Text("GLM 5.3 Flash")),
-        ("effort", Text("low")),
-        // GLM's own ladder is low / high / max, no `medium`: the coder goes
-        // up to `high`.
         ("coder_effort", Text("high")),
     ]),
     // No `sonar` entry. Perplexity's own search-grounded model is text-only,
@@ -176,6 +250,7 @@ fn value_object(py: Python<'_>, value: Value) -> Obj<'_> {
     match value {
         Text(text) => PyString::new(py, text).into_any(),
         Flag(flag) => PyBool::new(py, flag).to_owned().into_any(),
+        Number(number) => PyInt::new(py, number).into_any(),
     }
 }
 

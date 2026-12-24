@@ -52,7 +52,8 @@ const CLASS_LINE: i32 = 10;
 /// __static_attributes__ from Python 3.13.
 const STATIC_ATTRIBUTES: [&str; 7] = ["api_key", "api_url", "cli_agent", "max_tokens", "model_info", "session", "tools"];
 
-/// Where every request goes, the Responses route included.
+/// Where every request goes, the Responses route included, unless the model's
+/// entry names another address (`api_url`).
 const API_URL: &str = "https://api.perplexity.ai/v1/agent";
 
 /// This module, as registered: its globals are read from it at run time.
@@ -270,11 +271,9 @@ impl PerplexityProvider {
         let model = next();
         let shot = next();
 
-        // GPT-6 Astra (table flag `async_tools`): the same Responses-style
-        // request this provider already speaks, but with the tools declared
-        // async so the model emits the notes call and the batch in one turn
-        // (see ..responses). Probed live 2026-10-01: Perplexity strips the
-        // `async` flag, so no entry in view.py carries `async_tools`.
+        // GPT-6 (table flags `async_tools` and `step_call`): the same
+        // Responses-style request this provider already speaks, with the
+        // notes and all actions of a turn in one call (see ..responses).
         // if self.tools and async_route(self.model_info):
         let routed = attr(me, "tools")?.is_truthy()? && {
             let async_route = g(py, "async_route")?;
@@ -284,13 +283,26 @@ impl PerplexityProvider {
             // return send_responses(session=self.session, url=self.api_url, ...),
             // the function read first, then each argument in its order.
             let send = g(py, "send_responses")?;
+            // The system prompt apart, as `instructions`: Perplexity caches it
+            // there, and never as the first message of `input`, where `send`
+            // puts it (0 of 2,049 tokens read back against 1,834, 2026-12-24).
+            let extra = PyDict::new(py);
+            let rest = PyList::empty(py);
+            for msg in messages.try_iter()? {
+                let msg = msg?;
+                if eq(&msg.get_item("role")?, "system")? {
+                    extra.set_item("instructions", extract(me, || msg.get_item("content"))?)?;
+                } else {
+                    rest.append(msg)?;
+                }
+            }
             let kw = PyDict::new(py);
             kw.set_item("session", attr(me, "session")?)?;
             kw.set_item("url", attr(me, "api_url")?)?;
             kw.set_item("api_key", attr(me, "api_key")?)?;
             kw.set_item("error_prefix", "Perplexity API request failed")?;
             kw.set_item("model", &model)?;
-            kw.set_item("messages", &messages)?;
+            kw.set_item("messages", rest)?;
             kw.set_item("shot", &shot)?;
             kw.set_item("cli_agent", attr(me, "cli_agent")?)?;
             kw.set_item("tools", attr(me, "tools")?)?;
@@ -299,7 +311,7 @@ impl PerplexityProvider {
             let reasoning = levels.call1((&model, attr(me, "model_info")?, attr(me, "cli_agent")?))?;
             kw.set_item("reasoning", reasoning)?;
             kw.set_item("info", attr(me, "model_info")?)?;
-            kw.set_item("extra", empty_dict(py))?;
+            kw.set_item("extra", extra)?;
             // provider_meta is stripped before every send on this provider
             // (_META_PROVIDERS): the replay reconstructs the calls.
             kw.set_item("provider_tag", none(py))?;
@@ -456,7 +468,8 @@ impl PerplexityProvider {
             // response = self.session.post(self.api_url, json=data, headers=headers,
             //                              timeout=http_timeout(self.cli_agent))
             let post = attr(me, "session")?.getattr("post")?;
-            let url = attr(me, "api_url")?;
+            // A model of Perplexity's other API names that address itself.
+            let url = or(get(&attr(me, "model_info")?, "api_url")?, || attr(me, "api_url"))?;
             let kw = PyDict::new(py);
             kw.set_item("json", &data)?;
             kw.set_item("headers", &headers)?;
