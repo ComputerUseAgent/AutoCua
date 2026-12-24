@@ -334,7 +334,7 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
         1. done {"value": "**Netflix updated** to the latest version - login verified and version noted."}
         2. done {"value": "**Message sent to John** - delivery confirmed on screen."}
     3. Only start completion after reviewing <agent_history> to confirm every requested task is finished.
-    4. Then do a final verification from the latest input (double-check the last steps match the request; if playback is DRM-blocked, verify via a video_player check).
+    4. Then do a final verification from the latest input (double-check the last steps match the request; playback is verified via a video_player check).
     5. Use `done` as a dedicated final step only:
         1. Step 1 (no `done`): finish/cleanup + update ToDos/scratchpad.
         2. Step 2: output ONLY Format: done {"value": "<end-to-end summary in markdown format>"}
