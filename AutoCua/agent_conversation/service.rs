@@ -98,6 +98,7 @@ use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PySet, PyStri
 use regex::Regex;
 use serde_json::json;
 
+use crate::browser::agent::main_driver::view::{text_parts, IMAGE_TEXT};
 use crate::coder::{dumps, dumps_pretty, py_rstrip, py_splitlines, py_strip, read_text};
 
 /// A Coder chat's bridge note is one `insight` call whose id starts with
@@ -1506,13 +1507,16 @@ fn stripped(x: Bound<'_, PyAny>) -> PyResult<String> {
     Ok(py_strip(&str_text(&or_str(x)?)?).to_string())
 }
 
-/// _render_tool_calls: a native assistant turn's tool_calls, readable.
-fn render_tool_calls(calls: &Bound<'_, PyAny>, coder: bool) -> PyResult<String> {
+/// _render_tool_calls: a native assistant turn's tool_calls, readable. The
+/// notes are shown when the turn has them: Fast has its `memory` call alone.
+/// `seen` is what a browser step's screenshot showed, which comes first.
+fn render_tool_calls(calls: &Bound<'_, PyAny>, seen: &str, coder: bool) -> PyResult<String> {
     if coder {
         return render_coder_calls(calls);
     }
     let py = calls.py();
     let (mut thinking, mut memory, mut next_goal) = (String::new(), String::new(), String::new());
+    let (mut noted, mut fast) = (false, false);
     let actions = PyList::empty(py);
     for tc in or_list(calls.clone())?.try_iter()? {
         let tc = tc?;
@@ -1522,6 +1526,9 @@ fn render_tool_calls(calls: &Bound<'_, PyAny>, coder: bool) -> PyResult<String> 
             args = PyDict::new(py).into_any();
         }
         let args = dict_of(&args)?;
+        for note in ["thinking", "memory", "next_goal"] {
+            noted |= args.contains(note)?;
+        }
         let step_thinking = stripped(args.call_method1("pop", ("thinking", ""))?)?;
         let step_memory = stripped(args.call_method1("pop", ("memory", ""))?)?;
         let step_next_goal = stripped(args.call_method1("pop", ("next_goal", ""))?)?;
@@ -1535,14 +1542,27 @@ fn render_tool_calls(calls: &Bound<'_, PyAny>, coder: bool) -> PyResult<String> 
             next_goal = step_next_goal;
         }
         let name = or_str(get(&function, "name")?)?;
+        if name.eq("memory")? {
+            fast = true; // the call is its note, shown above the actions
+            continue;
+        }
         actions.append(action_of(&name, &args)?)?;
     }
     let rendered = PyDict::new(py);
-    rendered.set_item("thinking", if thinking.is_empty() { "skipped" } else { thinking.as_str() })?;
-    if !memory.is_empty() {
-        rendered.set_item("memory", memory)?;
+    if !seen.is_empty() {
+        rendered.set_item(IMAGE_TEXT, seen)?;
     }
-    rendered.set_item("next_goal", next_goal)?;
+    if noted {
+        if !fast || !thinking.is_empty() {
+            rendered.set_item("thinking", if thinking.is_empty() { "skipped" } else { thinking.as_str() })?;
+        }
+        if !memory.is_empty() {
+            rendered.set_item("memory", memory)?;
+        }
+        if !fast || !next_goal.is_empty() {
+            rendered.set_item("next_goal", next_goal)?;
+        }
+    }
     rendered.set_item("action", actions)?;
     json_dumps(py, rendered.as_any(), true, false)
 }
@@ -1596,7 +1616,8 @@ fn render_persisted_step(entry: &Bound<'_, PyAny>, coder: bool) -> PyResult<Stri
         if calls.is_instance_of::<PyList>() && (d.contains("content")? || calls.is_truthy()?) {
             let content = str_text(&or_str(get(&d, "content")?)?)?;
             let tool_calls = d.get_item("tool_calls")?;
-            let mut block = render_tool_calls(&tool_calls, coder)?;
+            let seen = str_text(&or_str(get(&d, IMAGE_TEXT)?)?)?;
+            let mut block = render_tool_calls(&tool_calls, &seen, coder)?;
             if coder && !tool_calls.is_truthy()? {
                 block.clear();
             }
@@ -1856,8 +1877,9 @@ fn render_messages(
             continue;
         }
         if calls.is_truthy()? {
-            let block = render_tool_calls(&calls, coder)?;
-            content = if content.is_empty() { block } else { format!("{content}\n{block}") };
+            let (seen, words) = text_parts(&content);
+            let block = render_tool_calls(&calls, &seen, coder)?;
+            content = if words.is_empty() { block } else { format!("{words}\n{block}") };
         }
         out.text(format!("--- {role} ---"));
         out.text(content);
@@ -3171,13 +3193,14 @@ impl ConversationService {
     /// substance rides in the calls).
     ///
     /// `memory` is a MAIN-DRIVER tracking param, so it is rendered only when
-    /// present. coder=True (a Coder chat): the Rust coder's turn as its own
+    /// present, and a turn shows only the notes it has (Fast: `memory` alone,
+    /// or none). coder=True (a Coder chat): the Rust coder's turn as its own
     /// conversation log shows it, `insight` and `next_goal` being calls of
     /// their own, and only what the turn has: {insight, next_goal, action}.
     #[staticmethod]
     #[pyo3(name = "_render_tool_calls", signature = (calls, coder=None), text_signature = "(calls, coder=False)")]
     fn render_tool_calls_py(calls: &Bound<'_, PyAny>, coder: Option<&Bound<'_, PyAny>>) -> PyResult<String> {
-        render_tool_calls(calls, truthy(coder)?)
+        render_tool_calls(calls, "", truthy(coder)?)
     }
 
     /// (name, arguments dict) of one native tool call.

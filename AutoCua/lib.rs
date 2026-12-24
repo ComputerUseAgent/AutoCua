@@ -2494,6 +2494,14 @@ pub mod memory_compression {
     }
 }
 
+/// The image-to-text agent (AutoCua/image_to_text): the small second agent
+/// beside the browser agent, and beside every agent in fast mode, which turns
+/// each step's screenshot into text for its history. Python gets it from the
+/// agent it works beside (its `images`), so it registers nothing.
+pub mod image_to_text {
+    pub mod service;
+}
+
 /// The chat memory (AutoCua/agent_conversation): the desktop app's chats,
 /// index.json and one folder per chat, saved, resumed and rendered, and the
 /// one-time move of old chats out of the install folder.

@@ -2619,6 +2619,7 @@ def _start_agent_run(data, via=None, hooks=None):
 
         def run_agent():
             global _agent_screen_controller
+            nonlocal prior_history
             stop_event = active_agent_stop_event
 
             # Clear stale todo/scratchpad and blank the top-right card immediately;
@@ -2911,6 +2912,12 @@ def _start_agent_run(data, via=None, hooks=None):
                 daisy = ({"daisy_chain": device_os == "daisy", "control": "agent_screen" if agent_screen_run else "full"}
                          if run_pkg == PLATFORM_PKG else {})
 
+                # The chat's last run may still write its last screenshots
+                # as text, and this run goes on from them. Waited for in here, where
+                # Stop and New chat already reach this run.
+                if _wait_images(chat_session_id, stop_event):
+                    prior_history = conversation._read_session(chat_session_id) or prior_history
+
                 agent = AgentService(
                     provider=provider,
                     model=model,
@@ -3015,6 +3022,10 @@ def _start_agent_run(data, via=None, hooks=None):
                     )
                 except Exception:
                     debug_exception("persist chat session on finish")
+                # Its last screenshots still become text, beside the end below.
+                images = getattr(agent, "images", None)
+                if images:
+                    _after_run(chat_session_id, _finish_images, chat_session_id, images, steps)
 
                 if webview_window and current_session_id == active_agent_session_id:
                     try:
@@ -3392,6 +3403,46 @@ _EXT_MODE = "extension"
 # current task is looked at.
 _ext_sessions = {}
 _EXT_SESSIONS_KEPT = 10
+# Chats whose last run is over while its last screenshots still become text
+# (_finish_images): the thread that ends with that, by chat id.
+_late_images = {}
+
+
+def _after_run(sid, work, *args):
+    """What is left to do for a chat once its run's end is told: `work`, on a
+    thread its next message waits for (_wait_images)."""
+    late = threading.Thread(target=work, args=args, daemon=True)
+    late.start()
+    _late_images[sid] = late
+
+
+def _finish_images(sid, images, steps):
+    """After a run, with its end told and its chat saved: the last
+    screenshots still become text (AutoCua/image_to_text), and the text goes
+    into the saved chat's steps."""
+    try:
+        before = list(steps or [])
+        if not before or not images.finish(steps):
+            return
+        history = conversation._read_session(sid) or {}
+        saved = history.get("assistant_messages") or []
+        if saved[:len(before)] == before:  # this run's steps are still in it
+            saved[:len(before)] = steps
+            conversation._write_session(sid, history)
+    except Exception:
+        debug_exception("last screenshots as text")
+
+
+def _wait_images(sid, stop=None):
+    """Before a chat goes on: what its last run still writes into it, for 5 s at
+    most (the panel gives up on an answer after 10) and not past a `stop`. True
+    when there was something: the chat has to be read after it."""
+    late, end = _late_images.get(sid), time.time() + 5
+    while late and late.is_alive() and time.time() < end and not (stop and stop.is_set()):
+        late.join(0.1)
+    return late is not None
+
+
 _ext_lock = threading.Lock()
 # The extension's task running now, if one is: the thread that looks after its
 # process (_ext_session_child).
@@ -3438,6 +3489,7 @@ def _run_extension_chat(req, answer) -> None:
     if not pick.get('provider') or not pick.get('model'):
         answer(rid, error="pick a provider and a model first")
         return
+    _wait_images(req.get("session_id"))
     with _ext_lock:
         if _ext_running():
             answer(rid, error="a task is running now: try again when it ends")
@@ -3716,7 +3768,7 @@ def _extension_stop(req):
 # app copies into the task's own `run` for the panel's `status`. Its other
 # lines are the agent's prints, passed on.
 _EXT_MARK = "\x1eAUTOCUA_PANEL_RUN "
-_EXT_STREAMED = ("tools", "tool_n", "memory", "compressing", "meta", "outcome")
+_EXT_STREAMED = ("tools", "tool_n", "memory", "compressing", "meta", "outcome", "over")
 
 
 def _ext_session_child(sid, provider, model, task, speed, run, prior, context, thinking) -> None:
@@ -3727,8 +3779,9 @@ def _ext_session_child(sid, provider, model, task, speed, run, prior, context, t
     folders), its own thinking level and its own line to Chrome, which holds
     the run lock while it lives (bridge.rs PANEL_TASK). What it reports goes
     into `run` as it comes; the panel's Stop goes to it on its stdin. The
-    task is over for the panel once the process has ended: its line and the
-    run lock are gone with it, so the panel's next message is taken."""
+    task is over for the panel once the process says so (`over`: its line and
+    the run lock are gone, so the panel's next message is taken) or has
+    ended; after that it only finishes its last screenshots (_finish_images)."""
     try:
         folder = data_root() / "browser_agent" / "extension"
         folder.mkdir(parents=True, exist_ok=True)
@@ -3770,6 +3823,7 @@ def _ext_session_child(sid, provider, model, task, speed, run, prior, context, t
                 return
 
     drained = threading.Event()
+    over = threading.Event()
 
     def read_output():
         # Read to its end, whatever comes: a pipe left full would hold the task.
@@ -3791,6 +3845,8 @@ def _ext_session_child(sid, provider, model, task, speed, run, prior, context, t
                 for key in _EXT_STREAMED:
                     if key in news:
                         run[key] = news[key]
+                if "over" in news:
+                    over.set()
         except Exception:
             debug_exception("extension task output")
         finally:
@@ -3798,10 +3854,12 @@ def _ext_session_child(sid, provider, model, task, speed, run, prior, context, t
 
     threading.Thread(target=stop_when_asked, daemon=True).start()
     threading.Thread(target=read_output, daemon=True).start()
-    # The process's end is the task's, not the end of its output: a Chrome it
-    # started keeps the pipe open for as long as Chrome runs (measured
-    # 2026-12-19). Its reply, the last thing it wrote, is read first.
-    proc.wait()
+    # Its word or the process's end is the task's, not the end of its output: a
+    # Chrome it started keeps the pipe open for as long as Chrome runs (measured
+    # 2026-12-19). Its reply, written before either, is read first.
+    while not over.wait(0.25) and proc.poll() is None:
+        pass
+    _after_run(sid, proc.wait)
     until = time.time() + 5
     while run["outcome"] is None and not drained.is_set() and time.time() < until:
         time.sleep(0.05)
@@ -4021,8 +4079,12 @@ def _ext_session_run(sid, provider, model, task, speed, run, prior, context) -> 
             run["outcome"] = reply
         except Exception:
             debug_exception("extension reply")
+        images = getattr(agent, "images", None)
         agent = None
         run["running"] = False
+        run["over"] = True
+        if images:
+            _finish_images(sid, images, steps)
 
 
 # In AutoCua_data once the person said no to adb at a start: not asked again

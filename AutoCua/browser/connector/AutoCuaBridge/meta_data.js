@@ -2,7 +2,8 @@
 // wrote something, and it stays there, in the chats of History too. On top "Todo :", each of
 // its lines a square and a number; under it the notes, a chain, as the app's tracking progress;
 // last the data the task scraped, scrape1.txt, scrape2.txt, side by side, each with a
-// preview that opens it where it stands. The app says what is in it (ui/service.py
+// preview that opens it where it stands. A press on its name folds it to just the name, and
+// one more opens it again; it starts open. The app says what is in it (ui/service.py
 // _ext_meta), its lines in HTML it made from the agent's Markdown (ui/markdown.py); the
 // scraped data comes as text and goes in as text. Its look is in meta_data.css.
 window.MetaData = (() => {
@@ -16,6 +17,7 @@ const TICK = svg(`<path d="M5 12.5l4.5 4.5L19 7.5"/>`, 3);
 const FILE = svg(`<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>`);
 const DOWN = svg(`<path d="M12 4v11"/><path d="M7 10.5l5 5 5-5"/><path d="M5 20h14"/>`);
 const CLOSE = svg(`<path d="M6 6l12 12"/><path d="M18 6L6 18"/>`);
+const CHEVRON = svg(`<path d="M9 6l6 6-6 6"/>`, 2.5);
 
 // One line of the to-do.
 const newRow = () => {
@@ -87,7 +89,17 @@ const create = ({ live, move, load }) => {
       return list;
     };
   };
-  box.append(el("div", "meta-name", { textContent: "Meta data" }));
+  const name = el("button", "meta-name", { type: "button", innerHTML: `Meta data${CHEVRON}` });
+  name.setAttribute("aria-expanded", "true");
+  name.addEventListener("click", () => {
+    const shut = !box.classList.contains("shut");
+    move(() => {
+      box.classList.toggle("shut", shut);
+      box.classList.toggle("again", !shut);
+      name.setAttribute("aria-expanded", String(!shut));
+    }, [], shut ? null : box);
+  });
+  box.append(name);
   const todo = section("meta-todo", "Todo :");
   const notes = section("meta-notes", "Notes :");
   const scrapes = section("meta-scrapes", "Scraped data :");

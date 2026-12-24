@@ -103,6 +103,10 @@ const DEFAULT_CONFIG: &str = r##"{
     "br","hr","path","defs","g","circle","rect","polygon","use","symbol",
     "clippath","lineargradient","stop","mask","filter","ellipse","line"
   ],
+  "skip_when_hidden": [
+    "a","button","label","select","summary","radio","checkbox","file","range",
+    "color","submit","reset","image"
+  ],
   "signals": {
     "ax_role": true,
     "is_clickable": true,
@@ -390,6 +394,7 @@ struct Limits {
     min_w: f64,
     min_h: f64,
     margin: f64,
+    page_px: f64, // one page pixel, in device px
 }
 
 struct Sets {
@@ -398,6 +403,7 @@ struct Sets {
     itags: HashSet<String>,
     ltags: HashSet<String>,
     skip: HashSet<String>,
+    hidden: HashSet<String>,
 }
 
 struct Signals {
@@ -540,8 +546,8 @@ impl<'a> Scanner<'a> {
     ///
     /// The signal is in-flight requests, counted from Network events.
     /// document.readyState would be the obvious answer anywhere else, but
-    /// reading it means Runtime.evaluate — JavaScript in the page, which is
-    /// the one thing this scanner does not do.
+    /// reading it means Runtime.evaluate — JavaScript in the page, which this
+    /// scanner uses for AutoCua's own bubble only (`bubble_away`).
     ///
     /// Deliberately NOT waiting on `load`: a modern app fires that with an
     /// empty shell and renders afterwards, so it would report ready on a page
@@ -747,6 +753,19 @@ impl<'a> Scanner<'a> {
             }),
             sess,
         )
+    }
+
+    /// The cursor's speech bubble (glow.js) off the page, or back on it. Sent,
+    /// not waited for. Fast mode's cursor has no bubble.
+    fn bubble_away(&mut self, away: bool) {
+        if self.fast {
+            return;
+        }
+        let _ = self.cdp.send(
+            "Runtime.evaluate",
+            json!({ "expression": format!("window.__AutoCuaBubbleAway && window.__AutoCuaBubbleAway({away})") }),
+            Some(&self.page),
+        );
     }
 
     /// The viewport as JPEG bytes, nothing drawn on it.
@@ -1048,6 +1067,19 @@ impl<'a> Scanner<'a> {
         }
 
         let mut emitted_els: HashSet<usize> = HashSet::new();
+        // AutoCua's own overlay (glow.js: the edges, the cursor, the words in its
+        // bubble) is not the page. Its nodes, one run in document order, count as
+        // done, so neither pass below reads them. The tab's own document only: no
+        // other has one.
+        if frame == 0 && depth == 0 {
+            let n = node_name.len();
+            if let Some(top) = (0..n).find(|&ni| attr(ni, "data-autocua").as_deref() == Some("overlay")) {
+                let end = (top + 1..n)
+                    .find(|&ni| parent_idx.get(ni).copied().unwrap_or(-1) < top as i64)
+                    .unwrap_or(n);
+                emitted_els.extend(top..end);
+            }
+        }
         for ni in 0..node_name.len() {
             if node_type.get(ni).copied().unwrap_or(0) != 1 {
                 continue; // elements only
@@ -1122,6 +1154,20 @@ impl<'a> Scanner<'a> {
             };
             if w < lim.min_w || h < lim.min_h {
                 continue;
+            }
+            // Hidden in one page pixel, for screen readers: a click on it reaches nothing,
+            // and what shows instead (a label, a card) has a line of its own (measured:
+            // Skyscanner's sort cards). The limits above drop it at scale 1 only, as that
+            // pixel is 2 wide on a Mac's Retina screen. Which elements go is the config's list.
+            if b[2].max(b[3]) < 2.0 * lim.page_px {
+                let name = match tag.as_str() {
+                    "input" => attr(ni, "type").filter(|t| !t.is_empty()).unwrap_or("text".into()).to_lowercase(),
+                    _ => tag.clone(),
+                };
+                if sets.hidden.contains(&name) {
+                    emitted_els.insert(ni);
+                    continue;
+                }
             }
             if style(li, S_VIS) == "hidden" {
                 continue;
@@ -1567,6 +1613,7 @@ impl<'a> Scanner<'a> {
             itags: cfg_set(&cfg, "interactive_tags"),
             ltags: cfg_set(&cfg, "landmark_tags"),
             skip: cfg_set(&cfg, "skip_tags"),
+            hidden: cfg_set(&cfg, "skip_when_hidden"),
         };
         let sig = Signals {
             ax_role: cfg_bool(&cfg, "signals", "ax_role", true),
@@ -1575,7 +1622,7 @@ impl<'a> Scanner<'a> {
             cursor_pointer: cfg_bool(&cfg, "signals", "cursor_pointer", true),
             focusable: cfg_bool(&cfg, "signals", "focusable", false),
         };
-        let lim = Limits {
+        let mut lim = Limits {
             max_elements: cfg_f64(&cfg, "limits", "max_elements", 300.0) as usize,
             max_name: cfg_f64(&cfg, "limits", "max_name_chars", 90.0) as usize,
             max_text: cfg_f64(&cfg, "limits", "max_text_chars", 140.0) as usize,
@@ -1583,6 +1630,7 @@ impl<'a> Scanner<'a> {
             min_w: cfg_f64(&cfg, "limits", "min_width", 2.0),
             min_h: cfg_f64(&cfg, "limits", "min_height", 2.0),
             margin: cfg_f64(&cfg, "limits", "viewport_margin", 0.0),
+            page_px: 1.0,
         };
 
         let metrics = self.rpc("Page.getLayoutMetrics", json!({}), None)?;
@@ -1602,6 +1650,7 @@ impl<'a> Scanner<'a> {
             .and_then(|v| v.as_f64())
             .unwrap_or(vw);
         let dpr = if css_vw > 0.0 { vw / css_vw } else { 1.0 };
+        lim.page_px = dpr;
 
         let sessions = self.attach_all();
         let n_sessions = sessions.len();
@@ -1673,6 +1722,13 @@ impl<'a> Scanner<'a> {
                 origins.insert(s.clone(), base);
             }
 
+            // The agent's own speech bubble is not in the picture. It goes ahead
+            // of the snapshot, unanswered: the page takes the two in order, so it
+            // is gone once the snapshot is back, and that costs no wait.
+            let picture = screenshot && sess.is_none() && shot_raw.is_none();
+            if picture {
+                self.bubble_away(true);
+            }
             let snap = self.snapshot(sess.as_deref());
             // The frame goes with the root snapshot, not at the end of the
             // scan where it used to be. Between the two sat the root's AX
@@ -1682,8 +1738,10 @@ impl<'a> Scanner<'a> {
             // from the picture, so the marks outlined a calendar the
             // screenshot no longer showed. Same call, same cost; only the
             // moment changes.
-            if screenshot && sess.is_none() && shot_raw.is_none() {
-                shot_raw = Some(self.capture_frame()?);
+            if picture {
+                let shot = self.capture_frame();
+                self.bubble_away(false);
+                shot_raw = Some(shot?);
             }
             let snap = match snap {
                 Ok(s) => s,

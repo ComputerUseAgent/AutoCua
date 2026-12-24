@@ -60,7 +60,7 @@ def _bind_service():
                                              MAIN_TOOL_NAMES, MAIN_TOOL_NAMES_FAST, MAIN_TOOL_NAMES_CLAUDE,
                                              MAIN_ACTION_DEFAULTS, MAIN_ACTION_DEFAULTS_FAST,
                                              MAIN_ACTION_DEFAULTS_CLAUDE,
-                                             MAIN_REASONING_FIELDS,
+                                             MAIN_REASONING_FIELDS, MAIN_NOTES_FIELDS_FAST,
                                              CLAUDE_REASONING_FIELDS, NOTE_TOOLS)
     from ....memory_compression.controller import CompressionController
     # service.py imported view here, and view.py its own names with it.

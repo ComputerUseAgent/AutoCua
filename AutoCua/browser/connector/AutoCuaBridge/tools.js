@@ -1785,6 +1785,10 @@ const toolsScanFallback = {
     const r = await toolsCdp(tab.id, "Page.captureScreenshot", { format: "jpeg", quality: 75, captureBeyondViewport: false }, 10000);
     return `data:image/jpeg;base64,${r.data}`;
   },
+  // For every page: the cursor's bubble off it while the picture is taken, then back.
+  bubble(tabId, away) {
+    return toolsRunInPage(tabId, toolsCursorCall, [away ? "bubble_away" : "bubble_back", null, null, ""]).catch(() => false);
+  },
 };
 
 // ============================================================ the page after an action
@@ -2551,6 +2555,12 @@ function toolsCursorCall(op, x, y, text) {
     case "up": w.__AutoCuaCursorUp && w.__AutoCuaCursorUp(); return true;
     case "place": w.__AutoCuaCursorPlace && w.__AutoCuaCursorPlace(x, y); return true;
     case "say": w.__AutoCuaSay && w.__AutoCuaSay(text); return true;
+    case "bubble_away":
+      // Answers once a frame without the bubble is drawn, or at once when there is no
+      // bubble, or no frame to wait for (a tab in the background).
+      if (!(w.__AutoCuaBubbleAway && w.__AutoCuaBubbleAway(true)) || document.hidden) return true;
+      return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))));
+    case "bubble_back": w.__AutoCuaBubbleAway && w.__AutoCuaBubbleAway(false); return true;
     case "hide": w.__AutoCuaCursorHide && w.__AutoCuaCursorHide(); return true;
     case "scrape_on": w.__AutoCuaScrapeGlow && w.__AutoCuaScrapeGlow(true); return true;
     case "scrape_off": w.__AutoCuaScrapeGlow && w.__AutoCuaScrapeGlow(false); return true;

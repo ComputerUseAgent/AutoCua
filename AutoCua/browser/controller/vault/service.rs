@@ -266,13 +266,20 @@ pub fn fill(
               "message": format!("filled {target} with the saved {name} for {site}")}))
 }
 
+/// The values the vault typed this run, for a text that comes later (image_to_text).
+pub fn filled() -> Vec<String> {
+    FILLED.lock().map(|filled| filled.clone()).unwrap_or_default()
+}
+
 /// `text` with every value the vault typed this run shown as [vault].
 pub fn hide(text: &str) -> String {
-    let Ok(filled) = FILLED.lock() else {
-        return text.to_string();
-    };
+    hide_these(text, &filled())
+}
+
+/// `text` with each of `secrets` (filled) shown as [vault].
+pub fn hide_these(text: &str, secrets: &[String]) -> String {
     let mut out = text.to_string();
-    for secret in filled.iter() {
+    for secret in secrets {
         out = hide_one(&out, secret);
     }
     out

@@ -15,7 +15,8 @@
 //!
 //! In quality mode a `reasoning` tool carries the step's notes (thinking,
 //! memory, next_goal) and every action tool carries only its own fields.
-//! Fast mode has no notes tool: a fast step is its action calls alone.
+//! In fast mode a `memory` tool carries them as one text (see
+//! main_notes_fields_fast).
 //! tool_choice is forced (required / {"type": "any"} / mode="ANY"), so a
 //! text-only step is unrepresentable; the text channel remains for free
 //! prose only.
@@ -46,10 +47,10 @@ use crate::android::agent::android_use::view::{py_str_of, truthy};
 pub const META_KEY: &str = "provider_meta";
 pub const META_PROVIDERS: [&str; 2] = ["openrouter", "google"];
 
-/// The dedicated notes tools: `reasoning` (quality mode) and `agent_memory`
-/// (the same notes on Claude); fast mode has none. The parser and the loop
-/// treat a call to either as the step's notes, never as an action.
-pub const NOTE_TOOLS: [&str; 2] = ["reasoning", "agent_memory"];
+/// The dedicated notes tools: `reasoning` (quality mode), `agent_memory`
+/// (the same notes on Claude) and `memory` (fast mode). The parser and the
+/// loop treat a call to any of them as the step's notes, never as an action.
+pub const NOTE_TOOLS: [&str; 3] = ["reasoning", "agent_memory", "memory"];
 
 /// The optional note field: `thinking` on the `reasoning` tool. Left out of
 /// the schema's `required` list and out of the "no arguments" error text.
@@ -61,8 +62,18 @@ fn fields(list: &[(&str, &str)]) -> Vec<(String, String)> {
     list.iter().map(|(k, d)| (k.to_string(), d.to_string())).collect()
 }
 
-/// The MAIN DRIVER's `reasoning` tool fields (quality mode; fast mode has
-/// none): the macOS driver's design in phone terms. The verdict is judged on the
+/// Fast mode's notes tool is `memory`, one text in three labeled parts: what
+/// the last step's calls really did, what to carry on from this screen, and
+/// the next goal (<memory> in fast_system_prompt.md).
+pub fn main_notes_fields_fast() -> &'static Vec<(String, String)> {
+    static P: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    P.get_or_init(|| fields(&[
+        ("memory", r##"Follow <memory>, all three parts, every step: "Last step worked | failed | unclear: <what the screen or the result shows>. Carry: <critical information shown now that the task needs later, copied exactly>. Next goal: <what you do in this turn>, so that <the change the next screenshot must show> → then <the move after it>." 2-5 tight lines."##),
+    ]))
+}
+
+/// The MAIN DRIVER's `reasoning` tool fields (quality mode; fast mode's are
+/// above): the macOS driver's design in phone terms. The verdict is judged on the
 /// CURRENT screenshot for a UI action and on the returned result for a tool
 /// action (web, shell, video_player), targets are named by name/role in
 /// `next_goal` and locked to fresh [id]s in `memory`'s Targets line every
@@ -163,6 +174,22 @@ pub fn main_reasoning_tool() -> &'static Value {
         &[], REASONING_OPTIONAL))
 }
 
+/// The fast notes tool: `memory`, one text (main_notes_fields_fast).
+pub fn main_notes_tool_fast() -> &'static Value {
+    static T: OnceLock<Value> = OnceLock::new();
+    T.get_or_init(|| tool("memory", &field_params(main_notes_fields_fast()),
+        r##"Your one note for this step: a log entry, not an action. It has no result and nothing waits on it, so it NEVER ends a turn: emit it FIRST, and in the SAME turn the calls that do its "Next goal". A turn holding only this call is wasted. It is replayed in <agent_history>: your later steps know what came of each step, what you found and what you were about to do only from here.
+- One text, three parts, all of them every step, in this order (see <memory>):
+  1. "Last step worked: / failed: / unclear:" what the last step's calls really did, judged on the CURRENT screenshot, or on the returned result for work the screen does not show (`web`, `shell`, `video_player`). First step: "Task start."
+  2. "Carry:" the critical information the screen or a result shows now and the task needs later, copied exactly. Nothing new: "nothing new".
+  3. "Next goal:" what you do in this turn, its targets by name (an [id] is new on every scan), and the visible change that must come of it.
+- A keypad PIN `vault` (id 0, value "pin") stays the only action call of its turn: `memory`, then `vault`, nothing else.
+- Not used on the `done` step: `done` is always the only call of its turn.
+- Format: memory {"memory": "Last step worked: ... Carry: ... Next goal: ..., so that ... → then ..."}
+- Example: memory {"memory": "Last step worked: the airline's mail is open in Gmail. Carry: flight AB 142, 14 March, departs 09:35, terminal 5. Next goal: open Google Calendar (ToDo: add the flight), so that it shows the current month → then add an event on 14 March with these values."}"##,
+        &[]))
+}
+
 /// Claude's `agent_memory` notes tool. `final_tool` is the agent's closing
 /// tool (always the only call of its turn); `work` names its action calls.
 ///
@@ -212,8 +239,8 @@ pub fn claude_reasoning_tool(final_tool: &str, work: &str, batched: bool) -> Val
 /// single source of tool documentation. Built three times, each with NO
 /// per-call params (`track` stays empty): quality mode with a dedicated notes
 /// tool in front, `reasoning` (thinking optional, memory + next_goal every
-/// step), Claude with `agent_memory` there, fast mode with none. All share
-/// each action tool's text.
+/// step), Claude with `agent_memory` there, fast mode with `memory` (one
+/// text). All share each action tool's text.
 ///
 /// Phone-specific vs the macOS registry: `scroll` and `vault` carry `value`
 /// (not macOS's `direction`), `click` has no `clicks` field, and `vault`,
@@ -345,7 +372,7 @@ pub fn main_tools_quality() -> &'static Vec<Value> {
 
 pub fn main_tools_fast() -> &'static Vec<Value> {
     static T: OnceLock<Vec<Value>> = OnceLock::new();
-    T.get_or_init(|| main_tools(&[], None))
+    T.get_or_init(|| main_tools(&[], Some(main_notes_tool_fast())))
 }
 
 /// Quality mode on any Claude model: the same tools with `agent_memory` first.
@@ -399,16 +426,11 @@ fn defaults_with_notes(notes_name: &str, notes: Value) -> Value {
     Value::Object(out)
 }
 
-/// Fast mode has no notes tool: the defaults without `reasoning`.
+/// Fast mode's notes tool is `memory` in place of `reasoning`;
+/// tool_calls_to_steps reads the defaults map to find the mode's notes tool.
 pub fn main_action_defaults_fast() -> &'static Value {
     static D: OnceLock<Value> = OnceLock::new();
-    D.get_or_init(|| {
-        let mut out = main_action_defaults().clone();
-        if let Some(map) = out.as_object_mut() {
-            map.shift_remove("reasoning");
-        }
-        out
-    })
+    D.get_or_init(|| defaults_with_notes("memory", json!({"memory": ""})))
 }
 
 pub fn main_action_defaults_claude() -> &'static Value {
@@ -588,10 +610,9 @@ pub fn tool_calls_to_steps(
     let empty = Map::new();
     let dm = defaults_map.as_object().unwrap_or(&empty);
     // When the registry has a dedicated notes tool carrying the tracking
-    // params (`reasoning`, `agent_memory`), the action tools do NOT, so a
-    // malformed call's "required" list must not name them. Fast mode has no
-    // notes tool and no params to name. Read off the defaults map, which is
-    // per registry.
+    // params (`reasoning`, `agent_memory`, `memory` in fast mode), the action
+    // tools do NOT, so a malformed call's "required" list must not name them.
+    // Read off the defaults map, which is per registry.
     let notes_on_own_tool = NOTE_TOOLS.iter().any(|n| {
         dm.get(*n)
             .and_then(Value::as_object)
@@ -948,8 +969,8 @@ impl LLMManager {
         let claude = provider == "anthropic" || api_name.to_lowercase().contains("claude");
 
         // Hand each provider its dialect's tool definitions: the registry is
-        // picked by mode (the main driver gets its action tools, with no notes
-        // tool in fast mode; a Claude model gets the CLAUDE variant, whose notes
+        // picked by mode (the main driver gets its action tools behind the
+        // mode's notes tool; a Claude model gets the CLAUDE variant, whose notes
         // tool is `agent_memory`). mode="text" is the only caller that gets
         // no tools at all. Android has no minion and no coder registry.
         if mode == "minion" || cli_agent {
@@ -1354,7 +1375,7 @@ impl LLMManager {
 /// The mode's (track params, names, defaults): "fast", "claude" or quality.
 fn mode_tables(speed: Option<&str>) -> (&'static [(String, String)], &'static HashSet<String>, &'static Value) {
     match speed {
-        Some("fast") => (&[], main_tool_names_fast(), main_action_defaults_fast()),
+        Some("fast") => (main_notes_fields_fast(), main_tool_names_fast(), main_action_defaults_fast()),
         Some("claude") => (claude_reasoning_fields(), main_tool_names_claude(), main_action_defaults_claude()),
         _ => (main_reasoning_fields(), main_tool_names(), main_action_defaults()),
     }
