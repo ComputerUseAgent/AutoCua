@@ -80,8 +80,7 @@
     "mistral-5-flash": ["low", "high", "max"],
     "mistral-5-nano": ["low", "high", "max"],
     "mistral-medium-3.5": ["off", "high"],
-    "qwen3.8-max-0902": ["minimal", "low", "medium", "high", "xhigh"],
-    "qwen3.8-flash": ["off", "on"]
+    "qwen3.8-max-0902": ["minimal", "low", "medium", "high", "xhigh"]
   },
   "perplexity": {
     "claude-opus-5.6": ["low", "medium", "high", "xhigh", "max"],

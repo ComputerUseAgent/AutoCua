@@ -455,7 +455,8 @@ fn responses_tools<'py>(tools: Obj<'py>) -> PyResult<Obj<'py>> {
     Ok(out.into_any())
 }
 
-/// The one tool of a `step_call` model (every GPT-6 entry), on the wire only.
+/// The one tool of a `step_call` model (every GPT-6 entry, and Mistral 5 on
+/// OpenRouter), on the wire only.
 /// They end their turn after the notes call and do not reach the actions, with
 /// async tools, parallel_tool_calls, tool_choice auto or none of it (Luna 0 of
 /// 16 browser runs, 2026-12-22; Terra and Sol one call in each of 49 turns,
@@ -478,6 +479,39 @@ fn is_notes(name: &Obj<'_>) -> PyResult<bool> {
 /// are `<call_id>__step0`, its `calls` `__step1`, `__step2`, ... This is what
 /// tells their results, and the calls in the history, which call they are.
 const STEP_ID: &str = "__step";
+
+/// `step_call: "strict"` in the table (Mistral 5) instead of a plain true: the
+/// one tool is sent `strict`, with every object in it closed. Without it 16 of
+/// 40 replayed Mistral turns came without an action, mostly with `calls` left
+/// out; with it none (2026-12-24). A sentence in the tool's text did not help.
+/// Not for GPT-6, whose strict mode wants every field required.
+const STRICT: &str = "strict";
+
+/// The one tool of `tools` made strict. A copy: its fields' own dicts belong to
+/// the registry.
+fn strict_step<'py>(tools: Obj<'py>) -> PyResult<Obj<'py>> {
+    let py = tools.py();
+    let tools = g(py, "json")?.getattr("loads")?.call1((dumps(py, || Ok(tools))?,))?;
+    let step = tools.get_item(0)?;
+    step.set_item(STRICT, true)?;
+    close(&step.get_item("parameters")?)?;
+    Ok(tools)
+}
+
+/// `additionalProperties: false` on every object of a schema.
+fn close(schema: &Obj<'_>) -> PyResult<()> {
+    if isinstance(schema, "list")? {
+        for one in schema.try_iter()? {
+            close(&one?)?;
+        }
+    } else if isinstance(schema, "dict")? {
+        if eq(&get(schema, "type")?, "object")? && schema.contains("properties")? {
+            schema.set_item("additionalProperties", false)?;
+        }
+        close(&g(schema.py(), "list")?.call1((schema.call_method0("values")?,))?)?;
+    }
+    Ok(())
+}
 
 /// The call_id of the `step` call that `id` was opened from, if any.
 fn step_of(id: &Obj<'_>) -> PyResult<Option<String>> {
@@ -852,11 +886,12 @@ fn send<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, PyDict>>) ->
     let mut offered = g(py, "responses_tools")?.call1((&tools,))?;
     let mut room = "MAX_OUTPUT_TOKENS";
     let mut notes = lit(py, NOTES);
-    if isinstance(&info, "dict")? && get(&info, "step_call")?.is_truthy()? {
+    let step_call = if isinstance(&info, "dict")? { get(&info, "step_call")? } else { none(py) };
+    if step_call.is_truthy()? {
         if let Some((step, name)) = step_tools(&offered)? {
             // It never idles (not async) and a cut one loses the whole turn:
             // the thinking at `max` alone runs past 2,000.
-            offered = step;
+            offered = if eq(&step_call, STRICT)? { strict_step(step)? } else { step };
             notes = name;
             room = "CLI_MAX_OUTPUT_TOKENS";
         }

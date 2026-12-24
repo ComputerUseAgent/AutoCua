@@ -379,14 +379,15 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
     // Mistral 5 Flash and Nano (2026-12-17; ids and levels read from
     // OpenRouter's catalogue 2026-12-24). Both always think and publish three
     // levels, low, high and max, so `low` is the floor and the coder runs one
-    // up, at `high`. Real runs 2026-12-24: both finish browser tasks right, but
-    // often send the notes call alone and act a turn later. Nano has
-    // `tool_choice` "auto": with "required" it never acted in 70 turns on
-    // Android and the Mac, with "auto" it finished 2 of 2 and 1 of 2 there.
-    // The coder does not get through on either (1 of 14 runs finished in 60 to
-    // 100 seconds): it repeats `next_goal` and rarely acts.
+    // up, at `high`. On chat/completions both wrote the notes call alone turn
+    // after turn: the coder finished 1 of 14 runs, and Nano never acted in 70
+    // turns on Android and the Mac. So they run on the Responses endpoint
+    // (`async_tools`) like GPT-6, with the notes and all actions in one call,
+    // made strict (see STRICT in ../responses.rs).
     ("mistral-5-flash", &[
         ("api_name", Text("mistralai/mistral-5-flash")),
+        ("async_tools", Flag(true)),
+        ("step_call", Text("strict")),
         ("vision", Flag(true)),
         ("display_name", Text("Mistral 5 Flash")),
         ("max_tokens", Number(32768)),
@@ -395,12 +396,13 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
     ]),
     ("mistral-5-nano", &[
         ("api_name", Text("mistralai/mistral-5-nano")),
+        ("async_tools", Flag(true)),
+        ("step_call", Text("strict")),
         ("vision", Flag(true)),
         ("display_name", Text("Mistral 5 Nano")),
         ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("high")),
-        ("tool_choice", Text("auto")),
     ]),
     ("mistral-medium-3.5", &[
         ("api_name", Text("mistralai/mistral-medium-3-5")),
@@ -414,25 +416,16 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
     ]),
     // Qwen: Alibaba's backend rejects tool_choice="required" whenever thinking
     // is on (400 "does not support being set to required or object in
-    // thinking mode"), and this loop sends that on every call. Flash accepts
-    // it only with thinking off and then emits one call per turn; Max cannot
-    // switch thinking off at all. With tool_choice="auto" both batch at `low`
-    // (probed 2026-09-22), so these two entries carry `tool_choice`, which
-    // the provider sends in place of "required" for them ONLY; the loop's
-    // no-tool-called nudge is the backstop for a prose-only turn.
+    // thinking mode"), and this loop sends that on every call. Max cannot
+    // switch thinking off at all. With tool_choice="auto" it batches at `low`
+    // (probed 2026-09-22), so its entry carries `tool_choice`, which the
+    // provider sends in place of "required"; the loop's no-tool-called nudge
+    // is the backstop for a prose-only turn. Qwen3.8 Flash is out since
+    // 2026-12-24: in the browser's Fast mode it made one call a turn.
     ("qwen3.8-max-0902", &[
         ("api_name", Text("qwen/qwen3.8-max-0902")),
         ("vision", Flag(true)),
         ("display_name", Text("Qwen3.8 Max (0902)")),
-        ("max_tokens", Number(32768)),
-        ("effort", Text("low")),
-        ("coder_effort", Text("medium")),
-        ("tool_choice", Text("auto")),
-    ]),
-    ("qwen3.8-flash", &[
-        ("api_name", Text("qwen/qwen3.8-flash")),
-        ("vision", Flag(true)),
-        ("display_name", Text("Qwen3.8 Flash")),
         ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
