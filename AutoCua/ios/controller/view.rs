@@ -26,7 +26,7 @@
 //! other through the instance, so a subclass or a caller that replaces one
 //! is obeyed.
 
-use pyo3::exceptions::{PyAttributeError, PyTypeError};
+use pyo3::exceptions::{PyAttributeError, PyException, PyTypeError};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -748,6 +748,215 @@ fn unknown<'py>(py: Python<'py>, action_type: &Obj<'py>, results: &Bound<'py, Py
     Ok(None)
 }
 
+// ---------------------------------------------------------------------------
+// The batch guard: after typing, no tap on an old place
+// ---------------------------------------------------------------------------
+
+/// What the model reads when the guard stops a call.
+const MOVED: &str = "Not run: the typing before this call changed the screen (the keyboard came up or the page slid), and this place no longer holds what this step's screenshot shows there. Nothing was tapped. Send this call, and the ones after it, again on the next screenshot.";
+
+/// The kinds a keyboard types into.
+const TEXT_INPUTS: [&str; 4] =
+    ["XCUIElementTypeTextField", "XCUIElementTypeSecureTextField", "XCUIElementTypeSearchField", "XCUIElementTypeTextView"];
+
+/// The element a tap at one point lands on, as WDA's page source has it.
+/// Its value is left out: typing and a toggle change it, and that is no move.
+#[derive(PartialEq)]
+struct Under {
+    kind: String,
+    name: String,
+    label: String,
+    frame: (i64, i64, i64, i64),
+}
+
+/// The element under (x, y) in a page source: the smallest one that holds
+/// the point, of every kind when `inputs` is false, of the text fields only
+/// when it is true. A keyboard on screen lies over the app, so a point on
+/// it gives one of the keyboard's own elements.
+fn under(xml: &str, x: f64, y: f64, inputs: bool) -> Option<Under> {
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    let frame = |n: roxmltree::Node| -> Option<(f64, f64, f64, f64)> {
+        let num = |key: &str| n.attribute(key)?.parse::<f64>().ok();
+        Some((num("x")?, num("y")?, num("width")?, num("height")?))
+    };
+    let holds = |n: roxmltree::Node| {
+        frame(n).is_some_and(|(fx, fy, fw, fh)| fw > 0.0 && fh > 0.0 && x >= fx && y >= fy && x < fx + fw && y < fy + fh)
+    };
+    let keyboard = doc.descendants().find(|n| n.has_tag_name("XCUIElementTypeKeyboard") && holds(*n));
+    let within = keyboard.unwrap_or_else(|| doc.root());
+    let mut best: Option<(f64, roxmltree::Node)> = None;
+    for n in within.descendants().filter(|n| n.is_element() && holds(*n)) {
+        if inputs && !TEXT_INPUTS.contains(&n.tag_name().name()) {
+            continue;
+        }
+        let (_, _, fw, fh) = frame(n)?;
+        // Of two boxes of one size the later one is drawn over the other.
+        if best.as_ref().map_or(true, |(area, _)| fw * fh <= *area) {
+            best = Some((fw * fh, n));
+        }
+    }
+    let (_, n) = best?;
+    let (fx, fy, fw, fh) = frame(n)?;
+    Some(Under {
+        kind: n.tag_name().name().to_string(),
+        name: n.attribute("name").unwrap_or("").to_string(),
+        label: n.attribute("label").unwrap_or("").to_string(),
+        frame: (fx.round() as i64, fy.round() as i64, fw.round() as i64, fh.round() as i64),
+    })
+}
+
+/// A batch's guard against a tap on an old place. Typing brings the
+/// keyboard up and can slide the page, and the calls after it still aim at
+/// the places of the step's scan (measured in Safari: such a tap landed on
+/// another control, or on a key). This is the page source as read right
+/// before the batch's first typing call, and the point that call types at.
+struct Typed {
+    before: String,
+    at: (f64, f64),
+}
+
+impl Typed {
+    /// Does a tap at (x, y) still land on what it landed on before the
+    /// typing, going by the page source as it is `now`? Two looks: the
+    /// field that was typed into is where it was (a page that slid took it
+    /// along), and the element under the point is the one that was there.
+    fn moved(&self, now: &str, x: f64, y: f64) -> bool {
+        let slid = match (under(&self.before, self.at.0, self.at.1, true), under(now, self.at.0, self.at.1, true)) {
+            (Some(was), Some(is)) => was.kind != is.kind || (was.frame.0, was.frame.1) != (is.frame.0, is.frame.1),
+            (Some(_), None) => true,
+            // No text field read at that point before the typing: nothing to hold on to.
+            (None, _) => false,
+        };
+        slid || under(&self.before, x, y, false) != under(now, x, y, false)
+    }
+}
+
+/// The calls that aim at a place of the step's scan.
+fn aims(kind: &str) -> bool {
+    matches!(kind, "click" | "input" | "scroll" | "vault" | "ground_click" | "ground_scroll")
+}
+
+/// WDA's page source, read as the scanner reads it. None when it could not
+/// be read: the call then runs as it always did.
+fn page_source(slf: &Obj<'_>) -> PyResult<Option<String>> {
+    let py = slf.py();
+    let read = (|| -> PyResult<String> {
+        let wda_url: String = slf.getattr("controller_service")?.getattr("wda_url")?.extract()?;
+        let params = PyDict::new(py);
+        params.set_item("excluded_attributes", "visible,accessible")?;
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("params", params)?;
+        kwargs.set_item("timeout", (5, 20))?;
+        let response = py.import("requests")?.call_method("get", (format!("{wda_url}/source"),), Some(&kwargs))?;
+        response.call_method0("json")?.get_item("value")?.extract()
+    })();
+    match read {
+        Ok(xml) => Ok(Some(xml)),
+        Err(e) if e.is_instance_of::<PyException>(py) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The point an action aims at, in WDA's points: where `click` taps the
+/// element (controller/service.rs), or the spot of a ground call. None for
+/// an action that aims at no place, and for an id or a spot the action
+/// itself will refuse.
+fn aim_of<'py>(slf: &Obj<'py>, kind: &str, item: &Obj<'py>) -> PyResult<Option<(f64, f64)>> {
+    let py = slf.py();
+    let service = slf.getattr("controller_service")?;
+    match kind {
+        "click" | "input" | "scroll" | "vault" => {
+            let id = get(item, "id")?;
+            let number = match id.extract::<i64>() {
+                Ok(number) => Some(number),
+                Err(_) => id.extract::<String>().ok().and_then(|s| s.trim().parse::<i64>().ok()),
+            };
+            let Some(number) = number else {
+                return Ok(None);
+            };
+            let element = service.getattr("elements")?.call_method1("get", (number.to_string(),))?;
+            if !is_dict(&element)? {
+                return Ok(None);
+            }
+            let bounds = get(&element, "bounds")?;
+            if !is_dict(&bounds)? {
+                return Ok(None);
+            }
+            let num = |key: &str| get(&bounds, key).ok().and_then(|v| v.extract::<f64>().ok());
+            let (Some(x), Some(y), Some(width), Some(height)) = (num("x"), num("y"), num("width"), num("height")) else {
+                return Ok(None);
+            };
+            // A Switch that is a whole row is tapped on its knob.
+            let row = get(&element, "type")?.eq("Switch")? && width > 100.0;
+            Ok(Some((if row { x + width - 50.0 } else { x + (width / 2.0).floor() }, y + (height / 2.0).floor())))
+        }
+        "ground_click" | "ground_scroll" => {
+            match service.call_method1("_ground_point", (get(item, "x")?, get(item, "y")?, kind)) {
+                Ok(point) => Ok(Some((point.get_item(0)?.extract()?, point.get_item(1)?.extract()?))),
+                Err(e) if e.is_instance_of::<PyException>(py) => Ok(None),
+                Err(e) => Err(e),
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Before an action runs. After typing in this batch the screen may have
+/// moved: an action that aims at a place of the scan runs only if that
+/// place still holds what it held (Typed); if not, the batch stops here.
+/// And the batch's first typing call, when a later action still aims at a
+/// place, has the page source read first. `taken` is the number of actions
+/// taken from the batch so far, this one included.
+fn guard<'py>(
+    slf: &Obj<'py>,
+    action_data: &Obj<'py>,
+    taken: usize,
+    item: &Obj<'py>,
+    action_type: &Obj<'py>,
+    typed: &mut Option<Typed>,
+    results: &Bound<'py, PyList>,
+) -> Step<'py> {
+    let py = slf.py();
+    let Ok(kind) = action_type.extract::<String>() else {
+        return Ok(None);
+    };
+    if !aims(&kind) {
+        return Ok(None);
+    }
+    let Some((x, y)) = aim_of(slf, &kind, item)? else {
+        return Ok(None);
+    };
+    if let Some(typed) = typed.as_ref() {
+        if page_source(slf)?.is_some_and(|now| typed.moved(&now, x, y)) {
+            let parts = [text(py, "✗ "), text(py, " not run: the screen moved after the typing before it")];
+            say(py, "error", &[&parts[0], action_type, &parts[1]])?;
+            let result = display!(py, {"status": "error", "action": action_type, "message": MOVED});
+            if kind.starts_with("ground") {
+                result.set_item("x", get(item, "x")?)?;
+                result.set_item("y", get(item, "y")?)?;
+            } else {
+                result.set_item("element", get(item, "id")?)?;
+            }
+            return kept_or_returned(result.into_any(), results);
+        }
+    } else if kind == "input" || kind == "vault" {
+        let mut later = false;
+        for action in action_data.try_iter()?.skip(taken) {
+            let action = action?;
+            if is_dict(&action)? && get(&action, "type")?.extract::<String>().is_ok_and(|kind| aims(&kind)) {
+                later = true;
+                break;
+            }
+        }
+        if later {
+            if let Some(before) = page_source(slf)? {
+                *typed = Some(Typed { before, at: (x, y) });
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// A turn of several actions that ended early, because one failed or Stop
 /// came: `reply` is about that action alone. Made a full batch here, one
 /// result per action, as the browser's controller does: an action that ran
@@ -795,8 +1004,14 @@ fn route<'py>(slf: &Obj<'py>, action_data: &Obj<'py>, results: &Bound<'py, PyLis
     // Accept a single flat action dict by wrapping it in a list
     let action_data = if is_dict(action_data)? { PyList::new(py, [action_data])?.into_any() } else { action_data.clone() };
 
+    // Set by the batch's first typing call, when a later call still aims at
+    // a place of this step's scan.
+    let mut typed: Option<Typed> = None;
+    let mut taken = 0;
+
     for action_item in action_data.try_iter()? {
         let action_item = action_item?;
+        taken += 1;
         // Check stop before every action
         if stop_requested(slf)? {
             return stopped(py);
@@ -809,6 +1024,10 @@ fn route<'py>(slf: &Obj<'py>, action_data: &Obj<'py>, results: &Bound<'py, PyLis
 
         let action_type = get(&action_item, "type")?;
         let item = &action_item;
+
+        if let Some(reply) = guard(slf, &action_data, taken, item, &action_type, &mut typed, results)? {
+            return Ok(reply);
+        }
 
         let ended = if action_type.eq("click")? {
             click(slf, item, results)?

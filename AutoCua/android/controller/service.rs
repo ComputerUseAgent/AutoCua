@@ -179,11 +179,9 @@ impl ControllerService {
             .map_err(|e| format!("adb tap failed: {e}"))
     }
 
-    /// Click on element by number.
-    pub fn click(&self, element_number: &Value) -> Result<(), String> {
-        let elem_num = py_int(element_number)?;
-        let elem_data = self.element(elem_num)?;
-        let bounds = bounds_of(&elem_data).ok_or_else(|| format!("Element #{elem_num} has no bounds"))?;
+    /// Where a tap on an element of the mapping goes.
+    fn point_of(&self, elem_data: &Value) -> Option<(i64, i64)> {
+        let bounds = bounds_of(elem_data)?;
 
         // Calculate center point
         let mut center_x = bounds.x + bounds.width / 2;
@@ -198,6 +196,23 @@ impl ControllerService {
         if elem_data.get("type").and_then(Value::as_str) == Some("Switch") && (bounds.width as f64) > 100.0 * dp {
             center_x = bounds.x + bounds.width - (50.0 * dp).round() as i64;
         }
+        Some((center_x, center_y))
+    }
+
+    /// Where `click` would tap the element with this number, if the last
+    /// scan has it (the batch guard in view.rs asks before the call runs).
+    pub fn tap_point(&self, element_number: &Value) -> Option<(i64, i64)> {
+        let elem_num = py_int(element_number).ok()?;
+        let elem_data = self.elements.lock().unwrap().get(&elem_num.to_string()).cloned()?;
+        self.point_of(&elem_data)
+    }
+
+    /// Click on element by number.
+    pub fn click(&self, element_number: &Value) -> Result<(), String> {
+        let elem_num = py_int(element_number)?;
+        let elem_data = self.element(elem_num)?;
+        let (center_x, center_y) =
+            self.point_of(&elem_data).ok_or_else(|| format!("Element #{elem_num} has no bounds"))?;
 
         self.tap(center_x, center_y).map_err(|e| format!("Click failed: {e}"))
     }
@@ -232,6 +247,12 @@ impl ControllerService {
         };
         let (ox, oy, sw, sh) = frame;
         Ok(((ox + fx / 1000.0 * sw).round() as i64, (oy + fy / 1000.0 * sh).round() as i64, frame))
+    }
+
+    /// The display point of a 0-1000 spot, if it is a valid one (the batch
+    /// guard in view.rs asks before a ground call runs).
+    pub fn ground_xy(&self, x: &Value, y: &Value) -> Option<(i64, i64)> {
+        self.ground_point(x, y, "ground").ok().map(|(px, py, _frame)| (px, py))
     }
 
     /// Tap a raw point: x and y on a 0-1000 scale of the screenshot.
