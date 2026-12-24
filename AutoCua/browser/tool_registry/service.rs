@@ -346,7 +346,7 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
   6. The live file is rendered in your input as <scratchpad> once any entries exist - check it before recording, so entries never duplicate.
   7. Use for: milestones (small and large), metrics/numbers/final answers, important findings, exact urls of pages that matter.
   8. Write `value` in Markdown - inline only (`**bold**`, backticks, links), never a line break.
-  9. The screenshot does not stay: once you act it is gone, and only a short text of it (`image_to_text`) is kept, which can leave a value out. So each number, name, date or price the task will need later is written here exactly as the page shows it BEFORE you leave that page, switch tab or tick its ToDo line."#, track),
+  9. The screenshot does not stay: once you act it is gone. So each number, name, date or price the task will need later is written here exactly as the page shows it BEFORE you leave that page, switch tab or tick its ToDo line."#, track),
 
         tool("todo_list", &[("value", json!({"type": "string"}))],
              r#"Write the ToDo: the parts of <user_request>, one line each, never the steps to reach them. Follow <todo_capability>.
