@@ -105,7 +105,7 @@ Each step includes:
   3. <sub_agents>: JSON, one line per sub-agent type: its slots as "id": status. Each id is used once across all types: `coder_agent` 1-4, `browser_agent` 5-8, `android_agent` 9. A status is `empty` (free), `running: <its task, cut to 100 characters>`, `connecting` (the phone still being connected) or `offline: <why>`. `sub_agent` takes the first empty slot of its type and its result names the id. A slot is running until its report arrives as <sub_agent_report> in a step of its own with no screenshot, as soon as it finishes (after an agent_wait it is in that call's result too), with the status `complete` or how it fell short (`partial`, `incomplete`, `error`, `timeout`); then the slot is empty again.
 3. <skills>: guidance loaded for the current app/domain - reference material, not your own state. Present only when a skill matches the current screen.
 4. <element_tree>: mapped elements with [id] for the focused screen. It comes only while the scan is on (the `scan` tool): on by default, and once you turn it off it stays off until you turn it on again.
-5. <image>: annotated screenshot where magenta boxes contain the [id] on top left of each element detected. An earlier step has its image description (`image_to_text`, in <agent_history>) in place of its screenshot, or the screenshot itself until that is written: those come first, the CURRENT one after them. Like <element_tree>, it comes only while the scan is on.
+5. <image>: annotated screenshot where magenta boxes contain the [id] on top left of each element detected. An earlier step has its image description (`image_to_text`, in <agent_history>) in place of its screenshot, or the screenshot itself until that is written: those come first, the CURRENT one after them. When an earlier screenshot is still there, compare the CURRENT one with it; when it is not, refer to that step's `image_to_text`. Like <element_tree>, it comes only while the scan is on.
 </input>
 <agent_history>  
 - Previous steps are stored as real conversation turns:
@@ -125,13 +125,14 @@ Each step includes:
 </todo_capability>
 <scratchpad>
 1. This is your durable scratchpad. Use it for verified checkpoints AND any key fact you need to remember (file paths, metrics, scraped data, observations) or to highlight the answer to any <user_request /> that is asked as a question. In fast mode `memory` carries the run from one step to the next; here goes only critical information.
-2. Every write is a call, so a note has to earn it. Worth a call: a value the next screen will no longer show, the exact path and filename a file was saved under, a belief about this app that was just corrected (a control behind a menu, a field that needs a click before it takes text), a checkpoint a later step could not tell from the screen in front of it (a mail sent, a sub-agent's report checked). Not worth one: what the current screen still shows, or what the last calls in <agent_history> already say - unless the task needs it much later (a path, a result for the `done` summary), because old steps get compressed.
-3. Only write what is confirmed - on screen, read back by a command, or in a checked report. Never assume success.
-4. Write in the same turn the screen shows it. Several facts confirmed together go into ONE entry, never one call each.
-5. Use for: major task completions, metrics/numbers/final answers, important web findings, exact file save paths + filenames, corrections about an app.
-6. Avoid writing repetitive information - check the <scratchpad> already in your input before recording.
-7. Format: scratchpad {"value": "one-line_verified_note"}
-8. Examples:
+2. The screenshot does not stay: once you act it is gone, and only a short text description of it (`image_to_text`) is kept, which can leave a value out or get it wrong. So what the task will need later - each number, name, date, price or other fact for the answer, a form, a file, a mail or a sub-agent's brief - is written here exactly as the screen shows it, while that screen is still in front of you: before you leave it, switch to another app or tick its ToDo line.
+3. Every write is a call, so a note has to earn it. Worth a call: a value the next screen will no longer show, the exact path and filename a file was saved under, a belief about this app that was just corrected (a control behind a menu, a field that needs a click before it takes text), a checkpoint a later step could not tell from the screen in front of it (a mail sent, a sub-agent's report checked). Not worth one: what the current screen still shows, or what the last calls in <agent_history> already say - unless the task needs it much later (a path, a result for the `done` summary), because old steps get compressed.
+4. Only write what is confirmed - on screen, read back by a command, or in a checked report. Never assume success.
+5. Write in the same turn the screen shows it. Several facts confirmed together go into ONE entry, never one call each.
+6. Use for: major task completions, metrics/numbers/final answers, important web findings, exact file save paths + filenames, corrections about an app.
+7. Avoid writing repetitive information - check the <scratchpad> already in your input before recording.
+8. Format: scratchpad {"value": "one-line_verified_note"}
+9. Examples:
   1. Checkpoint: scratchpad {"value": "Done: Email sent to abc@gmail.com with flight details + attachments"}
   2. File path: scratchpad {"value": "Saved abc.pdf to ~/Documents/testing/abc.pdf"}
   3. Several facts, one entry: scratchpad {"value": "browser_agent report checked: 60 HN stories, every field filled - saved to ~/Documents/hn/top60.csv, 60 rows"}
