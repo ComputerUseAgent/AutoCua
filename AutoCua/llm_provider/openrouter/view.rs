@@ -414,7 +414,30 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("effort", Text("none")),
         ("coder_effort", Text("none")),
     ]),
-    // Qwen: Alibaba's backend rejects tool_choice="required" whenever thinking
+    // Qwen 4 (2026-12-24; ids and levels read from OpenRouter's catalogue).
+    // Max takes a forced call while it thinks, unlike Qwen 3.8 below. 35B-A3B
+    // wrote the notes call alone in 8 of 10 first steps, so it takes the one
+    // strict call of Mistral 5: then 38 of 40 acted (the other two, with
+    // thinking off, came back as broken JSON).
+    ("qwen4-max", &[
+        ("api_name", Text("qwen/qwen4-max")),
+        ("vision", Flag(true)),
+        ("display_name", Text("Qwen4 Max")),
+        ("max_tokens", Number(32768)),
+        ("effort", Text("low")),
+        ("coder_effort", Text("high")),
+    ]),
+    ("qwen4-35b-a3b", &[
+        ("api_name", Text("qwen/qwen4-35b-a3b")),
+        ("async_tools", Flag(true)),
+        ("step_call", Text("strict")),
+        ("vision", Flag(true)),
+        ("display_name", Text("Qwen4 35B-A3B")),
+        ("max_tokens", Number(32768)),
+        ("effort", Text("low")),
+        ("coder_effort", Text("high")),
+    ]),
+    // Qwen 3.8: Alibaba rejects tool_choice="required" whenever thinking
     // is on (400 "does not support being set to required or object in
     // thinking mode"), and this loop sends that on every call. Max cannot
     // switch thinking off at all. With tool_choice="auto" it batches at `low`

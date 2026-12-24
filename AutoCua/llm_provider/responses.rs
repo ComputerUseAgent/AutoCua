@@ -455,8 +455,8 @@ fn responses_tools<'py>(tools: Obj<'py>) -> PyResult<Obj<'py>> {
     Ok(out.into_any())
 }
 
-/// The one tool of a `step_call` model (every GPT-6 entry, and Mistral 5 on
-/// OpenRouter), on the wire only.
+/// The one tool of a `step_call` model (every GPT-6 entry, and Mistral 5 and
+/// Qwen4 35B on OpenRouter), on the wire only.
 /// They end their turn after the notes call and do not reach the actions, with
 /// async tools, parallel_tool_calls, tool_choice auto or none of it (Luna 0 of
 /// 16 browser runs, 2026-12-22; Terra and Sol one call in each of 49 turns,
@@ -480,8 +480,8 @@ fn is_notes(name: &Obj<'_>) -> PyResult<bool> {
 /// tells their results, and the calls in the history, which call they are.
 const STEP_ID: &str = "__step";
 
-/// `step_call: "strict"` in the table (Mistral 5) instead of a plain true: the
-/// one tool is sent `strict`, with every object in it closed. Without it 16 of
+/// `step_call: "strict"` in the table (Mistral 5, Qwen4 35B) instead of a plain
+/// true: the one tool is sent `strict`, with every object in it closed. Without it 16 of
 /// 40 replayed Mistral turns came without an action, mostly with `calls` left
 /// out; with it none (2026-12-24). A sentence in the tool's text did not help.
 /// Not for GPT-6, whose strict mode wants every field required.

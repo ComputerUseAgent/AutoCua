@@ -47,6 +47,8 @@ muse-wonder               low       medium    yes
 mistral-5-flash           low       high      yes
 mistral-5-nano            low       high      yes
 mistral-medium-3.5        none      none      yes
+qwen4-max                 low       high      yes
+qwen4-35b-a3b             low       high      yes
 qwen3.8-max-0902          low       medium    yes
 
 
