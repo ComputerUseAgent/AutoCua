@@ -439,7 +439,7 @@ python main.py
 run_agent(
     mode="computer use",
     provider="anthropic",
-    model="claude-sonnet-5",           # names come from model_list.txt
+    model="claude-sonnet-5.6",         # names come from model_list.txt
     task="check the version of macOS.",
 )
 ```
@@ -610,8 +610,8 @@ Run either directly. They start in their own workspace, so point them at an abso
 the work is in an existing project:
 
 ```bash
-python -m AutoCua.coder          --task "refactor the auth module in /Users/me/projects/api" --provider anthropic --model claude-sonnet-5
-python -m AutoCua.coder.subagent --task "where is _validate_token defined in /Users/me/projects/api and who calls it?" --provider anthropic --model claude-sonnet-5 --mode workflow --result /tmp/scout.json
+python -m AutoCua.coder          --task "refactor the auth module in /Users/me/projects/api" --provider anthropic --model claude-sonnet-5.6
+python -m AutoCua.coder.subagent --task "where is _validate_token defined in /Users/me/projects/api and who calls it?" --provider anthropic --model claude-sonnet-5.6 --mode workflow --result /tmp/scout.json
 ```
 
 ---
@@ -740,7 +740,7 @@ target it is on, because both paths end at the same endpoints.
 ```python
 run_agent(
     mode="mobile use, ios",
-    provider="anthropic", model="claude-sonnet-5",
+    provider="anthropic", model="claude-sonnet-5.6",
     device="simulation",        # or "hardware"
     ios_version=None,           # e.g. "26.5"; None picks the newest usable runtime
     sim_device="iphone",        # "iphone", "ipad", or an exact simulator name
@@ -819,7 +819,7 @@ annotated screenshot, and taps, swipes and keys go through Android's own `input`
 ```python
 run_agent(
     mode="mobile use, android",
-    provider="anthropic", model="claude-sonnet-5",
+    provider="anthropic", model="claude-sonnet-5.6",
     device="simulation",        # or "hardware" for your phone
     android_version=None,       # e.g. "15"; None picks the newest one already here
     sim_device="phone",         # "phone" or "tablet"
@@ -964,7 +964,7 @@ agent finds the button again because it reads the screen the way a person does.
 from AutoCua.agent_launcher import run_agent
 
 result = run_agent(
-    mode="browser", provider="anthropic", model="claude-sonnet-5", headless=True,
+    mode="browser", provider="anthropic", model="claude-sonnet-5.6", headless=True,
     save_conversation=True,
     task="""
     Go to staging.example.com, sign in as demo@example.com, add any item to the basket,
@@ -1034,7 +1034,7 @@ process.
 
 ```python
 run_agent(
-    mode="browser", provider="anthropic", model="claude-sonnet-5", headless=True,
+    mode="browser", provider="anthropic", model="claude-sonnet-5.6", headless=True,
     task="find the cheapest flight to Tokyo next month",
     extra_tasks=[
         "summarise today's top Hacker News thread",
@@ -1066,7 +1066,7 @@ in a folder named after it, with spaces and signs made `_` (`./parallel/My_iPhon
 
 ```python
 run_agent(
-    mode="mobile use, ios", provider="anthropic", model="claude-sonnet-5", device="hardware",
+    mode="mobile use, ios", provider="anthropic", model="claude-sonnet-5.6", device="hardware",
     devices={"My iPhone": "open Settings and read the iOS version",
              "Work iPad": "open Notes and write a note saying hello"},
 )
@@ -1258,7 +1258,7 @@ Discord and WhatsApp exist as placeholder files on Windows only. Neither is impl
 Swap the model by editing two strings. Nothing else changes.
 
 ```python
-run_agent(..., provider="anthropic",  model="claude-sonnet-5")
+run_agent(..., provider="anthropic",  model="claude-sonnet-5.6")
 run_agent(..., provider="openrouter", model="gemini-3.8-flash")
 run_agent(..., provider="google",     model="gemini-4-argon")
 run_agent(..., provider="openai",     model="gpt-6.3-astra")

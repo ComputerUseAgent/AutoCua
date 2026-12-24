@@ -1,17 +1,15 @@
 {
   "anthropic": {
-    "claude-haiku-4.5": ["off", "on"],
-    "claude-opus-5": ["off", "low", "medium", "high", "xhigh", "max"],
-    "claude-sonnet-5": ["off", "low", "medium", "high", "xhigh", "max"],
-    "claude-sonnet-5.5": ["low", "medium", "high", "xhigh", "max"],
-    "claude-opus-5.5": ["low", "medium", "high", "xhigh", "max"]
+    "claude-opus-5.6": ["low", "medium", "high", "xhigh", "max"],
+    "claude-sonnet-5.6": ["low", "medium", "high", "xhigh", "max"],
+    "claude-haiku-5.5": ["off", "low", "medium", "high", "xhigh", "max"]
   },
   "aws": {
     "kimi-k3": ["off", "low", "medium", "high", "xhigh", "max"],
     "grok-4.7": ["low", "medium", "high", "xhigh"],
-    "claude-opus-4.7": ["off", "low", "medium", "high", "xhigh", "max"],
-    "claude-opus-4.6": ["off", "low", "medium", "high", "max"],
-    "claude-sonnet-4.6": ["off", "low", "medium", "high", "max"]
+    "claude-opus-5.6": ["low", "medium", "high", "xhigh", "max"],
+    "claude-sonnet-5.6": ["low", "medium", "high", "xhigh", "max"],
+    "claude-haiku-5.5": ["off", "low", "medium", "high", "xhigh", "max"]
   },
   "cerebras": {
     "qwen-3.8-27b": ["off", "low", "medium", "high"]
@@ -93,10 +91,9 @@
     "glm-5.3-flash": ["low", "high", "max"]
   },
   "requesty": {
-    "claude-sonnet-5": ["low", "medium", "high", "xhigh", "max"],
-    "claude-sonnet-5.5": ["low", "medium", "high", "xhigh", "max"],
-    "claude-opus-5": ["low", "medium", "high", "xhigh", "max"],
-    "claude-opus-5.5": ["low", "medium", "high", "xhigh", "max"],
+    "claude-opus-5.6": ["low", "medium", "high", "xhigh", "max"],
+    "claude-sonnet-5.6": ["low", "medium", "high", "xhigh", "max"],
+    "claude-haiku-5.5": ["low", "medium", "high", "xhigh", "max"],
     "gemini-3.6-flash": ["low", "medium", "high", "max"],
     "gemini-4-argon": ["low", "medium", "high"],
     "gemini-4-carbon": ["low", "medium", "high"],

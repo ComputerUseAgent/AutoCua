@@ -27,14 +27,16 @@ type Obj<'py> = Bound<'py, PyAny>;
 // The table
 // ---------------------------------------------------------------------------
 
-/// One value in a model's entry: a str (Text) or a bool (Flag).
+/// One value in a model's entry: a str (Text), a bool (Flag) or a whole
+/// number (Number).
 #[derive(Clone, Copy)]
 enum Value {
     Text(&'static str),
     Flag(bool),
+    Number(i64),
 }
 
-use Value::{Flag, Text};
+use Value::{Flag, Number, Text};
 
 // Model mappings for Requesty provider
 // Maps user-friendly names to actual API model names
@@ -64,43 +66,40 @@ use Value::{Flag, Text};
 
 // One block per model, in the table's order, and in each block the entry's
 // keys in their order. To add a Requesty model, copy a block and change its
-// values: Text("...") for a str, Flag(true) / Flag(false) for a bool. The
-// api name is Requesty's `vendor/model` id. The app rebuilds this file by
-// itself on its next start.
+// values: Text("...") for a str, Flag(true) / Flag(false) for a bool,
+// Number(10000) for a number. The api name is Requesty's `vendor/model` id.
+// The app rebuilds this file by itself on its next start.
 const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
-    ("claude-sonnet-5", &[
-        ("api_name", Text("anthropic/claude-sonnet-5")),
+    // Claude: tool_choice "auto" on all three. Opus 5.6 and Sonnet 5.6 refuse a
+    // forced call (a 400), and Haiku 5.5 takes one but then never thinks.
+    // Thinking stays on: Requesty sends `none` on as `low` (probed 2026-12-24).
+    // max_tokens: at `max` Haiku cut 3 of 9 steps off at the usual 10000.
+    ("claude-opus-5.6", &[
+        ("api_name", Text("anthropic/claude-opus-5-6")),
         ("vision", Flag(true)),
-        ("display_name", Text("Claude Sonnet 5")),
-        ("effort", Text("low")),
-        ("coder_effort", Text("medium")),
-        ("coder_tool_choice", Text("auto")),
-    ]),
-    // Claude 5.5 rejects forced tool use (see openrouter/view.py), so both
-    // carry tool_choice "auto".
-    ("claude-sonnet-5.5", &[
-        ("api_name", Text("anthropic/claude-sonnet-5-5")),
-        ("vision", Flag(true)),
-        ("display_name", Text("Claude Sonnet 5.5")),
+        ("display_name", Text("Claude Opus 5.6")),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
         ("tool_choice", Text("auto")),
+        ("max_tokens", Number(32768)),
     ]),
-    ("claude-opus-5", &[
-        ("api_name", Text("anthropic/claude-opus-5")),
+    ("claude-sonnet-5.6", &[
+        ("api_name", Text("anthropic/claude-sonnet-5-6")),
         ("vision", Flag(true)),
-        ("display_name", Text("Claude Opus 5")),
-        ("effort", Text("medium")),
-        ("coder_effort", Text("high")),
-        ("coder_tool_choice", Text("auto")),
-    ]),
-    ("claude-opus-5.5", &[
-        ("api_name", Text("anthropic/claude-opus-5-5")),
-        ("vision", Flag(true)),
-        ("display_name", Text("Claude Opus 5.5")),
-        ("effort", Text("medium")),
-        ("coder_effort", Text("high")),
+        ("display_name", Text("Claude Sonnet 5.6")),
+        ("effort", Text("low")),
+        ("coder_effort", Text("medium")),
         ("tool_choice", Text("auto")),
+        ("max_tokens", Number(32768)),
+    ]),
+    ("claude-haiku-5.5", &[
+        ("api_name", Text("anthropic/claude-haiku-5-5")),
+        ("vision", Flag(true)),
+        ("display_name", Text("Claude Haiku 5.5")),
+        ("effort", Text("low")),
+        ("coder_effort", Text("medium")),
+        ("tool_choice", Text("auto")),
+        ("max_tokens", Number(32768)),
     ]),
     ("gemini-3.6-flash", &[
         ("api_name", Text("google/gemini-3.6-flash")),
@@ -191,18 +190,19 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
 ];
 
 /// One value of the table as the object view.py's literal made.
-fn value_object(py: Python<'_>, value: Value) -> Obj<'_> {
-    match value {
+fn value_object(py: Python<'_>, value: Value) -> PyResult<Obj<'_>> {
+    Ok(match value {
         Text(text) => PyString::new(py, text).into_any(),
         Flag(flag) => PyBool::new(py, flag).to_owned().into_any(),
-    }
+        Number(number) => number.into_pyobject(py)?.into_any(),
+    })
 }
 
 /// A block's fields as a new dict, keys in the block's order.
 fn fields_dict<'py>(py: Python<'py>, fields: &[(&str, Value)]) -> PyResult<Bound<'py, PyDict>> {
     let made = PyDict::new(py);
     for (key, value) in fields {
-        made.set_item(PyString::intern(py, key), value_object(py, *value))?;
+        made.set_item(PyString::intern(py, key), value_object(py, *value)?)?;
     }
     Ok(made)
 }

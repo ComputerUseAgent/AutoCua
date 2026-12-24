@@ -641,10 +641,9 @@ after `.env`.
 
 | `model=` | Requesty model id |
 |---|---|
-| `claude-sonnet-5` | `anthropic/claude-sonnet-5` |
-| `claude-sonnet-5.5` | `anthropic/claude-sonnet-5-5` |
-| `claude-opus-5` | `anthropic/claude-opus-5` |
-| `claude-opus-5.5` | `anthropic/claude-opus-5-5` |
+| `claude-opus-5.6` | `anthropic/claude-opus-5-6` |
+| `claude-sonnet-5.6` | `anthropic/claude-sonnet-5-6` |
+| `claude-haiku-5.5` | `anthropic/claude-haiku-5-5` |
 | `gemini-3.6-flash` | `google/gemini-3.6-flash` |
 | `gemini-4-argon` | `vertex/gemini-4-argon` |
 | `gpt-6.3-astra` | `openai/gpt-6.3-astra` |
@@ -654,9 +653,9 @@ after `.env`.
 | `deepseek-v4.1-flash-1017` | `deepseek/deepseek-v4.1-flash-1017` |
 
 Any other id from https://router.requesty.ai/v1/models can be passed as `model=` and is sent as is.
-Every request sends `temperature` 0.2, `max_tokens` 10000 and Requesty's prompt caching
-(`requesty.auto_cache`). A model with a level in the table also gets it as `reasoning_effort`; the
-others keep their own default.
+Every request sends `temperature` 0.2, `max_tokens` 10000 (32768 for the three Claude models) and
+Requesty's prompt caching (`requesty.auto_cache`). A model with a level in the table also gets it as
+`reasoning_effort`; the others keep their own default.
 
 ## AWS Bedrock (`provider="aws"`)
 
@@ -673,13 +672,18 @@ whichever region has capacity.
 |---|---|
 | `kimi-k3` | `global.moonshotai.kimi-k3` |
 | `grok-4.7` | `global.xai.grok-4.7` |
-| `claude-opus-4.7` | `global.anthropic.claude-opus-4-7` |
-| `claude-opus-4.6` | `global.anthropic.claude-opus-4-6-v1` |
-| `claude-sonnet-4.6` | `global.anthropic.claude-sonnet-4-6` |
+| `claude-opus-5.6` | `global.anthropic.claude-opus-5-6` |
+| `claude-sonnet-5.6` | `global.anthropic.claude-sonnet-5-6` |
+| `claude-haiku-5.5` | `global.anthropic.claude-haiku-5-5` |
 
-Claude gets `effort` `low` and prompt caching, with a 4000-token output cap. Kimi K3 and Grok 4.7
+Claude gets `effort` `low` and prompt caching, with a 32768-token output cap. Kimi K3 and Grok 4.7
 get reasoning `low`, with a 10000-token cap. The memory-compression handoff gets 10000 on all five.
 No sampling parameter is sent.
+
+Claude Opus 5.6 needs one step in the AWS account first, once per region: AWS serves it only when the
+account's data retention mode is `aws_review`, which lets AWS keep and review what is sent to that
+model. There is no console page for it:
+`aws bedrock put-account-data-retention --mode aws_review --region eu-west-2`
 
 ## H Company (`provider="hcompany"`)
 

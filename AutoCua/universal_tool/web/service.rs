@@ -392,7 +392,7 @@ impl WebService {
                         Some("openrouter") => openrouter_web_search(py, query, self.model.bind(py), key)?,
                         Some("groq") => groq_web_search(py, query, key)?, // Groq always uses compound
                         Some("openai") => chatgpt_web_search(py, query, key)?, // OpenAI always uses gpt-5.6-terra
-                        Some("anthropic") => anthropic_web_search(py, query, key)?, // Anthropic uses Haiku 4.5 with native web_search
+                        Some("anthropic") => anthropic_web_search(py, query, key)?, // Anthropic uses Haiku 5.5 with native web_search
                         // Google uses Gemini 3.6 Flash with grounding
                         Some("google") => google_web_search(
                             py,

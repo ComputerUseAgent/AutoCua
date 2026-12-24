@@ -54,59 +54,36 @@ use Value::{Flag, Number, Text};
 // values: Text("..."), Flag(true) / Flag(false), Number(16000). The app
 // rebuilds this file by itself on its next start.
 const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
-    // Haiku takes neither adaptive thinking nor `effort` — it predates both,
-    // and each is a 400 here. It is the one model left that still accepts the
-    // sampling knobs (SAMPLING_PARAMS, further down), which is why the two
-    // features are mutually exclusive across this table.
-    ("claude-haiku-4.5", &[
-        ("api_name", Text("claude-haiku-4-5-20251001")),
+    // The same settings for all three. Adaptive thinking with an effort; the
+    // sampling knobs (temperature, top_p, top_k) are a 400. tool_choice is
+    // "auto": Opus 5.6 and Sonnet 5.6 refuse a forced call (a 400), and
+    // Haiku 5.5 takes one but then never thinks. The loop's no-tool-called
+    // nudge covers a turn that comes back without a call.
+    ("claude-opus-5.6", &[
+        ("api_name", Text("claude-opus-5-6")),
         ("vision", Flag(true)),
-        ("display_name", Text("Claude Haiku 4.5")),
-        ("sampling", Flag(true)),
-    ]),
-    ("claude-opus-5", &[
-        ("api_name", Text("claude-opus-5")),
-        ("vision", Flag(true)),
-        ("display_name", Text("Claude Opus 5")),
-        // Opus 5 dropped all three sampling knobs — temperature, top_p and
-        // top_k each return 400 "deprecated for this model". Steer it by
-        // prompt and by effort.
+        ("display_name", Text("Claude Opus 5.6")),
         ("sampling", Flag(false)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
-        ("coder_tool_choice", Text("auto")),
-    ]),
-    ("claude-sonnet-5", &[
-        ("api_name", Text("claude-sonnet-5")),
-        ("vision", Flag(true)),
-        ("display_name", Text("Claude Sonnet 5")),
-        // Same as Opus 5: non-default temperature/top_p/top_k are rejected.
-        ("sampling", Flag(false)),
-        ("effort", Text("low")),
-        ("coder_effort", Text("medium")),
-        ("coder_tool_choice", Text("auto")),
-    ]),
-    ("claude-sonnet-5.5", &[
-        ("api_name", Text("claude-sonnet-5-5")),
-        ("vision", Flag(true)),
-        ("display_name", Text("Claude Sonnet 5.5")),
-        ("sampling", Flag(false)),
-        ("effort", Text("low")),
-        ("coder_effort", Text("medium")),
-        // Sonnet 5.5 dropped forced tool use: tool_choice "any" (and "tool")
-        // is a 400 "not supported for this model", so this entry is sent
-        // "auto" instead. The loop's no-tool-called nudge covers a turn that
-        // comes back without a call.
         ("tool_choice", Text("auto")),
     ]),
-    ("claude-opus-5.5", &[
-        ("api_name", Text("claude-opus-5-5")),
+    ("claude-sonnet-5.6", &[
+        ("api_name", Text("claude-sonnet-5-6")),
         ("vision", Flag(true)),
-        ("display_name", Text("Claude Opus 5.5")),
+        ("display_name", Text("Claude Sonnet 5.6")),
         ("sampling", Flag(false)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
-        // Same as Sonnet 5.5: forced tool_choice is a 400, so "auto".
+        ("tool_choice", Text("auto")),
+    ]),
+    ("claude-haiku-5.5", &[
+        ("api_name", Text("claude-haiku-5-5")),
+        ("vision", Flag(true)),
+        ("display_name", Text("Claude Haiku 5.5")),
+        ("sampling", Flag(false)),
+        ("effort", Text("low")),
+        ("coder_effort", Text("medium")),
         ("tool_choice", Text("auto")),
     ]),
 ];
@@ -265,9 +242,9 @@ fn get_model_info<'py>(short_name: Obj<'py>) -> PyResult<Obj<'py>> {
 #[doc = "Sampling knobs for the model send_request is about to call.\n\
 \n\
 Keyed by api_name \u{2014} what the service actually receives \u{2014} NOT the short\n\
-name; the two differ for the Haiku entry above. Anything not marked\n\
-sampling-capable returns {}, so neither Opus 5 / Sonnet 5 nor a\n\
-hand-typed model name can be handed a parameter it would reject.\n"]
+name; the two differ. Anything not marked sampling-capable returns {}\n\
+(today every entry), so neither a table model nor a hand-typed name can\n\
+be handed a parameter it would reject.\n"]
 fn get_sampling_params<'py>(api_name: Obj<'py>) -> PyResult<Obj<'py>> {
     let py = api_name.py();
     for info in entries(py)? {
@@ -286,8 +263,8 @@ Keyed by api_name for the same reason as get_sampling_params: it is what\n\
 send_request receives, and what the emergency fallback swaps in mid-call,\n\
 so the level follows the model actually on the wire.\n\
 \n\
-Returns {} for anything without an `effort` entry \u{2014} Haiku, and any\n\
-hand-typed name. That is the safe direction: a model that predates\n\
+Returns {} for anything without an `effort` entry: any hand-typed\n\
+name. That is the safe direction: a model that predates\n\
 adaptive thinking rejects both fields, so sending nothing leaves it on\n\
 its own default instead of 400-ing every attempt of every step.\n"]
 fn get_thinking_params<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, PyDict>>) -> PyResult<Obj<'py>> {
@@ -301,9 +278,9 @@ fn get_thinking_params<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'p
         if matches(&info, &api_name, "effort")? {
             let effort = g(py, "entry_value")?.call1((&info, "effort", &cli_agent))?;
             // thinking.json's "off" and "on" (llm_manager.rs write_level puts
-            // them in the entry): "off" turns thinking off (Opus 5, Sonnet 5,
-            // Haiku 4.5); "on" is Haiku 4.5's thinking at the smallest budget,
-            // 1,024 tokens, since it takes neither adaptive thinking nor effort.
+            // them in the entry): "off" turns thinking off (only Haiku 5.5
+            // takes it); "on" is a fixed budget of 1,024 tokens, for a model
+            // that takes no effort (none in the table today).
             if effort.eq("off")? || effort.eq("on")? {
                 let thinking = PyDict::new(py);
                 if effort.eq("on")? {
@@ -333,9 +310,8 @@ fn get_thinking_params<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'p
 must call a tool) unless its entry sets `tool_choice`.\n\
 \n\
 Keyed by api_name like the two helpers above, so the coder's one-call\n\
-fallback to Haiku 4.5 keeps \"any\" while Sonnet 5.5 gets \"auto\". The\n\
-coder on Opus 5 or Sonnet 5 (also as its fallback) never gets here:\n\
-their coder_tool_choice is \"auto\".\n"]
+fallback gets its own model's choice. Every entry says \"auto\" today;\n\
+\"any\" is left for a hand-typed name.\n"]
 fn get_tool_choice<'py>(api_name: Obj<'py>) -> PyResult<Obj<'py>> {
     let py = api_name.py();
     let choice = PyDict::new(py);
@@ -366,7 +342,7 @@ fn store<'py>(m: &Bound<'py, PyModule>, key: &str, value: impl IntoPyObject<'py>
 #[pyo3(pass_module, name = "_build")]
 fn build(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
-    // Sampling knobs for the models that still accept them — only Haiku now.
+    // Sampling knobs for a model that still accepts them: no entry does today.
     // `temperature` is never sent: the frontier models removed it (400
     // "`temperature` is deprecated for this model"), and one knob steers better
     // than two anyway. top_p does the real work — it holds generation to the
@@ -385,20 +361,17 @@ fn build(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // there. `effort` is the dial on top: how deep that thinking may go and how
     // much the model spends overall.
     //
-    // Levels, cheapest to deepest: low | medium | high | xhigh | max. Opus 5 and
-    // Sonnet 5 both accept all five and both DEFAULT TO high, so omitting effort
-    // is not neutral — it is the second-most-expensive setting. Each entry states
-    // its level for that reason.
+    // Levels, cheapest to deepest: low | medium | high | xhigh | max. All three
+    // models take all five and DEFAULT TO medium, so omitting effort is not
+    // neutral. Each entry states its level for that reason.
     //
-    // `low` also keeps this loop honest about max_tokens: thinking tokens are
-    // billed against the same 4000-token ceiling as the visible answer and the
-    // tool-call JSON, and the loop runs tool_choice {"type": "any"}, so a turn
-    // that spends its budget thinking loses the tool call it owed.
+    // Thinking tokens count against the same output ceiling (out_cap's 32768)
+    // as the visible answer and the tool-call JSON, so a turn that spends it
+    // all on thinking loses the tool call it owed.
     //
     // The coder (cli_agent) reads each entry's coder_ fields: coder_effort (one
     // level deeper), and coder_tool_choice auto where the table would force a
-    // call, since a forced tool call returns no thinking block. Its output
-    // ceiling is out_cap's 32768.
+    // call, since a forced tool call returns no thinking block.
     let adaptive = PyDict::new(py);
     adaptive.set_item(PyString::intern(py, "type"), PyString::intern(py, "adaptive"))?;
     store(m, "ADAPTIVE_THINKING", adaptive)?;

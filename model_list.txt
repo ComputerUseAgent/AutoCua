@@ -70,11 +70,9 @@ provider="anthropic"
 --------------------------------------------------------------
 model name                thinking  coder     vision
 --------------------------------------------------------------
-claude-haiku-4.5          sampling  sampling  yes
-claude-opus-5             low       medium    yes
-claude-sonnet-5           low       medium    yes
-claude-sonnet-5.5         low       medium    yes
-claude-opus-5.5           low       medium    yes
+claude-opus-5.6           low       medium    yes
+claude-sonnet-5.6         low       medium    yes
+claude-haiku-5.5          low       medium    yes
 
 
 --------------------------------------------------------------
@@ -127,10 +125,9 @@ provider="requesty"
 --------------------------------------------------------------
 model name                thinking  coder     vision
 --------------------------------------------------------------
-claude-sonnet-5           low       medium    yes
-claude-sonnet-5.5         low       medium    yes
-claude-opus-5             medium    high      yes
-claude-opus-5.5           medium    high      yes
+claude-opus-5.6           low       medium    yes
+claude-sonnet-5.6         low       medium    yes
+claude-haiku-5.5          low       medium    yes
 gemini-3.6-flash          default   default   yes
 gemini-4-argon            low       medium    yes
 gpt-6.3-astra             default   default   yes
@@ -147,9 +144,9 @@ model name                thinking  coder     vision
 --------------------------------------------------------------
 kimi-k3                   low       medium    yes
 grok-4.7                  low       medium    yes
-claude-opus-4.7           low       medium    yes
-claude-opus-4.6           low       medium    yes
-claude-sonnet-4.6         low       medium    yes
+claude-opus-5.6           low       medium    yes
+claude-sonnet-5.6         low       medium    yes
+claude-haiku-5.5          low       medium    yes
 
 
 --------------------------------------------------------------

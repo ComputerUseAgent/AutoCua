@@ -694,27 +694,28 @@ impl AnthropicProvider {
         )?;
 
         // Output cap. The handoff manager passes 10k (LLMManager.max_tokens);
-        // everything else keeps this default.
+        // everything else keeps this default. 32k, not 4k: Claude counts its
+        // thinking inside this cap, and at the "max" level one browser step
+        // of Haiku 5.5 thinks for 6,000 tokens (stop_reason max_tokens, an
+        // empty reply).
         let max_tokens = or(attr(me, "max_tokens")?, || {
             let out_cap = g(py, "out_cap")?;
-            out_cap.call1((attr(me, "cli_agent")?, 4000))
+            out_cap.call1((attr(me, "cli_agent")?, 32768))
         })?;
         let data = PyDict::new(py);
         data.set_item(PyString::intern(py, "model"), &model)?;
         data.set_item(PyString::intern(py, "messages"), &api_messages)?;
         data.set_item(PyString::intern(py, "max_tokens"), max_tokens)?;
 
-        // top_p / top_k per model — never temperature. Opus 5 and Sonnet 5
+        // top_p / top_k per model — never temperature. The table's models
         // removed all three knobs, so their registry entries opt out and get
         // none of them; sending any one is a 400 that fails every attempt of
         // every step.
         let sampling = g(py, "get_sampling_params")?.call1((&model,))?;
         data.call_method1("update", (sampling,))?;
 
-        // Adaptive thinking + effort, per model. The inverse of the line
-        // above: the 5-series takes these and not the sampling knobs, Haiku
-        // takes the knobs and not these. Left off entirely for Haiku, which
-        // 400s on both fields.
+        // Adaptive thinking + effort, per model. Left off entirely for a
+        // hand-typed name, which keeps the model's own default.
         let thinking = g(py, "get_thinking_params")?.call1((&model, attr(me, "cli_agent")?))?;
         data.call_method1("update", (thinking,))?;
 
@@ -730,8 +731,8 @@ impl AnthropicProvider {
             // `exit` tool). Note: under "any" Anthropic usually suppresses
             // plain text blocks - fine here, thinking/next_goal ride as tool
             // params. Canonical rationale: see openrouter/service.py.
-            // A table entry may override it (Sonnet 5.5: "auto", since it
-            // rejects "any"; see view.rs).
+            // A table entry may override it, and all of them do ("auto"; see
+            // view.rs).
             // The manager may override per line (the scrape optimizer runs on
             // "auto": its only tool is `more` and its answer is the text reply);
             // otherwise the table decides, the coder through its entry's
