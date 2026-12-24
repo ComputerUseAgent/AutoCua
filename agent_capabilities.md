@@ -36,7 +36,8 @@ run_agent(
 | `model` | A model name from [model_list.txt](model_list.txt), copied exactly. It isn't checked up front: an unknown name is sent to the provider as-is and fails at the first request. |
 | `task` | What the agent should do. |
 
-All four are required even with `ui=True`, where the app ignores them (Part 7).
+All four are required for a run in the terminal. The desktop app needs none of
+them: `run_agent(ui=True)` is enough (Part 7).
 The one exception: a run on several real devices (paired iPhones and iPads, or
 Android phones) gives its tasks in `devices` instead of `task` (Part 2).
 
@@ -966,17 +967,11 @@ terminal exactly as described in the parts above.
 ## How to turn it on in main.py
 
 ```python
-run_agent(
-    mode="computer use",
-    provider="openrouter",
-    model="gemini-3.8-flash",
-    task="",                # still required, but the app has its own task box
-    ui=True,                # open the desktop app instead of running the task
-)
+run_agent(ui=True)          # open the desktop app instead of running a task
 ```
 
-`mode`, `provider`, `model` and `task` are still required, but the app ignores
-them, along with every other flag (`speed`, `save_conversation`,
+`mode`, `provider`, `model` and `task` are not needed. If they are there, the
+app ignores them, along with every other flag (`speed`, `save_conversation`,
 `external_terminal`, …). The app has its own mode, model, task and speed
 controls, but nothing for `save_conversation`, `external_terminal`,
 `headless`, parallel tasks or the iOS simulator options: those work only in a
