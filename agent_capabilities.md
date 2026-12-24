@@ -653,7 +653,8 @@ after `.env`.
 | `deepseek-v4.1-flash-1017` | `deepseek/deepseek-v4.1-flash-1017` |
 
 Any other id from https://router.requesty.ai/v1/models can be passed as `model=` and is sent as is.
-Every request sends `temperature` 0.2, `max_tokens` 10000 (32768 for the three Claude models) and
+Every request sends `temperature` 0.2, the model's own `max_tokens` (its line in
+[view.rs](AutoCua/llm_provider/requesty/view.rs); 10000 for the memory-compression handoff) and
 Requesty's prompt caching (`requesty.auto_cache`). A model with a level in the table also gets it as
 `reasoning_effort`; the others keep their own default.
 
@@ -676,8 +677,8 @@ whichever region has capacity.
 | `claude-sonnet-5.6` | `global.anthropic.claude-sonnet-5-6` |
 | `claude-haiku-5.5` | `global.anthropic.claude-haiku-5-5` |
 
-Claude gets `effort` `low` and prompt caching, with a 32768-token output cap. Kimi K3 and Grok 4.7
-get reasoning `low`, with a 10000-token cap. The memory-compression handoff gets 10000 on all five.
+Claude gets `effort` `low` and prompt caching, Kimi K3 and Grok 4.7 get reasoning `low`. The output
+cap is 32768 tokens on all five, 10000 for the memory-compression handoff.
 No sampling parameter is sent.
 
 Claude Opus 5.6 needs one step in the AWS account first, once per region: AWS serves it only when the
@@ -707,11 +708,10 @@ long and is sent again, up to three times, so a run on a free account slows down
 `holo3-122b-a10b`, the fourth model the API serves, takes no tools, so no agent can run on it.
 
 Every request sends `temperature` 0.8 (0 for the memory-compression handoff: H Company's own
-figures for an agent loop and for a single call) and `max_tokens` 8192 (10000 for the
-memory-compression handoff on Holo4), or for the coder the model's own maximum (16384 on Holo4,
-8192 on Holo3.1). Thinking stays as the API has it, on. Each
-screenshot goes in `<observation>` tags, as Holo is trained to get one, and a request holds 5
-images at most.
+figures for an agent loop and for a single call) and as `max_tokens` the model's own maximum
+(16384 on Holo4, 8192 on Holo3.1; 10000 for the memory-compression handoff on Holo4). Thinking stays
+as the API has it, on. Each screenshot goes in `<observation>` tags, as Holo is trained to get one,
+and a request holds 5 images at most.
 
 `holo3-1-35b-a3b` has a 65,537-token context, below the 110k tokens at which memory compression
 starts, so a long run on it ends at the API's context limit. `AutoCua_COMPRESS_THRESHOLD` (for
@@ -750,8 +750,8 @@ mark a model without vision, which suits the coder only. Thinking levels are the
 Qwen3.8 has off, `low`, `medium` and `xhigh`, and a level a model does not have is ignored without
 an error.
 
-Every request sends `max_tokens` 10000 (32768 for the coder) and no sampling parameter, so the
-model's own settings apply. A model on your machine reads a prompt slowly: Qwen3.8 27B reads about
+Every request sends `max_tokens` 32768 (10000 for the memory-compression handoff) and no sampling
+parameter, so the model's own settings apply. A model on your machine reads a prompt slowly: Qwen3.8 27B reads about
 400 tokens a second on an M5 Pro. A run's first step reads the whole prompt (about 20k tokens,
 roughly 50 seconds); after that Ollama reuses what it read, so a coder step takes about 4 to 15
 seconds and a computer-use step about 30 (each brings a new screenshot and element list, about 9k

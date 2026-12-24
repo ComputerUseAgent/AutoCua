@@ -64,6 +64,10 @@ use Value::{Flag, Number, Text};
 //   at times for three turns running.
 // - muse-spark-open (fireworks/, together/) never acted, or timed out.
 
+// max_tokens: how long one answer may be, its thinking included, for every
+// agent and the coder. The model's own maximum, from
+// https://router.requesty.ai/v1/models (Grok states none: 128000 is taken).
+
 // One block per model, in the table's order, and in each block the entry's
 // keys in their order. To add a Requesty model, copy a block and change its
 // values: Text("...") for a str, Flag(true) / Flag(false) for a bool,
@@ -73,44 +77,45 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
     // Claude: tool_choice "auto" on all three. Opus 5.6 and Sonnet 5.6 refuse a
     // forced call (a 400), and Haiku 5.5 takes one but then never thinks.
     // Thinking stays on: Requesty sends `none` on as `low` (probed 2026-12-24).
-    // max_tokens: at `max` Haiku cut 3 of 9 steps off at the usual 10000.
     ("claude-opus-5.6", &[
         ("api_name", Text("anthropic/claude-opus-5-6")),
         ("vision", Flag(true)),
         ("display_name", Text("Claude Opus 5.6")),
+        ("max_tokens", Number(128000)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
         ("tool_choice", Text("auto")),
-        ("max_tokens", Number(32768)),
     ]),
     ("claude-sonnet-5.6", &[
         ("api_name", Text("anthropic/claude-sonnet-5-6")),
         ("vision", Flag(true)),
         ("display_name", Text("Claude Sonnet 5.6")),
+        ("max_tokens", Number(128000)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
         ("tool_choice", Text("auto")),
-        ("max_tokens", Number(32768)),
     ]),
     ("claude-haiku-5.5", &[
         ("api_name", Text("anthropic/claude-haiku-5-5")),
         ("vision", Flag(true)),
         ("display_name", Text("Claude Haiku 5.5")),
+        ("max_tokens", Number(128000)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
         ("tool_choice", Text("auto")),
-        ("max_tokens", Number(32768)),
     ]),
     ("gemini-3.6-flash", &[
         ("api_name", Text("google/gemini-3.6-flash")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 3.6 Flash")),
+        ("max_tokens", Number(65535)),
     ]),
     // Requesty serves Argon through Vertex only.
     ("gemini-4-argon", &[
         ("api_name", Text("vertex/gemini-4-argon")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Argon")),
+        ("max_tokens", Number(65536)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
@@ -120,6 +125,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("vertex/gemini-4-carbon")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Carbon")),
+        ("max_tokens", Number(65536)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
@@ -127,6 +133,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("vertex/gemini-4-hydrogen")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Hydrogen")),
+        ("max_tokens", Number(65536)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
@@ -137,6 +144,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("vertex/gemini-4-neon")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Neon")),
+        ("max_tokens", Number(65536)),
         ("effort", Text("xhigh")),
         ("coder_effort", Text("high")),
     ]),
@@ -145,6 +153,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("vertex/gemini-helium")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Helium")),
+        ("max_tokens", Number(65536)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
@@ -152,11 +161,13 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("openai/gpt-6.3-astra")),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6.3 Astra")),
+        ("max_tokens", Number(128000)),
     ]),
     ("grok-4.7", &[
         ("api_name", Text("xai/grok-4.7")),
         ("vision", Flag(true)),
         ("display_name", Text("Grok 4.7")),
+        ("max_tokens", Number(128000)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
@@ -165,6 +176,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("particle/particle-1")),
         ("vision", Flag(true)),
         ("display_name", Text("Particle-1")),
+        ("max_tokens", Number(131072)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
@@ -174,6 +186,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("minimaxi/minimax-m3.1-flash")),
         ("vision", Flag(true)),
         ("display_name", Text("MiniMax M3.1 Flash")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
@@ -184,6 +197,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("deepseek/deepseek-v4.1-flash-1017")),
         ("vision", Flag(true)),
         ("display_name", Text("DeepSeek V4.1 Flash 1017")),
+        ("max_tokens", Number(384000)),
         ("effort", Text("none")),
         ("coder_effort", Text("none")),
     ]),

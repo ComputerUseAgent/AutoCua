@@ -65,6 +65,11 @@ use Value::{Flag, Number, Text};
 // Reasoning cannot be switched off on Gemini, Grok 4.5 or Qwen — those are
 // mandatory-reasoning models, so the lowest level they publish is the floor.
 
+// max_tokens: how long one answer may be, its thinking included, for every
+// agent and the coder. 32768, not the models' own maximum (65536 to 943718):
+// OpenRouter wants the money for the whole number in the account before it
+// starts, and answers 402 when it is not there.
+
 // One block per model, in the table's order, and in each block the entry's
 // keys in their order. To add an OpenRouter model, copy a block and change
 // its values: Text("..."), Flag(true) / Flag(false) and Number(16000). The
@@ -74,6 +79,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("google/gemini-3.6-flash")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 3.6 Flash")),
+        ("max_tokens", Number(32768)),
         // 3.6 Flash is the one Gemini that publishes `minimal`.
         ("effort", Text("minimal")),
         ("coder_effort", Text("low")),
@@ -82,6 +88,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("google/gemini-3.8-flash")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 3.8 Flash")),
+        ("max_tokens", Number(32768)),
         // 3.8 Flash publishes low/medium/high only - `minimal` returns an
         // error there - so `low` is its floor.
         ("effort", Text("low")),
@@ -96,6 +103,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("google/gemini-4-argon")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Argon")),
+        ("max_tokens", Number(32768)),
         // Probed 2026-11-04 with the real driver and coder prompts: `low`
         // batches the notes call with the actions and reads its tool results
         // on the next turn. About ten seconds a call.
@@ -108,6 +116,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("google/gemini-4-carbon")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Carbon")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
@@ -115,6 +124,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("google/gemini-4-hydrogen")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Hydrogen")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
@@ -125,6 +135,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("google/gemini-4-neon")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Neon")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("xhigh")),
         ("coder_effort", Text("high")),
     ]),
@@ -133,6 +144,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("google/gemini-helium")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Helium")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
@@ -148,11 +160,11 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6.3 Astra")),
+        ("max_tokens", Number(32768)),
         // Astra publishes low/medium/high/xhigh/max and rejects `none` and
         // `minimal`; one entry, at `medium`.
         ("effort", Text("medium")),
         ("coder_effort", Text("high")),
-        ("coder_max_tokens", Number(16000)),
     ]),
     // Luna and Sol behave like Astra: probed 2026-09-23 with the real driver,
     // coder and minion prompts, chat/completions gave the notes call alone
@@ -165,10 +177,10 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6 Luna")),
+        ("max_tokens", Number(32768)),
         // Accepts every level from none to max; `low` matches the table.
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
-        ("coder_max_tokens", Number(16000)),
     ]),
     ("gpt-6.2-sol", &[
         ("api_name", Text("openai/gpt-6.2-sol")),
@@ -176,11 +188,11 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6.2 Sol")),
+        ("max_tokens", Number(32768)),
         // Accepts low to max (refuses none and minimal); `low` matches the
         // table. Replaced GPT-6 Sol 2026-12-19, as 6.3 Astra did 6 Astra.
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
-        ("coder_max_tokens", Number(16000)),
     ]),
     // GPT-6.1 Terra behaves like the GPT-6 entries (probed 2026-11-04): on
     // chat/completions it gave the notes call alone three turns in a row. The
@@ -191,14 +203,15 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6.1 Terra")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
-        ("coder_max_tokens", Number(16000)),
     ]),
     ("claude-opus-5", &[
         ("api_name", Text("anthropic/claude-opus-5")),
         ("vision", Flag(true)),
         ("display_name", Text("Claude Opus 5")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("medium")),
         ("coder_effort", Text("high")),
         ("coder_tool_choice", Text("auto")),
@@ -207,6 +220,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("anthropic/claude-sonnet-5")),
         ("vision", Flag(true)),
         ("display_name", Text("Claude Sonnet 5")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
         ("coder_tool_choice", Text("auto")),
@@ -219,6 +233,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("anthropic/claude-sonnet-5.5")),
         ("vision", Flag(true)),
         ("display_name", Text("Claude Sonnet 5.5")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
         ("tool_choice", Text("auto")),
@@ -227,6 +242,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("anthropic/claude-opus-5.5")),
         ("vision", Flag(true)),
         ("display_name", Text("Claude Opus 5.5")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("medium")),
         ("coder_effort", Text("high")),
         ("tool_choice", Text("auto")),
@@ -235,6 +251,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("x-ai/grok-4.7")),
         ("vision", Flag(true)),
         ("display_name", Text("Grok 4.7")),
+        ("max_tokens", Number(32768)),
         // Replaces 4.3 and 4.5 (2026-09-22). Probed with a forced tool call:
         // minimal, low and medium are all accepted and batch; `low` matches
         // the rest of the table.
@@ -245,6 +262,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("xiaomi/mimo-v2.6-pro-ultraspeed")),
         ("vision", Flag(true)),
         ("display_name", Text("MiMo V2.6 Pro UltraSpeed")),
+        ("max_tokens", Number(32768)),
         // Probed 2026-09-22: minimal and low both batch a forced tool call
         // in about a second; at `medium` the same probe came back with no
         // call at all, so `low` it is, for the coder too (no level up).
@@ -255,6 +273,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("deepseek/deepseek-v4.1-flash")),
         ("vision", Flag(true)),
         ("display_name", Text("DeepSeek V4.1 Flash")),
+        ("max_tokens", Number(32768)),
         // Probed 2026-09-22: every level is accepted and batches; the
         // backends (Together, CoreWeave) report zero reasoning tokens at
         // each, so the level is a formality here.
@@ -265,6 +284,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("deepseek/deepseek-v4.1-flash-1017")),
         ("vision", Flag(true)),
         ("display_name", Text("DeepSeek V4.1 Flash 1017")),
+        ("max_tokens", Number(32768)),
         // The 2026-10-17 snapshot, served by DeepSeek itself. Probed
         // 2026-11-04: `low` batches the notes call with the actions in about
         // two seconds, in the driver and in the coder. The coder stays at
@@ -277,6 +297,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("minimax/minimax-m3.1-flash")),
         ("vision", Flag(true)),
         ("display_name", Text("MiniMax M3.1 Flash")),
+        ("max_tokens", Number(32768)),
         // Probed 2026-11-04: with "required" it batched the notes call and the
         // action in two runs of three, and in the third acted on the next
         // turn; "auto" always split them, so it keeps "required".
@@ -287,6 +308,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("meta/muse-wonder")),
         ("vision", Flag(true)),
         ("display_name", Text("Muse Wonder")),
+        ("max_tokens", Number(32768)),
         // Meta's backend accepts only tool_choice "auto" ("required" is a 400,
         // "only auto"), so this entry carries `tool_choice`, sent in place of
         // "required" for it only. Probed 2026-11-04: `low` batches the notes
@@ -306,6 +328,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("anthropic/claude-opus-5-fast")),
         ("vision", Flag(true)),
         ("display_name", Text("Claude Opus 5 Fast")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
         ("coder_tool_choice", Text("auto")),
@@ -316,6 +339,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("mistralai/mistral-medium-3-5")),
         ("vision", Flag(true)),
         ("display_name", Text("Mistral Medium 3.5")),
+        ("max_tokens", Number(32768)),
         // Mistral publishes only two levels, high and none, so `none` here
         // means reasoning genuinely off — not "lowest setting" as elsewhere.
         ("effort", Text("none")),
@@ -333,6 +357,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("qwen/qwen3.8-max-0902")),
         ("vision", Flag(true)),
         ("display_name", Text("Qwen3.8 Max (0902)")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
         ("tool_choice", Text("auto")),
@@ -341,6 +366,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("qwen/qwen3.8-flash")),
         ("vision", Flag(true)),
         ("display_name", Text("Qwen3.8 Flash")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
         ("tool_choice", Text("auto")),

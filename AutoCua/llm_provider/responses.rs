@@ -1326,10 +1326,10 @@ fn build(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // call plus a whole-file `write` or a `plan` set. At 2,000 such a turn was cut
     // mid-call and the trim below kept only the notes call, so the step read as
     // notes-only. The idle tail above grows with this ceiling, so the coder does
-    // not get CODER_MAX_TOKENS here: the GPT-6 entries set coder_max_tokens
-    // 16000 (the models allow 128,000), which idles out in about 300 s, inside
-    // the coder's 600 s read (CODER_HTTP_TIMEOUT), so a cut reply is kept, not
-    // timed out. This is the route's default for an entry that sets none.
+    // not get CODER_MAX_TOKENS here: 16,000 idles out in about 300 s, inside the
+    // coder's 600 s read (CODER_HTTP_TIMEOUT), so a cut reply is kept, not timed
+    // out. This is the route's default for an entry that sets no max_tokens; the
+    // GPT-6 entries set one, and take the `step` call, which never idles.
     store(m, "CLI_MAX_OUTPUT_TOKENS", 16000)?;
 
     store(m, "async_route", wrap_pyfunction!(async_route, m)?)?;

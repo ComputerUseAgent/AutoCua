@@ -33,21 +33,21 @@ type Obj<'py> = Bound<'py, PyAny>;
 // ---------------------------------------------------------------------------
 
 /// One value in a model's entry: a str (Text), a bool (Flag) or a whole
-/// number (Number, for a field like coder_max_tokens; no Claude entry uses
-/// one yet).
+/// number (Number).
 #[derive(Clone, Copy)]
 enum Value {
     Text(&'static str),
     Flag(bool),
-    #[allow(dead_code)]
     Number(i64),
 }
 
-#[allow(unused_imports)] // Number: no entry uses it yet
 use Value::{Flag, Number, Text};
 
 // Model mappings for Anthropic provider
 // Maps user-friendly names to actual API model names
+//
+// max_tokens: how long one answer may be, its thinking included, for every
+// agent and the coder. The models' own maximum.
 //
 // One block per model, in the table's order, and in each block the entry's
 // keys in their order. To add a Claude model, copy a block and change its
@@ -63,6 +63,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("claude-opus-5-6")),
         ("vision", Flag(true)),
         ("display_name", Text("Claude Opus 5.6")),
+        ("max_tokens", Number(128000)),
         ("sampling", Flag(false)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
@@ -72,6 +73,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("claude-sonnet-5-6")),
         ("vision", Flag(true)),
         ("display_name", Text("Claude Sonnet 5.6")),
+        ("max_tokens", Number(128000)),
         ("sampling", Flag(false)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
@@ -81,6 +83,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("claude-haiku-5-5")),
         ("vision", Flag(true)),
         ("display_name", Text("Claude Haiku 5.5")),
+        ("max_tokens", Number(128000)),
         ("sampling", Flag(false)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
@@ -365,7 +368,7 @@ fn build(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // models take all five and DEFAULT TO medium, so omitting effort is not
     // neutral. Each entry states its level for that reason.
     //
-    // Thinking tokens count against the same output ceiling (out_cap's 32768)
+    // Thinking tokens count against the same output ceiling (max_tokens above)
     // as the visible answer and the tool-call JSON, so a turn that spends it
     // all on thinking loses the tool call it owed.
     //

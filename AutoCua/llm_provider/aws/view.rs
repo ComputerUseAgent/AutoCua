@@ -73,11 +73,11 @@ use Value::{Flag, Map, Number, Text};
 //                     the turn the agent loop marks with cache_control. Kimi K3
 //                     rejects cachePoint with a 400 (it caches on its own) and
 //                     Grok 4.7 with a 403.
-//   max_tokens        Output cap, far under what Bedrock allows (Claude: 128K;
-//                     Kimi K3 and Grok 4.7 state no lower limit). Reasoning
-//                     tokens count against it. Claude: 32768, as on
-//                     anthropic/. Kimi K3 and Grok 4.7: 10000, as on
-//                     openrouter/. The coder gets out_cap's 32768.
+//   max_tokens        How long one answer may be, its reasoning included, for
+//                     every agent and the coder. 32768, far under what Bedrock
+//                     allows (Claude: 128K; Kimi K3 and Grok 4.7 state no lower
+//                     limit): it takes the whole number from the account's
+//                     tokens a minute before it answers.
 // No sampling knob is sent to any of them: Kimi K3 and Grok 4.7 reject
 // temperature, and Opus 5.6 and Sonnet 5.6 take only its default.
 //
@@ -103,47 +103,47 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("global.moonshotai.kimi-k3")),
         ("vision", Flag(true)),
         ("display_name", Text("Kimi K3")),
+        ("max_tokens", Number(32768)),
         ("reasoning_config", Text("low")),
         ("coder_reasoning_config", Text("medium")),
-        ("max_tokens", Number(10000)),
     ]),
     ("grok-4.7", &[
         ("api_name", Text("global.xai.grok-4.7")),
         ("vision", Flag(true)),
         ("display_name", Text("Grok 4.7")),
+        ("max_tokens", Number(32768)),
         ("reasoning_config", Text("low")),
         ("coder_reasoning_config", Text("medium")),
-        ("max_tokens", Number(10000)),
     ]),
     ("claude-opus-5.6", &[
         ("api_name", Text("global.anthropic.claude-opus-5-6")),
         ("vision", Flag(true)),
         ("display_name", Text("Claude Opus 5.6")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
         ("tool_choice", Text("auto")),
         ("cache", Flag(true)),
-        ("max_tokens", Number(32768)),
     ]),
     ("claude-sonnet-5.6", &[
         ("api_name", Text("global.anthropic.claude-sonnet-5-6")),
         ("vision", Flag(true)),
         ("display_name", Text("Claude Sonnet 5.6")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
         ("tool_choice", Text("auto")),
         ("cache", Flag(true)),
-        ("max_tokens", Number(32768)),
     ]),
     ("claude-haiku-5.5", &[
         ("api_name", Text("global.anthropic.claude-haiku-5-5")),
         ("vision", Flag(true)),
         ("display_name", Text("Claude Haiku 5.5")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
         ("tool_choice", Text("auto")),
         ("cache", Flag(true)),
-        ("max_tokens", Number(32768)),
     ]),
 ];
 

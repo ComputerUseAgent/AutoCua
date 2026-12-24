@@ -44,7 +44,7 @@ def _bind_service():
     import json
     import requests
     from typing import Dict, Any, Optional
-    from .. import entry_value, http_timeout, screenshots
+    from .. import entry_value, http_timeout, out_cap, screenshots
     for name, value in list(locals().items()):
         setattr(_service, name, value)
     _service._build()

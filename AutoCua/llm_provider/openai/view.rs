@@ -60,6 +60,10 @@ use Value::{Flag, Number, Text};
 // the loop runs tool_choice="required", a turn that spends its whole budget
 // thinking loses the tool call it was supposed to emit.
 
+// max_tokens: how long one answer may be, its thinking included, for every
+// agent and the coder. 32768, not the models' own 128000: OpenAI counts the
+// whole number against the account's tokens a minute.
+
 // One block per model, in the table's order, and in each block the entry's
 // keys in their order. To add an OpenAI model, copy a block and change its
 // values: Text("..."), Flag(true) / Flag(false) and Number(16000). The app
@@ -74,6 +78,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6.3 Astra")),
+        ("max_tokens", Number(32768)),
         ("json_mode", Flag(true)),
         // Astra publishes low/medium/high/xhigh/max and rejects `none` and
         // `minimal`; one entry, at `medium`. /v1/chat/completions refuses
@@ -84,7 +89,6 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         // the provider drives it on /v1/responses (`async_tools` above).
         ("reasoning_effort", Text("medium")),
         ("coder_reasoning_effort", Text("high")),
-        ("coder_max_tokens", Number(16000)),
     ]),
     // GPT-6.2 Sol and GPT-6.1 Terra: the same route as Astra. With a separate
     // call for each tool they sent one call a turn, often the notes alone
@@ -99,10 +103,10 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6.2 Sol")),
+        ("max_tokens", Number(32768)),
         ("json_mode", Flag(true)),
         ("reasoning_effort", Text("low")),
         ("coder_reasoning_effort", Text("medium")),
-        ("coder_max_tokens", Number(16000)),
     ]),
     ("gpt-6.1-terra", &[
         ("api_name", Text("gpt-6.1-terra")),
@@ -110,10 +114,10 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6.1 Terra")),
+        ("max_tokens", Number(32768)),
         ("json_mode", Flag(true)),
         ("reasoning_effort", Text("low")),
         ("coder_reasoning_effort", Text("medium")),
-        ("coder_max_tokens", Number(16000)),
     ]),
     // GPT-6 Luna (added 2026-12-22), the same entry as OpenRouter's: takes
     // every level from none to max. It ends its turn after the notes call,
@@ -125,10 +129,10 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6 Luna")),
+        ("max_tokens", Number(32768)),
         ("json_mode", Flag(true)),
         ("reasoning_effort", Text("low")),
         ("coder_reasoning_effort", Text("medium")),
-        ("coder_max_tokens", Number(16000)),
     ]),
 ];
 

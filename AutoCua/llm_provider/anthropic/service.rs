@@ -694,13 +694,13 @@ impl AnthropicProvider {
         )?;
 
         // Output cap. The handoff manager passes 10k (LLMManager.max_tokens);
-        // everything else keeps this default. 32k, not 4k: Claude counts its
-        // thinking inside this cap, and at the "max" level one browser step
-        // of Haiku 5.5 thinks for 6,000 tokens (stop_reason max_tokens, an
-        // empty reply).
+        // everything else gets its entry's max_tokens, else this default.
+        // 32k, not 4k: Claude counts its thinking inside this cap, and at the
+        // "max" level one browser step of Haiku 5.5 thinks for 6,000 tokens
+        // (stop_reason max_tokens, an empty reply).
         let max_tokens = or(attr(me, "max_tokens")?, || {
             let out_cap = g(py, "out_cap")?;
-            out_cap.call1((attr(me, "cli_agent")?, 32768))
+            out_cap.call1((attr(me, "cli_agent")?, 32768, attr(me, "model_info")?))
         })?;
         let data = PyDict::new(py);
         data.set_item(PyString::intern(py, "model"), &model)?;
