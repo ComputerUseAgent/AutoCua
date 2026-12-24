@@ -1,10 +1,15 @@
 /* The chat's meta data (meta_data.js): what a task wrote, in its turn, over the reply. Plain
    on the chat's white (owner: no grey behind it, no line): its name, the to-do, the notes as
    a chain and the scraped data as small files side by side. As wide as the chat, so all of
-   it wraps to the panel's width. */
+   it wraps to the panel's width. Its name is a button: the mark after it points down while
+   the box is open and right when it is folded to just the name. */
 .meta { --accent: #7c5cf0; --grey: #b4b4b4; align-self: stretch; display: flex; flex-direction: column; gap: 7px; padding: 2px 2px 4px; color: rgba(40, 40, 40, 0.92); font-size: 12.5px; line-height: 19px; overflow-wrap: anywhere; }
 .meta [hidden] { display: none; }
-.meta-name { color: var(--bubble-ink); font-size: 13px; font-weight: 700; }
+.meta-name { display: inline-flex; align-items: center; align-self: flex-start; gap: 3px; padding: 0; border: 0; background: transparent; color: var(--bubble-ink); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+.meta-name svg { flex: none; width: 15px; height: 15px; color: #7a7a7a; transform: rotate(90deg); transition: transform 0.25s cubic-bezier(0.25, 0.8, 0.25, 1); }
+.meta.shut .meta-name svg { transform: none; }
+.meta.shut > :not(.meta-name) { display: none; }
+.meta.again > :not(.meta-name) { animation: fade-in 0.25s ease 0.12s both; }
 .meta-label { margin-top: 3px; color: var(--accent); font-size: 12px; font-weight: 600; }
 
 /* The to-do: a square, its number, the line; what proves it after it, softer. The square is
@@ -44,7 +49,7 @@
 .meta-file-tool { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--accent); cursor: pointer; transition: background-color 0.15s ease; }
 .meta-file-tool:hover { background: rgba(124, 92, 240, 0.1); }
 .meta-file-tool svg { width: 15px; height: 15px; }
-.meta-file-name:focus-visible, .meta-file-tool:focus-visible { outline: none; border-radius: 8px; box-shadow: 0 0 0 2px rgba(124, 92, 240, 0.35); }
+.meta-name:focus-visible, .meta-file-name:focus-visible, .meta-file-tool:focus-visible { outline: none; border-radius: 8px; box-shadow: 0 0 0 2px rgba(124, 92, 240, 0.35); }
 .meta-data-view { max-height: min(340px, 50vh); margin: 2px 0 6px; overflow: auto; font: 11px/17px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; animation: fade-in 0.25s ease 0.12s both; }
 /* A line of it, as far in as it is nested; one too long for the panel wraps under itself. */
 .meta-data-view div { min-height: 17px; padding-left: calc(var(--in, 0) * 1ch + 2ch); text-indent: -2ch; white-space: pre-wrap; }

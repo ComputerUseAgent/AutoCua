@@ -47,6 +47,18 @@
     "viewport_margin": 0
   },
 
+  "_skip_when_hidden": [
+    "Elements left out of the tree when the page hides them in one pixel, for",
+    "screen readers: a click on one hits nothing, and what shows instead (a",
+    "label, a card) has its own line. A name is a tag, or an <input>'s type.",
+    "Add a name here and both scanners skip it. Text fields are not in it: a",
+    "code editor's own field is one pixel while its cursor is out of view."
+  ],
+  "skip_when_hidden": [
+    "a", "button", "label", "select", "summary", "radio", "checkbox", "file", "range",
+    "color", "submit", "reset", "image"
+  ],
+
   "_occlusion": [
     "Hides things covered by a large overlay (cookie banners, modals).",
     "min_occluder_viewport_fraction is the share of the viewport an element",

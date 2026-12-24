@@ -718,8 +718,8 @@ fn tool_calls_to_steps<'py>(
     let calls = PyList::empty(py);
     let rejects = PyList::empty(py);
     // track = {b: "" for b in (_TRACK_PARAMS if track_params is None else track_params)}
-    // An empty track_params is a mode with no notes at all (fast), so only a
-    // caller that passes none gets the old two.
+    // An empty track_params is a set with no notes at all, so only a caller
+    // that passes none gets the old two.
     let source = match track_params.filter(|given| !given.is_none()) {
         Some(given) => given,
         None => g(py, "_TRACK_PARAMS")?,
@@ -731,9 +731,9 @@ fn tool_calls_to_steps<'py>(
     let names = allowed;
     let dm = defaults_map;
     // When the registry has a dedicated notes tool carrying the tracking
-    // params (`reasoning`: coder, minion, main driver in quality mode), the
-    // action tools do NOT, so a malformed call's "required" list must not name
-    // them. A registry without one (older saves replayed against an old map)
+    // params (`reasoning`: coder, minion, main driver in quality mode; `memory`:
+    // main driver in fast mode), the action tools do NOT, so a malformed call's
+    // "required" list must not name them. A registry without one (older saves replayed against an old map)
     // still carries them on every call. Read off the defaults map, which is
     // per registry.
     // notes_on_own_tool = any(n in dm and set(track) <= set(dm[n]) for n in NOTE_TOOLS)
@@ -1010,7 +1010,7 @@ fn thinking_levels(py: Python<'_>) -> PyResult<Obj<'_>> {
 
 /// A model's levels in thinking.json; None when the file, the provider or
 /// the model is not there.
-fn listed_levels(py: Python<'_>, provider: &str, model: &str) -> Option<Vec<String>> {
+pub fn listed_levels(py: Python<'_>, provider: &str, model: &str) -> Option<Vec<String>> {
     let table = thinking_levels(py).ok()?;
     table.get_item(provider).ok()?.get_item(model).ok()?.extract::<Vec<String>>().ok()
 }
@@ -1115,7 +1115,7 @@ fn apply_thinking(py: Python<'_>, provider: &Obj<'_>) -> PyResult<()> {
 /// "medium" on Ollama, "low" elsewhere: each of them turns it on. Bedrock's
 /// Claude thinks (adaptive) at every level but off. The keys are put back
 /// as the table had them first, so a level never leaves one behind.
-fn write_level(py: Python<'_>, provider: &str, model: &str, entry: &Bound<'_, PyDict>, level: &str) -> PyResult<()> {
+pub fn write_level(py: Python<'_>, provider: &str, model: &str, entry: &Bound<'_, PyDict>, level: &str) -> PyResult<()> {
     let field = match provider {
         "google" => "thinking_level",
         "openai" => "reasoning_effort",
@@ -2045,11 +2045,11 @@ fn build(m: &Bound<'_, PyModule>) -> PyResult<()> {
     track.set_item(PyString::intern(py, "next_goal"), TRACK_NEXT_GOAL)?;
     store(m, "_TRACK_PARAMS", track)?;
 
-    // The dedicated notes tools: `reasoning` (quality mode, coder, minion) and
-    // `agent_memory` (the same notes on Claude); fast mode has none. The parser
-    // and the loop treat a call to either as the step's notes, never as an
-    // action.
-    store(m, "NOTE_TOOLS", names(py, &["reasoning", "agent_memory"])?)?;
+    // The dedicated notes tools: `reasoning` (quality mode, coder, minion),
+    // `agent_memory` (the same notes on Claude) and `memory` (fast mode). The
+    // parser and the loop treat a call to any of them as the step's notes,
+    // never as an action.
+    store(m, "NOTE_TOOLS", names(py, &["reasoning", "agent_memory", "memory"])?)?;
 
     // The optional note field: `thinking` on the `reasoning` tools (see each tool
     // registry). Left out of the schema's `required` list and out of the "no

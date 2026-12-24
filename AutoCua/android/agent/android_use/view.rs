@@ -25,6 +25,8 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
+use crate::browser::agent::main_driver::view::{text_parts, IMAGE_TEXT};
+
 // ---------------------------------------------------------------------------
 // Python-json.dumps-compatible serialization
 // ---------------------------------------------------------------------------
@@ -263,7 +265,7 @@ pub const REASONING_RESULT: &str = "ok";
 /// DISPLAY-ONLY rendering of one native assistant turn as the familiar block
 /// shape {"thinking", "memory", "next_goal", "action"}. The notes are pulled
 /// OUT of the call arguments (the `reasoning` or `agent_memory` call in
-/// quality mode, fast mode's `memory` call or the first action call in
+/// quality mode, fast mode's `memory` call, or the first action call in
 /// older saves) and shown as their own fields; the notes call itself is NOT
 /// listed under action, and a `thinking` the `reasoning` call left out
 /// renders as "skipped". The API payload is untouched: the model keeps
@@ -273,9 +275,11 @@ pub const REASONING_RESULT: &str = "ok";
 /// rendered blank: fast mode has no `thinking`, and printing an empty one
 /// would read as a dropped block. A turn with no calls at all (a compression
 /// handoff, the no-tool-called repair turn) keeps all three so its prose
-/// still has somewhere to land. Returned as a Value; snapshot_turn() renders
-/// it with indent=2.
+/// still has somewhere to land. What its screenshot showed comes first, as
+/// "image_to_text" (image_to_text/service.rs); such a turn is fast mode's.
+/// Returned as a Value; snapshot_turn() renders it with indent=2.
 pub fn snapshot_value(text: &str, calls: &Value) -> Value {
+    let (seen, text) = text_parts(text);
     const KEYS: [&str; 3] = ["thinking", "memory", "next_goal"];
     let mut actions: Vec<Value> = Vec::new();
     let mut values: [String; 3] = [String::new(), String::new(), String::new()];
@@ -304,16 +308,16 @@ pub fn snapshot_value(text: &str, calls: &Value) -> Value {
             _ => Map::new(),
         };
         let name = func.get("name").and_then(Value::as_str).unwrap_or("");
-        // `agent_memory` is Claude's notes tool; `memory` and `notes` are the
-        // ones fast mode had, still in older saves.
+        // `agent_memory` is Claude's notes tool, `memory` fast mode's, and
+        // `notes` its name in older saves.
         let is_note = matches!(name, "reasoning" | "agent_memory" | "memory" | "notes");
         if name == "reasoning" || name == "agent_memory" {
             // The `reasoning` call carries all three by contract; an omitted
             // `thinking` is a route step and must still render (as "skipped").
             // Claude's `agent_memory` renders the same way: its thinking slot
             // carries the model's own prose when there is any, else "skipped".
-            // Fast mode's `memory` call, in older saves, carries `next_goal`
-            // alone, which the loop below picks up, so those turns keep
+            // Fast mode's `memory` call carries `memory` alone (`next_goal` in
+            // older saves), which the loop below picks up, so its turns keep
             // omitting `thinking`.
             present.extend(KEYS);
         }
@@ -345,9 +349,12 @@ pub fn snapshot_value(text: &str, calls: &Value) -> Value {
         actions.push(Value::Object(action));
     }
     if list.is_empty() {
-        present.extend(KEYS);
+        present.extend(if seen.is_empty() { &KEYS[..] } else { &KEYS[..1] });
     }
     let mut rendered = Map::new();
+    if !seen.is_empty() {
+        rendered.insert(IMAGE_TEXT.into(), Value::String(seen));
+    }
     if present.contains("thinking") {
         let thinking = if !values[0].is_empty() {
             values[0].clone()
@@ -431,7 +438,8 @@ fn dump_step(raw_entry: &str, full: bool) -> String {
     let step = decode_step(raw_entry);
     let has_calls = matches!(&step.tool_calls, Value::Array(a) if !a.is_empty());
     if has_calls || looks_native(raw_entry) {
-        let mut rendered = snapshot_value(&step.content, &step.tool_calls);
+        let text = crate::browser::agent::main_driver::view::decode_step(raw_entry).text();
+        let mut rendered = snapshot_value(&text, &step.tool_calls);
         if !full {
             if let Some(Value::Array(actions)) = rendered.get("action").cloned() {
                 let clipped: Vec<Value> = actions

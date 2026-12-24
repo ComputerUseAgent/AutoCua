@@ -52,6 +52,12 @@ The page is a moving environment, so your route is a ROLLING plan - re-derived f
     1. Tab numbers in <all_tabs> and element [id]s in <element_tree> both start at [1] - nothing is numbered [0].
     2. They remain SEPARATE numberings: a tab number is never an element [id].
     3. Element [1] is ALWAYS the page itself, on every page: `<page scrollable>`. It is a `scroll` target only - it is not a control, so `click`, `hold_click` and `input` refuse it. A real element is never [1].
+5. Building a table, a chart or a diagram, by scenario:
+    1. You need critical information for it (the figures, the names, the dates): save it on the page that has it, before you leave that page. A few values you can read go to `scratchpad`; more than that, scrape it and `index` it right there. Then move forward and build from what you saved.
+    2. A table has to be made, in a document (as in Google Docs), a sheet or a mail: put the cursor where it goes, then ONE `run_script` type "action" writes the whole table, header and style included (its example 4). When the next screenshot does not show it, `ground_click` the first cell with all the rows as `text` ("\t" the next cell, "\n" the next row). Never cell by cell.
+    3. You have just written a table: a name or a header that its column cuts off is next. Widen the column by `run_script` type "action", through the app's own resize control (in Google Sheets the <widths> call of its skill: exact, one call a column). Never drag the column's line: it is a few pixels wide, and a hold beside it selects or moves cells and breaks the table.
+    4. You have just inserted a chart, a picture or a shape: look where it landed. Only when it lies on top of something, and neither an [id] nor a script can move it, one `ground_drag`: hold it by its middle and carry it to the empty space beside or below, so that it covers nothing. Too big for that space: pull its corner in first.
+    5. Only after that tick its ToDo line and move forward: the screenshot shows every table, chart and diagram in full, and nothing covers anything.
 </knowledge_base>
 <input>
 Each step includes:
@@ -67,7 +73,7 @@ Each step includes:
   3. `collapsed` marks a control whose content is hidden (closed menu/dropdown/section) - click it to expand; its children arrive in the NEXT tree.
   4. Ids are re-assigned on every scan - never reuse an id from an earlier step.
   5. `[1] <page scrollable>` is the page itself, present in every tree. Scroll it to move the whole document; to move a list, panel or dropdown instead, scroll the [id] of any element sitting inside that region - the scroll lands on that element, so whatever scrolls around it moves.
-3. <image>: annotated screenshot where color boxes contain the [id] at the top-left of each detected element. Only the CURRENT screenshot is provided - previous images are not retained, except on the step right after a `ground_click` or `ground_drag`: there the previous screenshot comes first and the current one second, so you can compare them. [1] carries no box: it is the whole page, not a region of it.
+3. <image>: annotated screenshot where color boxes contain the [id] at the top-left of each detected element. An earlier step has its image description (`image_to_text`, in <agent_history>) in place of its screenshot, or the screenshot itself until that is written: those come first, the CURRENT one after them. [1] carries no box: it is the whole page, not a region of it.
 4. <all_tabs>: every open tab with its url, and which one is current.
 5. <scrape_mode>: after a `run_script` scrape until `exit_scrape_mode`, in place of <element_tree> and <image>: the records your read returned and a clean screenshot of each screen it covered.
 6. <scraped_index>: this run's stored indexes, one line each ("[n]: title. pending: ..."), once there is one. `index_read` brings one back in full.
@@ -89,12 +95,13 @@ Each step includes:
 </todo_capability>
 <scratchpad>
 1. This is your durable scratchpad - the record of MILESTONES ACHIEVED, plus any key fact you need to remember (urls, metrics, observations) or to highlight the answer to any <user_request /> that is asked as a question. Scraped records are not scratchpad content: `index` keeps them (one line each in <scraped_index>); here go the milestone and the answer they settle.
-2. Milestones are logged at EVERY size, not just the finish line. A smaller milestone (signed in, filters applied, the right product page reached, one form section filled, a cookie wall cleared) is worth an entry exactly like a greater one (the item in the cart, a message sent, the final answer found). The small ones are how a later step knows how far the route already got - without them a re-route restarts from zero.
-3. Only write after visual confirmation - never assume success.
-4. Write immediately when something is confirmed. If multiple facts are confirmed in one step, emit one separate scratchpad action per fact.
-5. Use for: milestones (small and large), metrics/numbers/final answers, important findings, exact urls of pages that matter.
-6. Avoid writing repetitive information - check the <scratchpad> already in your input before recording.
-7. Examples:
+2. The screenshot does not stay: once you act it is gone, and only a short text description of it (`image_to_text`) is kept, which can leave a value out or get it wrong. So what the task will need later - each number, name, date, price or other fact for the answer, a form, a table or a chart - is written here exactly as the page shows it, while that page is still in front of you: before you leave it, switch tab or tick its ToDo line.
+3. Milestones are logged at EVERY size, not just the finish line. A smaller milestone (signed in, filters applied, the right product page reached, one form section filled, a cookie wall cleared) is worth an entry exactly like a greater one (the item in the cart, a message sent, the final answer found). The small ones are how a later step knows how far the route already got - without them a re-route restarts from zero.
+4. Only write after visual confirmation - never assume success.
+5. Write immediately when something is confirmed. If multiple facts are confirmed in one step, emit one separate scratchpad action per fact.
+6. Use for: milestones (small and large), metrics/numbers/final answers, important findings, exact urls of pages that matter.
+7. Avoid writing repetitive information - check the <scratchpad> already in your input before recording.
+8. Examples:
   1. Smaller milestone: scratchpad {"value": "Milestone: signed in to amazon.com - account menu shows the user name"}
   2. Smaller milestone: scratchpad {"value": "Milestone: filters applied - 128GB + Prime delivery + 4 stars and up"}
   3. Greater milestone: scratchpad {"value": "Done: iPhone 16 128GB in the cart on amazon.com - the cart lists it at $799"}
@@ -259,5 +266,5 @@ Examples:
 <Critical_rule>
 1. Follow <efficiency_guideline>.
 2. Every action call carries EVERY field of its format with a real value (`reasoning`'s `thinking` is the one optional field) - a call missing a field is rejected and the step is wasted. No real action to take? Say why in `reasoning` and emit a 1-second `wait` for a page that is still settling, or send `reasoning` alone when you need to think first (see <action>).
-3. Always prefer the element over grounding: act by its [id]. Use `ground_click` or `ground_drag` ONLY when you really need to click or drag and no element marked with an [id] can do it. Only then.
+3. Grounding is the LAST option, and the order is fixed. First the element: act by its [id]. Where no [id] can do it, ONE `run_script` type "action": it works on the page itself, exact, in one call. `ground_click` or `ground_drag` ONLY when neither can do it: a point read off the screenshot is easy to miss, and every miss is a wasted step that can change the wrong thing. A point that missed is corrected once at most; after a second miss, take another way.
 </Critical_rule>

@@ -58,6 +58,10 @@ const ELEMENT_DEFAULT_CONFIG = {
     "br", "hr", "path", "defs", "g", "circle", "rect", "polygon", "use", "symbol",
     "clippath", "lineargradient", "stop", "mask", "filter", "ellipse", "line",
   ],
+  skip_when_hidden: [
+    "a", "button", "label", "select", "summary", "radio", "checkbox", "file", "range",
+    "color", "submit", "reset", "image",
+  ],
   signals: { ax_role: true, is_clickable: true, interactive_tag: true, cursor_pointer: true, focusable: false },
   limits: {
     max_elements: 300, max_name_chars: 90, max_text_chars: 140, max_href_chars: 60,
@@ -109,6 +113,10 @@ const ELEMENT_PAGE_READ_MS = 5000;
 // let the stuck one go. 4 s is far past any healthy capture and still leaves the debugger
 // its own 10 s alongside the read.
 const ELEMENT_SHOT_MS = 4000;
+// How long the picture waits, at most, for a frame drawn without the cursor's bubble
+// (elementScan): about 35 ms, and the settle is waiting then anyway. A page too busy to
+// draw one in this time is photographed as it is.
+const ELEMENT_BUBBLE_MS = 200;
 
 // `work`, or what `late()` gives once `ms` have passed without it. The timer is cleared
 // either way, and a late answer from `work` is dropped.
@@ -195,23 +203,38 @@ function elementTrackRequests() {
 // Block until the page stops fetching, or the ceiling runs out. Starts already
 // "quiet", so a page with nothing happening returns on the first look. `fast` (fast
 // mode): that first look comes before any sleep, and the cap is
-// ELEMENT_FAST_SETTLE_CEILING_MS.
-async function elementSettle(tabId, fast = false) {
+// ELEMENT_FAST_SETTLE_CEILING_MS. `ahead`, when given, is told as the round that should
+// be the wait's last begins (true), and when it was not the last after all (false).
+async function elementSettle(tabId, fast = false, ahead = null) {
   const start = performance.now();
   const ceiling = fast ? ELEMENT_FAST_SETTLE_CEILING_MS : ELEMENT_SETTLE_CEILING_MS;
   const handedOver = new Set(elementInflight.get(tabId)?.keys() || []);
-  for (let first = true; ; first = false) {
-    if (!(fast && first)) await new Promise((r) => setTimeout(r, 60));
-    const elapsed = performance.now() - start;
-    let busy = false;
+  // Whether the wait is over `ms` from now, should nothing new start by then.
+  const overIn = (ms) => {
+    const then = performance.now() + ms;
+    if (then - start >= ceiling) return true;
     for (const [id, type] of elementInflight.get(tabId) || []) {
-      if (handedOver.has(id) && (ELEMENT_NEVER_WAIT_FOR.has(type) || elapsed >= ELEMENT_SEED_BUDGET_MS)) continue;
-      busy = true;
-      break;
+      if (handedOver.has(id) && (ELEMENT_NEVER_WAIT_FOR.has(type) || then - start >= ELEMENT_SEED_BUDGET_MS)) continue;
+      return false;
     }
     const last = Math.max(elementLastActivity.get(tabId) ?? -Infinity, start - ELEMENT_SETTLE_QUIET_MS);
-    if (!busy && performance.now() - last >= ELEMENT_SETTLE_QUIET_MS) break;
-    if (elapsed >= ceiling) break;
+    return then - last >= ELEMENT_SETTLE_QUIET_MS;
+  };
+  // 70: a round, and a little more, as a timer comes late. After one wrong guess only the
+  // cap is sure enough: on a page that fetches every 100 ms the bubble would keep blinking.
+  let ending = false;
+  let wrong = false;
+  const guess = () => {
+    const last = wrong ? performance.now() + 70 - start >= ceiling : overIn(70);
+    if (last === ending) return;
+    if (ending) wrong = true;
+    ending = last;
+    ahead(last);
+  };
+  for (let first = true; ; first = false) {
+    if (ahead) guess();
+    if (!(fast && first)) await new Promise((r) => setTimeout(r, 60));
+    if (overIn(0)) break;
   }
   return Math.round(performance.now() - start);
 }
@@ -444,6 +467,7 @@ function elementScanPage(cfg, scan) {
     const sets = {
       iroles: set("interactive_roles"), lroles: set("landmark_roles"),
       itags: set("interactive_tags"), ltags: set("landmark_tags"), skip: set("skip_tags"),
+      hidden: set("skip_when_hidden"),
     };
     const bool = (g, k, d) => {
       const v = cfg[g] && cfg[g][k];
@@ -736,6 +760,9 @@ function elementScanPage(cfg, scan) {
 
     const recs = [];
     let nDocs = 0;
+    // AutoCua's own overlay (glow.js: the edges, the cursor, the words in its bubble) is
+    // not the page: the walk leaves it out. Only the tab's own document has one.
+    const overlay = isTop ? document.querySelector('[data-AutoCua="overlay"]') : null;
 
     const walkDoc = (doc, docI, origin, frameClip, depth) => {
       if (depth > 8) return;
@@ -758,7 +785,7 @@ function elementScanPage(cfg, scan) {
           if (sr) ch.push(sr);
         }
         for (let c = n.firstChild; c; c = c.nextSibling) {
-          if (c.nodeType === 1 || c.nodeType === 3) ch.push(c);
+          if ((c.nodeType === 1 && c !== overlay) || c.nodeType === 3) ch.push(c);
         }
         for (let k = ch.length - 1; k >= 0; k--) stack.push([ch[k], me]);
       }
@@ -847,6 +874,15 @@ function elementScanPage(cfg, scan) {
 
         const r = intersect(b, frameClip);
         if (!r || r[2] < lim.min_w || r[3] < lim.min_h) continue;
+        // Hidden in one page pixel, for screen readers: a click on it reaches nothing, and what
+        // shows instead (a label, a card) has a line of its own (measured: Skyscanner's sort
+        // cards). The limits above drop it at scale 1 only, as that pixel is 2 wide on a Mac's
+        // Retina screen. Which elements go is the config's list.
+        if (Math.max(b[2], b[3]) < 2 * dpr &&
+            sets.hidden.has(tag === "input" ? (el.getAttribute("type") || "text").toLowerCase() : tag)) {
+          emitted.add(ni);
+          continue;
+        }
         const st = styleOf(el);
         if (st.visibility === "hidden") continue;
         if (st.opacity !== "" && pxv(st.opacity, 1) < 0.05) continue;
@@ -1377,8 +1413,27 @@ async function elementScan(tab, opts = {}) {
     if (opts.stage) opts.stage.at = what;
   };
   const t0 = performance.now();
+  // The words in the cursor's bubble are the agent's own, so the bubble is off the page
+  // while the picture is taken (glow.js __AutoCuaBubbleAway). Chrome's capture copies the
+  // last frame drawn, so it goes as the settle's last round begins: a frame without it is
+  // drawn by the time the settle ends, and the scan takes no longer. Fast mode's cursor
+  // has no bubble.
+  const bubble = (opts.fast !== true && opts.screenshot !== false && opts.fallback && opts.fallback.bubble) || null;
+  let away = null;
+  const hide = (off) => {
+    const asked = bubble(tab.id, off);
+    away = off ? asked : null;
+  };
+  const without = async (shot) => {
+    if (!bubble) return shot();
+    if (!away) hide(true);
+    await elementWithin(away, ELEMENT_BUBBLE_MS, () => null);
+    const got = await shot();
+    hide(false);
+    return got;
+  };
   at("the page to settle");
-  const settled = await elementSettle(tab.id, opts.fast === true);
+  const settled = await elementSettle(tab.id, opts.fast === true, bubble && hide);
   const base = elementMerge(structuredClone(ELEMENT_DEFAULT_CONFIG), opts.overlay || {});
   const cfg = elementConfigFor(base, tab.url || "");
   const a = performance.now();
@@ -1388,8 +1443,8 @@ async function elementScan(tab, opts = {}) {
   // on show is Chrome's own capture; a tab in the background is photographed another way
   // when the caller has one (tools.js: through the debugger, as element.rs photographs
   // any tab), so the scan never has to bring it to the front.
-  const photo = () => (tab.active ? elementShot(tab, opts.fallback)
-    : opts.fallback ? opts.fallback.capture(tab).catch((e) => e)
+  const photo = () => (tab.active ? without(() => elementShot(tab, opts.fallback))
+    : opts.fallback ? without(() => opts.fallback.capture(tab).catch((e) => e))
     : null);
   const shotP = opts.screenshot === false ? null : photo();
   let again = null;

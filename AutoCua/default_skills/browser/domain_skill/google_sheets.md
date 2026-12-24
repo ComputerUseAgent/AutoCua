@@ -1,6 +1,22 @@
 <google_sheets>
 Writing a table into Google Sheets, reading cells and changing them, all with `run_script`; checked on 2026-10-08. The grid is drawn on a canvas: cells have no DOM of their own, the clipboard is out of a script's reach (the guardrails refuse navigator.clipboard and execCommand), and `input` types into one cell only. What works is a paste EVENT of your own, carrying the whole table, into the cell the sheet has selected: one call, the whole table, formatted.
 
+<clean_sheet>
+The work is finished when the sheet looks as the person who opens it wants to find it: every name, header and number reads in full, and nothing lies on anything. The grid is a canvas, so only the screenshot shows whether it is. Put it right by `run_script` type "action" first: a script is exact and takes one call. `ground_drag` is the last option, only for what no script can move: a chart or a picture that lies on the table.
+1. The figures come from another page: save them there, before you leave that page (`scratchpad` for a few, a scrape and `index` for more). Then come here and paste the whole table in one call (<the_paste>), its first cell selected by name in the same script (<moving>): a `click` on the canvas selects a cell in the middle of the screen. The calls right after the paste fit the columns, before anything else: one <widths> call for each column whose header or name the screenshot shows cut off (3.1).
+2. The ToDo names the look. A line that asks only for "a table" or "a chart" is re-worded with `rewrite_todo` as soon as you are here. Example of the ToDo, then of the re-worded line:
+    todo_list {"value": "Objective: the prices of the three plans in the sheet, with a chart\n- [ ] the table: every plan and price reads in full, no name or header cut off\n- [ ] the chart: it stands on empty cells, the table and the chart both read in full"}
+    rewrite_todo {"line": "2", "value": "- [ ] the chart: it stands on empty cells, the table and the chart both read in full", "reason": "a new chart lands on the table"}
+3. Judge the screenshot like this, once the table is in and again once the chart is in:
+    1. "The names in column A are cut off: not finished. I fit the column." One `run_script` a column does it exactly: the call of <widths> 2, copied whole, with only its first statement changed to this column and its rows:
+        const col = 'A', rows = 'A1:A12';
+       Never drag the line between the column letters: it is a few pixels wide, and a hold beside it selects or moves cells and breaks the table.
+    2. "The chart is in, but it lies on the table: not finished. I hold it by its middle and carry it to the empty cells beside the table."
+        ground_drag {"from_x": 290, "from_y": 400, "to_x": 720, "to_y": 400}
+    3. "There is no room for it beside or below: I pull its corner in first, then carry it."
+    4. "Every name, number and bar can be read, nothing lies on anything: finished. I tick the line."
+</clean_sheet>
+
 <the_paste>
 1. Select the top-left cell first: click it, or jump by name (<moving>). The paste fills down and right from it and overwrites what is there.
 2. The script builds a DataTransfer, sets text/html (a <table>) and text/plain (the same cells as TSV: tabs between cells, newlines between rows), and dispatches a ClipboardEvent "paste" on document.activeElement, the hidden cell input (DIV.cell-input) that holds focus while a cell is selected. Sheets handles it as a real paste: dispatchEvent returns false, and the table lands in one go (18 rows by 11 columns in 0.2 s).

@@ -141,9 +141,11 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
     // routing change and not a capability change.
     ("gpt-6.3-astra", &[
         ("api_name", Text("openai/gpt-6.3-astra")),
-        // Batches only on the Responses endpoint with async tools; the
-        // provider routes it there (see ../responses.py).
+        // With tools it runs on the Responses endpoint; the provider routes it
+        // there. `step_call`: the notes and all actions of a turn are one call
+        // (see STEP in ../responses.rs).
         ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6.3 Astra")),
         // Astra publishes low/medium/high/xhigh/max and rejects `none` and
@@ -154,9 +156,9 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
     ]),
     // Luna and Sol behave like Astra: probed 2026-09-23 with the real driver,
     // coder and minion prompts, chat/completions gave the notes call alone
-    // turn after turn at every effort, and the async Responses route batches
-    // them. Luna no longer does (2026-12-22): `step_call` puts its notes and
-    // actions in one call (see STEP in responses.rs).
+    // turn after turn at every effort. Since December the async Responses
+    // route does the same (Luna 2026-12-22, Terra and Sol 2026-12-23), so
+    // every GPT-6 entry has `step_call`.
     ("gpt-6-luna", &[
         ("api_name", Text("openai/gpt-6-luna")),
         ("async_tools", Flag(true)),
@@ -171,6 +173,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
     ("gpt-6.2-sol", &[
         ("api_name", Text("openai/gpt-6.2-sol")),
         ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6.2 Sol")),
         // Accepts low to max (refuses none and minimal); `low` matches the
@@ -180,12 +183,12 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("coder_max_tokens", Number(16000)),
     ]),
     // GPT-6.1 Terra behaves like the GPT-6 entries (probed 2026-11-04): on
-    // chat/completions it gave the notes call alone three turns in a row, and
-    // the async Responses route batches the whole step. The plain route: its
-    // `:batch` twin is refused (see gemini-4-argon).
+    // chat/completions it gave the notes call alone three turns in a row. The
+    // plain route: its `:batch` twin is refused (see gemini-4-argon).
     ("gpt-6.1-terra", &[
         ("api_name", Text("openai/gpt-6.1-terra")),
         ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6.1 Terra")),
         ("effort", Text("low")),

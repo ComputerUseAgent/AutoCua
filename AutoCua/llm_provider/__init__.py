@@ -52,11 +52,21 @@ def out_cap(cli_agent: bool, default: int, info: dict = None,
     return (info or {}).get("coder_max_tokens") or coder_default
 
 
+# A thread that calls the model at a thinking level of its own keeps the model's
+# entry at that level here, as `entry`: the image-to-text agent, which works
+# beside the run on the same model at its lowest (image_to_text/service.rs).
+OWN_LEVEL = threading.local()
+
+
 def entry_value(info: dict, key: str, cli_agent: bool):
     """One setting of a model's table entry for this caller: the coder
     (cli_agent) reads `coder_<key>` when the entry has one; every other
-    agent, and the coder when there is none, reads `<key>`."""
+    agent, and the coder when there is none, reads `<key>`. A thread with a
+    level of its own (OWN_LEVEL) reads its own entry of that model."""
     info = info or {}
+    own = getattr(OWN_LEVEL, "entry", None)
+    if own and own.get("api_name") == info.get("api_name"):
+        info = own
     if cli_agent and f"coder_{key}" in info:
         return info[f"coder_{key}"]
     return info.get(key)
@@ -72,9 +82,9 @@ class RefusalError(Exception):
 
 def screenshots(shot) -> list:
     """The images a step's user message carries, in order. The step passes
-    one base64 JPEG (the usual case on every platform) or, from the browser agent,
-    a list of them: the screenshot the last step aimed a point on, the page's own,
-    then the screens a scrape read covered."""
+    one base64 JPEG (the usual case on every platform) or a list of them: the
+    earlier ones whose text is not written yet (image_to_text), the current one,
+    then, from the browser agent, the screens a scrape read covered."""
     if not shot:
         return []
     if isinstance(shot, (list, tuple)):

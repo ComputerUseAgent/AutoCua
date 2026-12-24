@@ -7,9 +7,10 @@
 //! on the next request. That is the point of native tool calling: the model
 //! sees itself having called tools in the shape every provider was trained
 //! on, not a text that says it did. The notes ride on a call of their own:
-//! `reasoning` {thinking, memory, next_goal} in quality mode; fast mode has
-//! none. Older saves carry them as arguments of the action calls, or on the
-//! `memory` call fast mode had, and the renderers read all of them. Anything
+//! `reasoning` {thinking, memory, next_goal} in quality mode, `memory`
+//! {memory} in fast mode. Older saves carry them as arguments of the action
+//! calls or, in fast mode, as `next_goal` on the `memory` call or not at all,
+//! and the renderers read all of these. Anything
 //! that is not our JSON (a bridge note, a legacy "<Step_no=N />\n{...}" step,
 //! a request marker) is replayed as plain text, so resumed chats keep
 //! working. A legacy tool slot is wrapped in <tool_response> again, so saves
@@ -44,8 +45,10 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySlice, PyString, PyTuple, PyType};
 use pyo3::PyTypeInfo;
 
+use crate::browser::agent::main_driver::view::{text_parts, IMAGE_TEXT};
 use crate::ios::NATIVE;
 use crate::computer::{as_python_class, unpack2, Handling};
+use crate::image_to_text::service::with_seen;
 use crate::memory_compression::{format_value, global, is_exception, join_str};
 
 /// Slot strings that must replay BARE, not wrapped again: the request
@@ -65,8 +68,7 @@ const SKIPPED_THINKING: &str = "skipped";
 const REASONING_RESULT: &str = "ok";
 
 /// The calls whose whole content is the notes: `reasoning`, Claude's
-/// `agent_memory`, and `memory` and `notes`, which fast mode had, still in
-/// older saves.
+/// `agent_memory`, fast mode's `memory`, and `notes`, its name in older saves.
 const NOTE_CALLS: [&str; 4] = ["reasoning", "agent_memory", "memory", "notes"];
 
 /// A legacy entry's '<Step_no=N />' line and the JSON after it, as the
@@ -200,6 +202,16 @@ impl<'py> FromPyObject<'_, 'py> for Given<'py> {
 
     fn extract(obj: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
         Ok(Given::Value(obj.to_owned()))
+    }
+}
+
+/// A turn's text in its two parts: what its screenshot showed ("" without
+/// it), and the model's own words (into_turn in image_to_text/service.rs).
+fn seen_first<'py>(text: Bound<'py, PyAny>) -> PyResult<(String, Bound<'py, PyAny>)> {
+    let Ok(all) = text.extract::<String>() else { return Ok((String::new(), text)) };
+    match text_parts(&all) {
+        (seen, _) if seen.is_empty() => Ok((seen, text)),
+        (seen, words) => Ok((seen, PyString::new(text.py(), words).into_any())),
     }
 }
 
@@ -368,7 +380,7 @@ fn wire_calls_from<'py>(calls: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyList>
 /// DISPLAY ONLY: one native assistant turn in the familiar block shape
 /// {"thinking", "memory", "next_goal", "action"}. The notes are taken OUT of
 /// the call arguments (the `reasoning` or `agent_memory` call in quality
-/// mode, fast mode's `memory` call or the first action call in older
+/// mode, fast mode's `memory` call, or the first action call in older
 /// saves) and shown as fields of their own. The notes call itself is NOT
 /// listed under action, and a `thinking` the `reasoning` call left out
 /// renders as "skipped". The API payload is untouched: the model keeps
@@ -378,12 +390,14 @@ fn wire_calls_from<'py>(calls: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyList>
 /// fast mode has no `thinking`, and an empty one would read as a dropped
 /// block. A turn with no calls at all (a compression handoff, the repair
 /// turn after no tool was called) keeps all three, so its prose still has
-/// somewhere to land.
+/// somewhere to land. What its screenshot showed comes first, as
+/// "image_to_text" (image_to_text/service.rs); such a turn is fast mode's.
 #[pyfunction]
 fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = text.py();
     let empty = || PyString::new(py, "").into_any();
     let actions = PyList::empty(py);
+    let (seen, text) = seen_first(text)?;
     // values and present, both in the order thinking, memory, next_goal
     let mut values = [empty(), empty(), empty()];
     let mut present = [false; 3];
@@ -417,9 +431,9 @@ fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>) -> PyRe
             // `thinking` it left out is a route step and must still render
             // (as "skipped"). Claude's `agent_memory` renders the same way:
             // its thinking slot carries the model's own prose when there is
-            // any, else "skipped". Fast mode's `memory` call, in older
-            // saves, carries `next_goal` alone, which the loop below picks
-            // up, so those turns keep leaving `thinking` out.
+            // any, else "skipped". Fast mode's `memory` call carries `memory`
+            // alone (`next_goal` in older saves), which the loop below picks
+            // up, so its turns keep leaving `thinking` out.
             present = [true; 3];
         }
         // Popped UNCONDITIONALLY, then the first value that holds something
@@ -444,10 +458,13 @@ fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>) -> PyRe
         actions.append(action)?;
     }
     if !calls.is_truthy()? {
-        present = [true; 3];
+        present = [true, seen.is_empty(), seen.is_empty()];
     }
     let [thinking, memory, next_goal] = values;
     let rendered = PyDict::new(py);
+    if !seen.is_empty() {
+        rendered.set_item(IMAGE_TEXT, seen)?;
+    }
     if present[0] {
         // values["thinking"] or (text or "").strip() or SKIPPED_THINKING
         let thinking = if thinking.is_truthy()? {
@@ -542,7 +559,8 @@ fn dump_step<'py>(raw_entry: Bound<'py, PyAny>, full: Bound<'py, PyAny>) -> PyRe
     if step.get_item("tool_calls")?.is_truthy()? || name(py, "_looks_native")?.call1((&raw_entry,))?.is_truthy()? {
         let loads = json_loads(py)?;
         let snapshot = name(py, "snapshot_turn")?;
-        let rendered = loads.call1((snapshot.call1((step.get_item("content")?, step.get_item("tool_calls")?))?,))?;
+        let content = with_seen(&raw_entry, step.get_item("content")?);
+        let rendered = loads.call1((snapshot.call1((content, step.get_item("tool_calls")?))?,))?;
         if !full.is_truthy()? {
             // rendered["action"] = [{key: _clip(val) for key, val in action.items()}
             //                       for action in rendered.get("action", [])]

@@ -240,6 +240,12 @@
     transform: translate(0, 0) scale(1) !important;
 }
 
+/* While the model's picture of the page is taken (glow.js __AutoCuaBubbleAway).
+   Not in the transition above, so it goes and comes back at once. */
+.AutoCua-bubble-away {
+    visibility: hidden !important;
+}
+
 /* The window over the line, one line tall, at one of the bubble's five sizes
    (glow.js BOXES sets its width, at once). The line on show sits in it, the
    next one waits below it, out of sight. */

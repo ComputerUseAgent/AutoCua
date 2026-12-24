@@ -41,8 +41,8 @@ pub const META_PROVIDERS: [&str; 2] = ["openrouter", "google"];
 // The step's notes ride on a dedicated tool, called FIRST in every step,
 // while the action tools carry only their own fields. Quality mode: the
 // `reasoning` tool, {thinking, memory, next_goal} (thinking optional: a route
-// step omits it). Fast mode has no notes tool: a fast step is its action
-// calls alone.
+// step omits it). Fast mode: the `memory` tool, one text that says what the
+// last step did, what to carry on and the next goal.
 // ---------------------------------------------------------------------------
 
 /// The `reasoning` tool's fields (quality mode), in page terms: the verdict
@@ -78,13 +78,21 @@ pub fn claude_reasoning_fields() -> &'static Vec<(String, String)> {
     ])
 }
 
-// }
+/// The fast `memory` tool's one field: a single text in three labeled parts,
+/// what the last batch did, what a later step needs, and the next goal
+/// (<memory> in fast_system_prompt.md).
+pub fn main_memory_fields_fast() -> &'static Vec<(String, String)> {
+    static P: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    P.get_or_init(|| vec![
+        ("memory".to_string(), r#"Follow <memory>, all three parts, every step: "Did: <last batch> - <worked | failed at <call> | unclear>, <what the page shows>. Need later: <facts this page will not be there to give, exactly as shown | none>. Next goal: <first ..., then ..., then ...>. If <visible change> → <next move | think: <decision>>.""#.to_string()),
+    ])
+}
 
 /// Build one canonical tool def — name + parameters + description. All
 /// params are required unless named in `optional`, so the controller always
 /// sees every field of an action (the only optional one today is the
-/// `reasoning` tool's `thinking`, which a route step omits). `track` (the
-/// `reasoning` tool's own three fields) rides ahead of the action fields.
+/// `reasoning` tool's `thinking`, which a route step omits). `track` (a notes
+/// tool's own fields) rides ahead of the action fields.
 fn tool(name: &str, params: &[(&str, Value)], description: &str, track: &[(String, String)]) -> Value {
     tool_opt(name, params, description, track, &[])
 }
@@ -128,8 +136,8 @@ fn tool_opt(
 /// only additions are schema-required params the prompt text never named
 /// (click's `times`, input's `enter` false case), appended as extra rules.
 /// Built twice, each with NO per-call params (`track` stays empty) and a
-/// notes tool in front for quality mode (`main_reasoning_tool()`); fast mode
-/// has none.
+/// notes tool in front: quality mode `main_reasoning_tool()`, fast mode
+/// `main_memory_tool_fast()`.
 fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
     let mut tools: Vec<Value> = Vec::new();
     if let Some(t) = notes {
@@ -137,7 +145,7 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
     }
     tools.extend(vec![
         tool("new_tab", &[("value", json!({"type": "string"}))],
-             r#"Open a new browser tab. ALWAYS recommended when the current tab already holds task-relevant content - never hijack an occupied tab; check <all_tabs> first.
+             r#"Open a new browser tab. ALWAYS recommended when the current tab already holds task-relevant content - never hijack an occupied tab; check <all_tabs> first. The page you leave is out of your sight then: figures, names or dates on it that the task needs go to `scratchpad` first (more than a few: scrape and `index`).
   1. Format: new_tab {"value": "<url_or_empty>"} - keep value "" to open a blank tab when the destination url is unknown.
   2. Examples:
     1. new_tab {"value": "https://www.amazon.com"}
@@ -145,7 +153,7 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
   3. A page landing in a new tab is a NEW SURFACE: survey before routing deep (see <operating_rhythm>)."#, track),
 
         tool("switch_tab", &[("id", json!({"type": "integer"}))],
-             r#"Switch to a tab that is already open, making it current so the next scan and every following action land on it.
+             r#"Switch to a tab that is already open, making it current so the next scan and every following action land on it. The page you leave is out of your sight then: figures, names or dates on it that the task needs go to `scratchpad` first (more than a few: scrape and `index`).
   1. Format: switch_tab {"id": <n_from_all_tabs>}
   2. Example: switch_tab {"id": 2}
   3. `id` is the [n] from <all_tabs>, NOT an [id] from <element_tree>. They are separate numberings that both look like small integers.
@@ -209,8 +217,8 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
     2. ground_click {"x": 96, "y": 284, "text": "Total\n"} - click the cell and write Total in it; "\n" presses Enter, which is what keeps it in the cell
     3. ground_click {"x": 96, "y": 284, "text": "Name\tAge\nRavi\t31\n"} - "\t" presses Tab: one call fills a small table from that cell on (in Google Sheets and Excel, Enter goes back to the column it began in)
   4. The text is typed right after the click, where the click put the cursor, and nothing is cleared first: a selected cell is replaced by it, in a text field it is added at the cursor. Outside a table Tab leaves the field, as on a keyboard: for the next field of a form, not inside a message. Typing stops, and says where, when no text field follows.
-  5. A control that HAS an [id] is `click` and `input` first: an id is exact, a point is read by eye. The rule to refer to a target by `id` only is for those tools: coordinates are how this one and `ground_drag` aim.
-  6. <element_tree> does not show what happens on a canvas. The next input brings this screenshot back beside the new one: compare the two, and when the click landed beside the target, correct the point by how far it was off."#, track),
+  5. This tool is the LAST option. A control that HAS an [id] is `click` and `input` first: an id is exact, a point is read by eye. What one `run_script` type "action" can do on the page comes second: it is exact too. Only then this tool. The rule to refer to a target by `id` only is for those tools: coordinates are how this one and `ground_drag` aim.
+  6. <element_tree> does not show what happens on a canvas: check it on the next screenshot, and when the click landed beside the target, correct the point by how far it was off, once. After a second miss stop aiming and take another way."#, track),
 
         tool("ground_drag", &[
                 ("from_x", json!({"type": "integer"})),
@@ -222,12 +230,13 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
   1. Format: ground_drag {"from_x": <0-1000>, "from_y": <0-1000>, "to_x": <0-1000>, "to_y": <0-1000>}
   2. `from_x`, `from_y` is the point to hold: exactly ON the thing you grab (the card, the knob of a slider, the line of an edge). `to_x`, `to_y` is the location to release it at. Both are read off the current screenshot on the 0-1000 scale of `ground_click`, never in pixels.
   3. Examples:
-    1. ground_drag {"from_x": 259, "from_y": 199, "to_x": 358, "to_y": 199} - hold the right edge of a column's header, release it further right: the column is wider
+    1. ground_drag {"from_x": 259, "from_y": 199, "to_x": 358, "to_y": 199} - hold the knob of a slider, release it further right: its value is higher
     2. ground_drag {"from_x": 180, "from_y": 420, "to_x": 520, "to_y": 360} - hold a card, release it in another list
     3. ground_drag {"from_x": 96, "from_y": 284, "to_x": 330, "to_y": 460} - hold the first cell, release on the last: the whole block is selected
-  4. It is for everything that is moved, resized, reordered, drawn or selected by dragging, with an [id] or without: no other tool drags.
+    4. ground_drag {"from_x": 310, "from_y": 240, "to_x": 640, "to_y": 240} - hold a chart that lies on the table by its middle, release it on the empty space beside the table: both can be read again
+  4. It is the LAST option. No other tool drags, but most of what a drag does can be done exactly another way, and that way comes first: a `click` or an `input` on an [id], or one `run_script` type "action" through the page's own controls (a column's width in a sheet is set in its resize dialog, never by dragging its thin line). Drag only what nothing else moves: a chart, a card, a shape, a slider.
   5. For a straight move keep the other coordinate the same, as in example 1.
-  6. The next input brings this screenshot back beside the new one: compare the two. If nothing moved, the hold was beside the thing: an edge or a handle is only a few pixels wide, so aim at its exact middle and drag again."#, track),
+  6. Check it on the next screenshot. If nothing moved, the hold was beside the thing: an edge or a handle is only a few pixels wide. Aim at its exact middle and drag once more. After a second miss stop dragging and take another way: more drags only move the wrong things."#, track),
 
         tool("input", &[("id", json!({"type": "integer"})), ("value", json!({"type": "string"})), ("enter", json!({"type": "boolean"}))],
              r#"Clear the element, then type the value into it.
@@ -276,7 +285,7 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
                 ("value", json!({"type": "string"})),
              ],
              r#"Run JavaScript inside a tab's page. Two types, named in `type`. What the script RETURNS decides the type: page content the task will use, keep or report is a "scrape", however little of it; a receipt or a note on page structure is an "action".
-  "action" DOES something the ordinary tools cannot reach: put the cursor in a field, take away what covers a control, open a collapsed section, set a plain form value. It returns a receipt - what changed, true/false, a count - or, to plan a scrape, how the page is built: selectors, tag and attribute names, how many of a thing there are. Never content: text, numbers or records returned by an action come back bare - no screenshots to check them against, no `more` for the rest, no scraping skill - and are cut at 1000 characters.
+  "action" DOES something the ordinary tools cannot reach: put the cursor in a field, take away what covers a control, open a collapsed section, set a plain form value, write a whole table. It returns a receipt - what changed, true/false, a count - or, to plan a scrape, how the page is built: selectors, tag and attribute names, how many of a thing there are. Never content: text, numbers or records returned by an action come back bare - no screenshots to check them against, no `more` for the rest, no scraping skill - and are cut at 1000 characters.
   "scrape" READS the data the task needs out of the page - records, exact numbers, full text, table rows, a list of anything, even one value - as JSON, with your own selectors and fields, three screens at a time (`more` pages on). Every read of content is a scrape, however small.
   USE SPARINGLY: sites that watch for automation can notice page JavaScript and block the session. For actions the ordinary tools come first - `click`, `input`, `keyboard`, `scroll`, and <element_tree> to see what is there. Do each job in ONE call.
   1. Format: run_script {"id": <n_from_all_tabs>, "type": "<action|scrape>", "value": "<javascript>"}
@@ -284,6 +293,7 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
     1. run_script {"id": 1, "type": "action", "value": "const box = document.querySelector('#t-name-box'); box.focus(); box.select(); return box.value"} - put the cursor in a field and select what is already in it, so `keyboard` or `input` types over it instead of after it
     2. run_script {"id": 1, "type": "action", "value": "document.querySelector('.sticky-header, .overlay-backdrop')?.remove(); return 'cleared'"} - take away the banner or overlay sitting on top of the control you need to click
     3. run_script {"id": 1, "type": "action", "value": "const t = document.querySelector('table.results'); return {rows: t?.rows.length, cellClasses: [...(t?.rows[1]?.cells || [])].map(c => c.className)}"} - how a table is built, to write the scrape: counts, tags and class names, not the cell text
+    4. run_script {"id": 1, "type": "action", "value": "const rows = [['Plan', 'Price', 'Seats'], ['Basic', '$9', '1'], ['Team', '$29', '10']]; const html = '<table>' + rows.map((r, i) => '<tr>' + r.map(c => `<td style=\"border:1px solid #bbb;padding:6px 10px${i ? '' : ';background:#1f4e79;color:#fff;font-weight:bold'}\">${c}</td>`).join('') + '</tr>').join('') + '</table>'; const dt = new DataTransfer(); dt.setData('text/html', html); dt.setData('text/plain', rows.map(r => r.join('\\t')).join('\\n')); let at = document.activeElement; while (at.tagName === 'IFRAME') at = at.contentDocument.activeElement; const taken = !at.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})) || at.ownerDocument.execCommand('insertHTML', false, html); return {taken, rows: rows.length}"} - a whole table in one call, where the cursor is (as in Google Docs, a sheet, a mail): change only `rows` and the colours, keep the rest whole. It is a paste that carries its own data, so the editor builds a real table of it; where a page has no paste of its own, the `execCommand` at the end writes it. `taken` false means the cursor is in no editor
   3. type "scrape", examples:
     1. run_script {"id": 1, "type": "scrape", "value": "return [...document.querySelectorAll('shreddit-comment')].map(el => ({author: el.getAttribute('author'), upvotes: Number(el.getAttribute('score')), depth: Number(el.getAttribute('depth')), text: document.getElementById(el.getAttribute('thingid') + '-comment-rtjson-content')?.innerText.trim().slice(0, 400)}))"} - the comments of a Reddit thread on these screens: the exact count from the score attribute (the screen rounds it to "8.2K"), the depth (0 is a top-level comment), and each comment's own words from its own text element (its innerText repeats every reply under it)
     2. run_script {"id": 1, "type": "scrape", "value": "const num = c => Number((c?.innerText || '').replace(/\\[.*?\\]/g, '').replace(/\\D/g, '')) || null; return [...document.querySelectorAll('table.wikitable tr')].filter(tr => tr.querySelector('td')).map(tr => ({city: tr.children[0].innerText.replace(/\\[.*?\\]/g, '').trim(), country: tr.children[1]?.innerText.trim(), un_2025: num(tr.children[2])}))"} - the rows of a Wikipedia table on these screens: header rows left out, cells by position, footnote marks ("[14]") stripped, numbers as numbers
@@ -298,7 +308,7 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
     1. run_script {"id": 1, "type": "action", "value": "return [...document.querySelectorAll('.price')].map(e => e.innerText)"} - WRONG: the return value is content the task needs, so this is a scrape; as an action it comes back with no screenshots to check it against, no `more` for the rest and no skill, and is cut at the action cap
     2. run_script {"id": 1, "type": "scrape", "value": "document.body.innerText"} - WRONG: the whole page as one blob, past the limit and stripped of its structure; read the records the task needs, field by field
     3. run_script {"id": 1, "type": "scrape", "value": "document.querySelectorAll('shreddit-comment')"} - WRONG: DOM nodes are not data; map each record to the fields the task needs
-    4. run_script {"id": 1, "type": "action", "value": "el.dispatchEvent(new KeyboardEvent('keydown', {key: 'a'}))"} - WRONG: events made by script are untrusted and apps ignore them; press real keys with `keyboard`, type with `input`, click with `click`
+    4. run_script {"id": 1, "type": "action", "value": "el.dispatchEvent(new KeyboardEvent('keydown', {key: 'a'}))"} - WRONG: events made by script are untrusted and apps ignore them; press real keys with `keyboard`, type with `input`, click with `click` (the paste of action example 4 is the one exception)
   7. `id` is the [n] from <all_tabs>, NOT an [id] from <element_tree>, and it must be the tab you are working in - `switch_tab` to it first to work in another one.
   8. Return plain data - strings, numbers, arrays, objects. A single expression gives its value; code with statements produces nothing unless it says `return`, and `await` works there. A thrown error comes back as a failed action carrying its message. A script still running after 10 seconds is stopped. An action's result is a receipt or a structural note and is cut at 1000 characters; content comes back only from a scrape.
   9. What an action changes is REAL: DOM edits, form values and storage stay changed and the next <element_tree> shows them. But a value set by script is one the page was never told about, so an app may ignore it - confirm it took, and leave anything a person would do by hand to `click`, `keyboard` and `input`.
@@ -335,12 +345,14 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
   5. One fact per call, one line. If several things are confirmed in the same step, emit one separate `scratchpad` call for each - never batch them into one entry.
   6. The live file is rendered in your input as <scratchpad> once any entries exist - check it before recording, so entries never duplicate.
   7. Use for: milestones (small and large), metrics/numbers/final answers, important findings, exact urls of pages that matter.
-  8. Write `value` in Markdown - inline only (`**bold**`, backticks, links), never a line break."#, track),
+  8. Write `value` in Markdown - inline only (`**bold**`, backticks, links), never a line break.
+  9. The screenshot does not stay: once you act it is gone, and only a short text of it (`image_to_text`) is kept, which can leave a value out. So each number, name, date or price the task will need later is written here exactly as the page shows it BEFORE you leave that page, switch tab or tick its ToDo line."#, track),
 
         tool("todo_list", &[("value", json!({"type": "string"}))],
              r#"Write the ToDo: the parts of <user_request>, one line each, never the steps to reach them. Follow <todo_capability>.
   1. Format: todo_list {"value": "Objective: <goal>\n- [ ] <part>: <what the page will show when it holds>\n- [ ] <part>: <what the page will show when it holds>"}
   2. Example: todo_list {"value": "Objective: the cheapest iPhone 16 128GB on amazon.com, in the cart\n- [ ] an iPhone 16, not a Plus or Pro: the item's title says so\n- [ ] 128GB: the item's own page says 128GB\n- [ ] cheapest: no result that meets the other lines is cheaper\n- [ ] in the cart: the cart lists it"}
+     Something to build: todo_list {"value": "Objective: the prices of the three plans in the sheet, with a chart\n- [ ] the table: every plan and price reads in full, no name or header cut off\n- [ ] the chart: it stands on empty cells, the table and the chart both read in full"}
   3. Write it again only when the request changes or a part it implies comes to light; to re-word one line, use `rewrite_todo`."#, track),
 
         tool("update_todo", &[("value", json!({"type": "string"}))],
@@ -505,7 +517,23 @@ pub fn main_reasoning_tool() -> &'static Value {
              main_reasoning_fields(), REASONING_OPTIONAL))
 }
 
-// }
+/// The fast notes tool: `memory`, one text (main_memory_fields_fast).
+pub fn main_memory_tool_fast() -> &'static Value {
+    static T: OnceLock<Value> = OnceLock::new();
+    T.get_or_init(|| tool("memory", &[],
+             r#"Your one note for this step, and your context for the next one: the page is replaced and your thinking is not kept, so what this note leaves out is lost. It is a log entry, not an action: it has no result and nothing waits on it, so it NEVER ends a turn. Emit it FIRST, and in the SAME turn the batch that does its "Next goal". A turn holding only this call is wasted.
+- One text, three parts, all of them every step, in this order (see <memory>):
+  1. "Did:" what the last batch did, judged on its results and the CURRENT page: worked, failed at <call> (nothing after it was executed) or unclear (still loading), and what the page shows. First step: "task start".
+  2. "Need later:" the facts a later step needs and this page will not be there to give, exactly as shown: a value, a url, the state you leave behind, what was ruled out and why. Only what is new; "none" when nothing is.
+  3. "Next goal:" the batch you send in this turn, told as the sequence it runs in - first, then, then - with targets by NAME/ROLE (an [id] is new on every scan). "If ..." is the visible change that proves the whole batch; behind the "→" goes the move after it, or "think: <what to decide>".
+- Results only, never the reasoning behind them, and no longer than the facts need.
+- Not used on the `done` step: `done` is always the only call of its turn.
+- Format: memory {"memory": "Did: <last batch> - <worked | failed at <call> | unclear>, <what the page shows>. Need later: <facts | none>. Next goal: <first ..., then ..., then ...>. If <visible change> → <next move | think: <decision>>."}
+- Examples:
+  1. memory {"memory": "Did: set the sort - worked, it reads Price: Low to High and the list reordered. Need later: the iPhone 16 128GB is $799, the first that meets the lines. Next goal: first tick cheapest, then open it. If its page shows the iPhone 16 title → think: check 128GB and stock."}
+  2. memory {"memory": "Did: filled the contact form - failed at Phone, it returned an error and Continue was not executed. Need later: Phone takes digits only. Next goal: first fill Phone with 07700900123, then click Continue. If the payment page opens → think: survey it."}"#,
+             main_memory_fields_fast()))
+}
 
 /// Claude's notes tool (quality mode): `agent_memory` {memory, next_goal},
 /// both required: the two fields the browser agent's prompt names in <blocks>.
@@ -526,10 +554,37 @@ pub fn main_tools_quality() -> &'static Vec<Value> {
 
 pub fn main_tools_fast() -> &'static Vec<Value> {
     static T: OnceLock<Vec<Value>> = OnceLock::new();
-    // No notes tool in front: a fast step is its action calls alone. The ToDo
-    // tools are quality mode's, `rewrite_todo` included: fast_system_prompt.md
-    // describes that ToDo now (owner, 2026-12-21).
-    T.get_or_init(|| main_tools(&[], None))
+    // `memory` in front, then a batch of actions, as in quality mode (owner,
+    // 2026-12-23). The ToDo tools are quality mode's, `rewrite_todo` included.
+    T.get_or_init(|| with_fast_scratchpad(main_tools(&[], Some(main_memory_tool_fast()))))
+}
+
+/// Fast mode's own `scratchpad` text, after <scratchpad> in
+/// fast_system_prompt.md: a note has to earn its call and several facts go into
+/// one entry, where the other modes write every milestone, one fact a call.
+fn with_fast_scratchpad(tools: Vec<Value>) -> Vec<Value> {
+    tools
+        .into_iter()
+        .map(|t| match t.get("name").and_then(Value::as_str) {
+            Some("scratchpad") => tool("scratchpad", &[("value", json!({"type": "string"}))],
+             r#"Your durable note store: the milestones achieved, plus the critical information a later step needs and no later page will show again. Follow <scratchpad>.
+  1. Format: scratchpad {"value": "<one_line_verified_note>"}
+  2. Examples:
+    1. Milestone: scratchpad {"value": "**Milestone:** signed in to amazon.com - account menu shows the user name"}
+    2. Several facts, one entry: scratchpad {"value": "Results page: sort reads **Price: Low to High**; first result that meets the lines is the iPhone 16 128GB at **$799**"}
+    3. Greater milestone: scratchpad {"value": "**Done:** iPhone 16 128GB in the cart on amazon.com - the cart lists it at **$799**"}
+    4. Key fact: scratchpad {"value": "Product page: https://www.amazon.com/dp/B0DGHYDZR9 - iPhone 16 128GB"}
+    5. Answer: scratchpad {"value": "**Key metric:** Disney+ revenue (Q3 2025) = **$2.1B**"}
+    6. Correction: scratchpad {"value": "Site note: the Sort menu opens from the 'Sort by' button only - a click on its label does nothing"}
+  3. Every write is a call, so a note has to earn it. Worth a call: a value the next page will no longer show, the url of a page you must come back to, a belief about this site that was just corrected, a milestone a later step could not tell from the page in front of it (signed in, the item in the cart, a message sent). Not worth one: what the current tree still shows, or what the last calls in <agent_history> already say.
+  4. Only write after visual confirmation on the CURRENT page - never assume an action landed.
+  5. Write in the same turn the page shows it. Several facts confirmed together go into ONE entry, one line, never one call each.
+  6. The live file is rendered in your input as <scratchpad> once any entries exist - check it before recording, so entries never duplicate.
+  7. Write `value` in Markdown - inline only (`**bold**`, backticks, links), never a line break.
+  8. The screenshot does not stay: once you act it is gone, and only a short text of it (`image_to_text`) is kept, which can leave a value out. So each number, name, date or price the task will need later is written here exactly as the page shows it BEFORE you leave that page, switch tab or tick its ToDo line."#, &[]),
+            _ => t,
+        })
+        .collect()
 }
 
 /// The ToDo tools as they were before `rewrite_todo`, word for word. Scrape
@@ -599,15 +654,16 @@ const USER_TOOLS: [&str; 2] = ["user_choice", "ask_user"];
 
 /// Per-action defaults — guarantees route_action always receives every field
 /// of an action, even one the model left out. The notes tools (`reasoning`
-/// in quality mode, `agent_memory` on a Claude model) are listed so the
-/// parser accepts the call; the service pulls it out before routing, and the
-/// mode's name set decides which is offered. Fast mode has none.
+/// in quality mode, `agent_memory` on a Claude model, `memory` in fast mode)
+/// are listed so the parser accepts the call; the service pulls it out before
+/// routing, and the mode's name set decides which is offered.
 pub fn main_action_defaults() -> &'static Value {
     static D: OnceLock<Value> = OnceLock::new();
     D.get_or_init(|| {
         json!({
             "reasoning": {"thinking": "", "memory": "", "next_goal": ""},
             "agent_memory": {"memory": "", "next_goal": ""},
+            "memory": {"memory": ""},
             "new_tab": {"value": ""},
             "switch_tab": {"id": 0},
             "close_tab": {"id": 0},
@@ -839,7 +895,7 @@ fn coerce(value: &Value, default: &Value) -> Value {
 /// track): actions for route_action (tracking params STRIPPED), calls echoed
 /// back next request keyed by id, rejects for unknown/empty calls, track =
 /// the tracking params stitched from the step's calls (the `reasoning` call
-/// in quality mode; none in fast mode). `names` is the
+/// in quality mode, `memory` in fast mode). `names` is the
 /// registry this mode sends (main_tool_names / main_tool_names_fast).
 #[allow(clippy::type_complexity)]
 pub fn tool_calls_to_steps(
@@ -1043,9 +1099,9 @@ pub fn send_py(provider: &Py<PyAny>, messages: &[Value], model: &str, shots: &[S
         let reply = (|| -> PyResult<Value> {
             let messages = pythonize::pythonize(py, messages)?;
             // One image goes as the string every provider has always taken;
-            // several (the screenshot a point was aimed on, the page's own, the
-            // screens a scrape read covered) as a list of them (llm_provider
-            // screenshots()).
+            // several (earlier ones still without their text, the page's own,
+            // the screens a scrape read covered) as a list of them
+            // (llm_provider screenshots()).
             let shot: Option<Bound<'_, PyAny>> = match shots.len() {
                 0 => None,
                 1 => Some(pyo3::types::PyString::new(py, &shots[0]).into_any()),
@@ -1107,7 +1163,7 @@ pub struct LLMManager {
     /// Set once from the primary model.
     pub claude: bool,
     cli_fallback_model: Option<String>,
-    primary_model_info: Value,
+    pub primary_model_info: Value,
     /// The shared Python provider for this mode's tool list.
     provider_impl: Py<PyAny>,
     /// The same provider with the `dialog` tool in its list (dialog_tool), for a step
@@ -1472,6 +1528,29 @@ impl LLMManager {
         }
     }
 
+    /// Puts `name` in front of the model's in this manager's lines in the
+    /// terminal, so a second agent's calls are told apart from the run's.
+    pub fn sign(&self, name: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.display_name = format!("{name}, {}", state.display_name);
+    }
+
+    /// `text` as a message's content, marked as the end of what the provider
+    /// is to cache where it caches only up to a mark: Claude and GPT-6, each
+    /// in its own words. The others cache by themselves, or not at all, and
+    /// get the text as it is.
+    pub fn cached(&self, text: &str) -> Value {
+        let gpt_6 = self.state.lock().unwrap().model.contains("gpt-6");
+        match self.provider.as_str() {
+            "openai" | "openrouter" if gpt_6 => {
+                json!([{"type": "text", "text": text, "prompt_cache_breakpoint": {"mode": "explicit"}}])
+            }
+            "anthropic" | "aws" => json!([{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]),
+            "openrouter" if self.claude => json!([{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]),
+            _ => json!(text),
+        }
+    }
+
     pub fn async_tools(&self) -> bool {
         self.primary_model_info.get("async_tools").and_then(Value::as_bool).unwrap_or(false)
     }
@@ -1653,8 +1732,7 @@ pub fn _tool_calls_to_steps_debug<'py>(
         pythonize::depythonize(&tool_calls)?
     };
     let fast = speed.as_deref() == Some("fast");
-    // Fast carries no notes fields: it has no notes tool.
-    let track_params: &[(String, String)] = if fast { &[] } else { main_reasoning_fields() };
+    let track_params = if fast { main_memory_fields_fast() } else { main_reasoning_fields() };
     let names = if fast { main_tool_names_fast() } else { main_tool_names() };
     let (actions, calls, rejects, track) = tool_calls_to_steps(&calls_val, track_params, names);
     let track_map: Map<String, Value> =

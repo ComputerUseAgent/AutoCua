@@ -11,8 +11,9 @@
    AutoCua_CSS undefined.
 
    Everything it adds is one fixed, pointer-events:none container that takes
-   part in no layout, so the page underneath is untouched and the scanner sees
-   the same tree with the overlay present or absent. */
+   part in no layout, so the page underneath is untouched, and both scanners
+   leave it out by its data-AutoCua mark: the tree is the same with the overlay
+   present or absent. */
 
 (function () {
   // TOP FRAME ONLY. Page.addScriptToEvaluateOnNewDocument runs this at the
@@ -513,6 +514,7 @@
       .filter(function (w) { return w.length > 0; });
     if (!words.length) { bubbleHide(); return false; }
     if (dismissed) { words.length = 0; return false; }   // the run already ended
+    bubble.classList.remove('AutoCua-bubble-away');
     sayNext();
     return true;
   };
@@ -520,6 +522,15 @@
   window.__AutoCuaSayStop = function () {
     bubbleHide();
     return true;
+  };
+
+  // Off the page (true) while the model's picture of it is taken, and back (false)
+  // right after: the words are the agent's own, and in the picture they read as the
+  // page's (one model tried to delete them and emptied the document). Answers
+  // whether there is a bubble. The next thought brings it back too.
+  window.__AutoCuaBubbleAway = function (away) {
+    bubble.classList.toggle('AutoCua-bubble-away', !!away);
+    return bubble.classList.contains('AutoCua-bubble-on');
   };
 
   // The run is over: fade the arrow out and keep it out.
