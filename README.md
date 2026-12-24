@@ -1307,6 +1307,7 @@ agent: computer use on macOS, Windows and Linux, the iPhone and Android agents, 
 > and returns its report. Expect that step to take minutes rather than seconds.
 > Set `SPECSTREAM_API_KEY` in `.env` or Settings to route those `web` calls through [SpecStream](https://specstream.ai) (`GET https://api.specstream.ai/v1/web-search`) instead.
 > Or set `SOFYA_API_KEY` to route them through [Sofya](https://sofya.co) (`POST https://sofya.co/v1/search`). With both keys set, SpecStream is used.
+> Or set `SEARCHAPI_API_KEY` to route them through [SearchApi](https://www.searchapi.io) (`GET https://www.searchapi.io/api/v1/search`, Google results). It is used when neither of the other two keys is set.
 
 ---
 

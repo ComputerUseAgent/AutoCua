@@ -38,7 +38,8 @@ document.addEventListener('DOMContentLoaded', () => {
         hcompany: null,
         ollama: null,
         specstream: null,
-        sofya: null
+        sofya: null,
+        searchapi: null
     };
 
 

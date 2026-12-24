@@ -2328,6 +2328,7 @@ pub mod universal_tool {
         pub mod groq_search;
         pub mod openrouter;
         pub mod perplexity_search;
+        pub mod searchapi_search;
         pub mod sofya_search;
         pub mod specstream_search;
 

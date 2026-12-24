@@ -5,10 +5,11 @@
 //! (crate::universal_tool::web::service::WebService). It routes a query to
 //! the agent's own provider. The searches sit beside this file, one file
 //! each (anthropic.rs, chatgpt.rs, google_search.rs, groq_search.rs,
-//! openrouter.rs, perplexity_search.rs, sofya_search.rs,
-//! specstream_search.rs), with web.md, their system prompt; the providers
-//! with no web-search API go to SpecStream when SPECSTREAM_API_KEY is set,
-//! to Sofya when SOFYA_API_KEY is set, or to the headless browser agent
+//! openrouter.rs, perplexity_search.rs, searchapi_search.rs,
+//! sofya_search.rs, specstream_search.rs), with web.md, their system
+//! prompt; the providers with no web-search API go to SpecStream when
+//! SPECSTREAM_API_KEY is set, to Sofya when SOFYA_API_KEY is set, to
+//! SearchApi when SEARCHAPI_API_KEY is set, or to the headless browser agent
 //! instead (web_agent.rs). Either way the answer is the text
 //! `{\ntool: web,\nstatus: ...}`, which the controller reports as the tool's
 //! result.
@@ -42,14 +43,15 @@ use super::google_search::web_search as google_web_search;
 use super::groq_search::web_search as groq_web_search;
 use super::openrouter::web_search as openrouter_web_search;
 use super::perplexity_search::web_search as perplexity_web_search;
+use super::searchapi_search::web_search as searchapi_web_search;
 use super::sofya_search::web_search as sofya_web_search;
 use super::specstream_search::web_search as specstream_web_search;
 use super::web_agent::{web_search as web_agent_web_search, Failure};
 
 /// Providers with no native web-search API: the query goes to SpecStream
-/// when SPECSTREAM_API_KEY is set, to Sofya when only SOFYA_API_KEY is, or
-/// to the browser agent on the same provider+model otherwise (see
-/// web_agent.rs). Explicit membership, not a
+/// when SPECSTREAM_API_KEY is set, else to Sofya when SOFYA_API_KEY is, else
+/// to SearchApi when SEARCHAPI_API_KEY is, or to the browser agent on the
+/// same provider+model otherwise (see web_agent.rs). Explicit membership, not a
 /// catch-all: a typo'd provider must still fail fast below.
 const BROWSER_FALLBACK_PROVIDERS: [&str; 6] = ["together", "cerebras", "requesty", "aws", "hcompany", "ollama"];
 
@@ -372,9 +374,15 @@ impl WebService {
         let specstream_key = if is_fallback_provider { find_search_key(py, "SPECSTREAM_API_KEY")? } else { None };
         // SpecStream's key comes first, so a setup that has it searches as before.
         let sofya_key = if is_fallback_provider && specstream_key.is_none() { find_search_key(py, "SOFYA_API_KEY")? } else { None };
+        // SearchApi's comes last of the three, for the same reason.
+        let searchapi_key = if is_fallback_provider && specstream_key.is_none() && sofya_key.is_none() {
+            find_search_key(py, "SEARCHAPI_API_KEY")?
+        } else {
+            None
+        };
         // Single attempt: a browse run is minutes long, and the browser
         // agent's own LLM manager already retries each call.
-        if is_fallback_provider && specstream_key.is_none() && sofya_key.is_none() {
+        if is_fallback_provider && specstream_key.is_none() && sofya_key.is_none() && searchapi_key.is_none() {
             return self.search_via_web_agent(py, query);
         }
 
@@ -387,6 +395,8 @@ impl WebService {
                     specstream_web_search(py, query, PyString::new(py, specstream_key).as_any())?
                 } else if let Some(sofya_key) = sofya_key.as_deref() {
                     sofya_web_search(py, query, PyString::new(py, sofya_key).as_any())?
+                } else if let Some(searchapi_key) = searchapi_key.as_deref() {
+                    searchapi_web_search(py, query, PyString::new(py, searchapi_key).as_any())?
                 } else {
                     match name {
                         Some("openrouter") => openrouter_web_search(py, query, self.model.bind(py), key)?,
@@ -405,6 +415,7 @@ impl WebService {
                         Some("perplexity") => perplexity_web_search(py, query, key)?, // Perplexity uses Sonar with native web search
                         Some("specstream") => specstream_web_search(py, query, key)?,
                         Some("sofya") => sofya_web_search(py, query, key)?,
+                        Some("searchapi") => searchapi_web_search(py, query, key)?,
                         _ => fill(py, "Unsupported provider: {}", (self.provider.bind(py),))?,
                     }
                 };
