@@ -37,19 +37,18 @@ echo ============================================
 echo.
 
 :: --- 3. Sanity-check repo layout ---
-:: Required: autocua.py, requirements_windows.txt.
+:: Required: requirements_windows.txt. A missing autocua.py is downloaded at
+:: the end of this script.
 :: The Interception driver is neither vendored nor installed here - the end of
 :: this script says how to add it yourself (see THIRD_PARTY_NOTICES.md).
 :: Optional (proprietary): AutoCua\windows - skipped if absent.
 set "MISSING="
-if not exist "autocua.py" set "MISSING=autocua.py"
 if not exist "requirements_windows.txt" set "MISSING=requirements_windows.txt"
 
 if defined MISSING (
     echo [ERROR] Required file not found: %MISSING%
     echo.
     echo Are you running this from the repo root? Expected layout:
-    echo   ^<repo^>\autocua.py
     echo   ^<repo^>\requirements_windows.txt
     echo.
     pause
@@ -443,6 +442,39 @@ echo [i] In a few cases, like Windows UAC prompts, AutoCua needs the
 echo     Interception driver for full control. This setup does not install
 echo     it, and everything else works without it. If you want it, see
 echo     README.md, "Answering UAC prompts on Windows".
+
+:: --- 10. The two files you start with ---
+:: autocua.py is what you run, agent_capabilities.md lists every setting it
+:: takes. A file that is already here is kept, your edits too. A missing one
+:: comes from the repo; when that fails (no internet), the terminal says what
+:: to paste.
+for %%f in (autocua.py agent_capabilities.md) do if not exist "%%f" (
+    powershell -NoProfile -Command ^
+      "$ErrorActionPreference='Stop';" ^
+      "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;" ^
+      "Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/ComputerUseAgent/AutoCua/main/%%f' -OutFile '%%f.part' -UseBasicParsing" >nul 2>&1
+    if !errorlevel! equ 0 move /y "%%f.part" "%%f" >nul
+    del /f /q "%%f.part" >nul 2>&1
+    if exist "%%f" (
+        echo [OK] Downloaded %%f
+    ) else if "%%f"=="autocua.py" (
+        echo [ERROR] Could not download %%f.
+        echo [i] Make a file named %%f in !CD! and paste this into it:
+        echo.
+        echo from dotenv import load_dotenv
+        echo.
+        echo from AutoCua.agent_launcher import run_agent
+        echo.
+        echo load_dotenv(^)
+        echo.
+        echo run_agent(ui=True^)
+        echo.
+    ) else (
+        echo [i] Could not download %%f. Read it at
+        echo     https://github.com/ComputerUseAgent/AutoCua/blob/main/%%f
+    )
+)
+
 echo.
 echo ============================================
 echo   Setup complete

@@ -459,14 +459,49 @@ else
 fi
 
 # -----------------------------------------------------------------------------
+# The two files you start with
+# -----------------------------------------------------------------------------
+# autocua.py is what you run, agent_capabilities.md lists every setting it
+# takes. A file that is already here is kept, your edits too. A missing one
+# comes from the repo; when that fails (no internet), the terminal says what
+# to paste.
+start_files() {
+    local f repo="ComputerUseAgent/AutoCua"
+    for f in autocua.py agent_capabilities.md; do
+        [ -f "$f" ] && continue
+        if fetch "https://raw.githubusercontent.com/$repo/main/$f" "$f.part" 2>/dev/null && mv "$f.part" "$f"; then
+            print_ok "Downloaded $f"
+        elif [ "$f" = "autocua.py" ]; then
+            print_error "Could not download $f."
+            print_info  "Make a file named $f in $PWD and paste this into it:"
+            cat <<'PY'
+
+from dotenv import load_dotenv
+
+from AutoCua.agent_launcher import run_agent
+
+load_dotenv()
+
+run_agent(ui=True)
+
+PY
+        else
+            print_info "Could not download $f. Read it at https://github.com/$repo/blob/main/$f"
+        fi
+        rm -f "$f.part"
+    done
+}
+
+# -----------------------------------------------------------------------------
 # Done
 # -----------------------------------------------------------------------------
 print_step "SETUP COMPLETE"
 print_ok "Dependencies installed into $VENV_DIR/"
+start_files
 printf "\n"
 print_info "Next steps:"
 printf "    source %s/bin/activate\n" "$VENV_DIR"
-[ -f "autocua.py" ] && printf "    python autocua.py                           # open the app\n"
+printf "    python autocua.py                           # open the app\n"
 printf "\n"
 print_info "Self-checks for computer use (optional):"
 printf "    python -m AutoCua.linux.tree.test 0           # scan the focused window\n"
