@@ -126,6 +126,11 @@ const LEGACY_DIR_PREFIX: &str = "chat_";
 const MAIN_BRIDGE_GOAL: &str =
     "Previous run concluded. Awaiting the user's next request; resume from this point.";
 
+/// The calls whose whole content is the notes: `reasoning`, Claude's
+/// `agent_memory`, fast mode's `memory`, and `notes`, its name in older saves.
+/// The log shows their fields above `action` and never lists the call there.
+const NOTE_CALLS: [&str; 4] = ["reasoning", "agent_memory", "memory", "notes"];
+
 /// The first line of memory_log.txt.
 const MEMORY_LOG_TITLE: &str =
     "=== AGENT MEMORY \u{2014} exact payload sent to the model (true snapshot) ===";
@@ -1508,7 +1513,9 @@ fn stripped(x: Bound<'_, PyAny>) -> PyResult<String> {
 }
 
 /// _render_tool_calls: a native assistant turn's tool_calls, readable. The
-/// notes are shown when the turn has them: Fast has its `memory` call alone.
+/// notes are shown when the turn has them: Fast has its `memory` call alone,
+/// Claude's `agent_memory` call has memory and next_goal, no thinking. The
+/// notes call itself (NOTE_CALLS) is not listed under action.
 /// `seen` is what a browser step's screenshot showed, which comes first.
 fn render_tool_calls(calls: &Bound<'_, PyAny>, seen: &str, coder: bool) -> PyResult<String> {
     if coder {
@@ -1516,7 +1523,7 @@ fn render_tool_calls(calls: &Bound<'_, PyAny>, seen: &str, coder: bool) -> PyRes
     }
     let py = calls.py();
     let (mut thinking, mut memory, mut next_goal) = (String::new(), String::new(), String::new());
-    let (mut noted, mut fast) = (false, false);
+    let (mut noted, mut fast, mut claude) = (false, false, false);
     let actions = PyList::empty(py);
     for tc in or_list(calls.clone())?.try_iter()? {
         let tc = tc?;
@@ -1542,8 +1549,10 @@ fn render_tool_calls(calls: &Bound<'_, PyAny>, seen: &str, coder: bool) -> PyRes
             next_goal = step_next_goal;
         }
         let name = or_str(get(&function, "name")?)?;
-        if name.eq("memory")? {
-            fast = true; // the call is its note, shown above the actions
+        if PyTuple::new(py, NOTE_CALLS)?.contains(&name)? {
+            // Its whole content is the note fields, shown above the actions.
+            fast |= name.eq("memory")? || name.eq("notes")?;
+            claude |= name.eq("agent_memory")?;
             continue;
         }
         actions.append(action_of(&name, &args)?)?;
@@ -1553,7 +1562,7 @@ fn render_tool_calls(calls: &Bound<'_, PyAny>, seen: &str, coder: bool) -> PyRes
         rendered.set_item(IMAGE_TEXT, seen)?;
     }
     if noted {
-        if !fast || !thinking.is_empty() {
+        if !(fast || claude) || !thinking.is_empty() {
             rendered.set_item("thinking", if thinking.is_empty() { "skipped" } else { thinking.as_str() })?;
         }
         if !memory.is_empty() {
@@ -1569,6 +1578,9 @@ fn render_tool_calls(calls: &Bound<'_, PyAny>, seen: &str, coder: bool) -> PyRes
 
 /// _render_coder_calls: a Rust coder turn, its insight ({kind, content}), its
 /// next_goal and its other calls as `action`, each only when the turn has it.
+/// Its notes calls are never listed under action, a second one of a turn
+/// included. An older save's `reasoning` or `agent_memory` turn is shown as
+/// the other agents' are.
 fn render_coder_calls(calls: &Bound<'_, PyAny>) -> PyResult<String> {
     let py = calls.py();
     let mut insight: Option<Bound<'_, PyDict>> = None;
@@ -1576,13 +1588,20 @@ fn render_coder_calls(calls: &Bound<'_, PyAny>) -> PyResult<String> {
     let actions = PyList::empty(py);
     for tc in or_list(calls.clone())?.try_iter()? {
         let (name, args) = call_name_args(&tc?)?;
-        if name.eq("insight")? && insight.is_none() {
-            let note = PyDict::new(py);
-            note.set_item("kind", get_or(&args, "kind", "")?)?;
-            note.set_item("content", get_or(&args, "content", "")?)?;
-            insight = Some(note);
-        } else if name.eq("next_goal")? && next_goal.is_empty() {
-            next_goal = stripped(get_or(&args, "value", "")?)?;
+        if name.eq("reasoning")? || name.eq("agent_memory")? {
+            return render_tool_calls(calls, "", false);
+        }
+        if name.eq("insight")? {
+            if insight.is_none() {
+                let note = PyDict::new(py);
+                note.set_item("kind", get_or(&args, "kind", "")?)?;
+                note.set_item("content", get_or(&args, "content", "")?)?;
+                insight = Some(note);
+            }
+        } else if name.eq("next_goal")? {
+            if next_goal.is_empty() {
+                next_goal = stripped(get_or(&args, "value", "")?)?;
+            }
         } else {
             actions.append(action_of(&name, &args)?)?;
         }
@@ -1857,9 +1876,10 @@ fn render_messages(
             continue;
         }
         let calls = get(&m, "tool_calls")?;
-        if coder && role == "ASSISTANT" {
+        // A notes call is shown as fields, so its bare `ok` is left out too.
+        if role == "ASSISTANT" {
             let ids = PySet::empty(py)?;
-            let kinds = PyTuple::new(py, ["insight", "next_goal"])?;
+            let kinds = PyTuple::new(py, [&NOTE_CALLS[..], &["insight", "next_goal"]].concat())?;
             for tc in or_list(calls.clone())?.try_iter()? {
                 let tc = tc?;
                 let (name, _) = call_name_args(&tc)?;
@@ -1869,8 +1889,7 @@ fn render_messages(
             }
             note_ids = ids;
         }
-        if coder
-            && role == "TOOL"
+        if role == "TOOL"
             && note_ids.contains(get(&m, "tool_call_id")?)?
             && py_strip(&content) == "ok"
         {

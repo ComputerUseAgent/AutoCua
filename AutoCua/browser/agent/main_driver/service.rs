@@ -2082,21 +2082,24 @@ impl AgentService {
         // Display payload — the four-block view the terminal print, the
         // frontend text stream and the tool-icon chain read.
         let mut display = Map::new();
+        // A turn without its notes call (`done`) shows no empty fields.
+        let noted = track.values().any(truthy);
         if let Some(t) = track.get("thinking") {
             let value = if truthy(t) {
                 t.clone()
-            } else if !resp_text.is_empty() {
+            } else if !resp_text.is_empty() || !noted {
                 Value::String(resp_text.clone())
             } else {
                 Value::String(view::SKIPPED_THINKING.to_string())
             };
-            display.insert("thinking".into(), value);
+            if truthy(&value) {
+                display.insert("thinking".into(), value);
+            }
         }
-        // Fast: a turn without its `memory` call (`done`) shows no empty line.
-        if let Some(m) = track.get("memory").filter(|m| !fast || truthy(m)) {
+        if let Some(m) = track.get("memory").filter(|_| noted) {
             display.insert("memory".into(), m.clone());
         }
-        if let Some(g) = track.get("next_goal") {
+        if let Some(g) = track.get("next_goal").filter(|_| noted) {
             display.insert("next_goal".into(), g.clone());
         }
         display.insert("action".into(), Value::Array(actions_val.clone()));
