@@ -601,13 +601,10 @@ Settings → API Keys is used too, after `.env`.
 
 ## How the `web` tool works on Together
 
-Together has no native web search. When `SPECSTREAM_API_KEY` is set in `.env` or
-Settings -> API Keys, the `web` tool queries SpecStream's Search API
-(`https://api.specstream.ai/v1/web-search`) directly (`AutoCua/universal_tool/web/specstream_search.rs`).
-When only `SOFYA_API_KEY` is set, it queries Sofya's Search API
-(`https://sofya.co/v1/search`) the same way (`AutoCua/universal_tool/web/sofya_search.rs`).
-When only `SEARCHAPI_API_KEY` is set, it queries SearchApi
-(`https://www.searchapi.io/api/v1/search`) the same way (`AutoCua/universal_tool/web/searchapi_search.rs`).
+Together has no native web search. When the key of a search service is set in
+`.env` or Settings -> API Keys, the `web` tool asks that service: SpecStream
+(`SPECSTREAM_API_KEY`), Sofya (`SOFYA_API_KEY`) or SearchApi
+(`SEARCHAPI_API_KEY`), the first one in this order that has a key.
 Otherwise, when an agent calls the `web` tool with `provider="together"`, the
 query is handed to the **browser agent** (`AutoCua/browser`) running **headless on
 the same model**, and its final `done` report comes back as the web result. Expect
@@ -2524,9 +2521,9 @@ agent: computer use on macOS, Windows and Linux, the iPhone and Android agents, 
 > Together AI, Cerebras, Requesty, AWS Bedrock, H Company and Ollama have no native web search. Under any of them the `web` tool hands the query to the
 > browser agent running headless on its own dedicated port and profile, capped at 15 minutes,
 > and returns its report. Expect that step to take minutes rather than seconds.
-> Set `SPECSTREAM_API_KEY` in `.env` or Settings to route those `web` calls through [SpecStream](https://specstream.ai) (`GET https://api.specstream.ai/v1/web-search`) instead.
-> Or set `SOFYA_API_KEY` to route them through [Sofya](https://sofya.co) (`POST https://sofya.co/v1/search`). With both keys set, SpecStream is used.
-> Or set `SEARCHAPI_API_KEY` to route them through [SearchApi](https://www.searchapi.io) (`GET https://www.searchapi.io/api/v1/search`, Google results). It is used when neither of the other two keys is set.
+> Set the key of a search service in `.env` or Settings to send those `web` calls there instead: [SpecStream](https://specstream.ai) (`SPECSTREAM_API_KEY`), [Sofya](https://sofya.co) (`SOFYA_API_KEY`) or [SearchApi](https://www.searchapi.io) (`SEARCHAPI_API_KEY`). With several keys set, the first one in this order is used.
+>
+> **Add your own search service:** it is one block in one file, [AutoCua/llm_provider/custom_search_provider/service.rs](AutoCua/llm_provider/custom_search_provider/service.rs). Its key row in Settings, the request and the errors come from that block.
 
 ---
 

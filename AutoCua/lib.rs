@@ -2115,6 +2115,11 @@ pub mod llm_provider {
         pub mod service;
         pub mod view;
     }
+    /// The web search services someone can add a key for, for the `web` tool
+    /// (universal_tool/web): all of them in one file. Not an LLM provider.
+    pub mod custom_search_provider {
+        pub mod service;
+    }
     /// The Google provider (Gemini, through AI Studio or Vertex AI): its
     /// models' table (view.rs) and the provider class that sends the
     /// requests (service.rs).
@@ -2328,13 +2333,12 @@ pub mod universal_tool {
         pub mod groq_search;
         pub mod openrouter;
         pub mod perplexity_search;
-        pub mod searchapi_search;
-        pub mod sofya_search;
-        pub mod specstream_search;
 
-        /// Fills AutoCua.agent_native.web: the WebService class.
+        /// Fills AutoCua.agent_native.web: the WebService class, and the list
+        /// of the search services for Settings.
         pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
             m.add_class::<service::WebService>()?;
+            m.add_function(wrap_pyfunction!(crate::llm_provider::custom_search_provider::service::search_services, m)?)?;
             Ok(())
         }
     }
