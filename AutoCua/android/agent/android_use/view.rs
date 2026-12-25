@@ -273,10 +273,10 @@ pub const REASONING_RESULT: &str = "ok";
 ///
 /// A param the step's MODE never carried is omitted entirely rather than
 /// rendered blank: fast mode has no `thinking`, and printing an empty one
-/// would read as a dropped block. A turn with no calls at all (a compression
-/// handoff, the no-tool-called repair turn) keeps all three so its prose
-/// still has somewhere to land. What its screenshot showed comes first, as
-/// "image_to_text" (image_to_text/service.rs); such a turn is fast mode's.
+/// would read as a dropped block; Claude's `agent_memory` has none either. A
+/// turn with no calls at all (a compression handoff, the no-tool-called
+/// repair turn) shows its prose as `thinking`. What its screenshot showed
+/// comes first, as "image_to_text" (image_to_text/service.rs).
 /// Returned as a Value; snapshot_turn() renders it with indent=2.
 pub fn snapshot_value(text: &str, calls: &Value) -> Value {
     let (seen, text) = text_parts(text);
@@ -311,15 +311,15 @@ pub fn snapshot_value(text: &str, calls: &Value) -> Value {
         // `agent_memory` is Claude's notes tool, `memory` fast mode's, and
         // `notes` its name in older saves.
         let is_note = matches!(name, "reasoning" | "agent_memory" | "memory" | "notes");
-        if name == "reasoning" || name == "agent_memory" {
+        if name == "reasoning" {
             // The `reasoning` call carries all three by contract; an omitted
             // `thinking` is a route step and must still render (as "skipped").
-            // Claude's `agent_memory` renders the same way: its thinking slot
-            // carries the model's own prose when there is any, else "skipped".
             // Fast mode's `memory` call carries `memory` alone (`next_goal` in
             // older saves), which the loop below picks up, so its turns keep
             // omitting `thinking`.
             present.extend(KEYS);
+        } else if name == "agent_memory" {
+            present.extend(&KEYS[1..]); // Claude has no thinking, only these two
         }
         // Pop UNCONDITIONALLY, then keep the first non-empty value: later
         // calls carry "" and must not render as bogus action fields.
@@ -349,7 +349,7 @@ pub fn snapshot_value(text: &str, calls: &Value) -> Value {
         actions.push(Value::Object(action));
     }
     if list.is_empty() {
-        present.extend(if seen.is_empty() { &KEYS[..] } else { &KEYS[..1] });
+        present.insert(KEYS[0]);
     }
     let mut rendered = Map::new();
     if !seen.is_empty() {

@@ -937,10 +937,16 @@ impl AgentService {
         }
 
         // The second agent, which turns each step's screenshot into text
-        // (image_to_text). A run goes on without it when it cannot be built.
+        // (image_to_text): in fast mode only, quality mode's own `memory` keeps
+        // what a page showed (owner, 2026-12-24). A run goes on without it when
+        // it cannot be built.
         let main = llm_manager.get();
         let key = main.runtime_api_key.clone();
-        let images = ImageToText::beside(py, Shows::Page, &main.provider, &main.model_short_name, key);
+        let images = if speed_final == "fast" {
+            ImageToText::beside(py, Shows::Page, &main.provider, &main.model_short_name, key)
+        } else {
+            None
+        };
         let chat = ask_callback.is_some();
 
         // Controller — pure Rust in the same crate, driving the same scanner.
@@ -2076,21 +2082,24 @@ impl AgentService {
         // Display payload — the four-block view the terminal print, the
         // frontend text stream and the tool-icon chain read.
         let mut display = Map::new();
+        // A turn without its notes call (`done`) shows no empty fields.
+        let noted = track.values().any(truthy);
         if let Some(t) = track.get("thinking") {
             let value = if truthy(t) {
                 t.clone()
-            } else if !resp_text.is_empty() {
+            } else if !resp_text.is_empty() || !noted {
                 Value::String(resp_text.clone())
             } else {
                 Value::String(view::SKIPPED_THINKING.to_string())
             };
-            display.insert("thinking".into(), value);
+            if truthy(&value) {
+                display.insert("thinking".into(), value);
+            }
         }
-        // Fast: a turn without its `memory` call (`done`) shows no empty line.
-        if let Some(m) = track.get("memory").filter(|m| !fast || truthy(m)) {
+        if let Some(m) = track.get("memory").filter(|_| noted) {
             display.insert("memory".into(), m.clone());
         }
-        if let Some(g) = track.get("next_goal") {
+        if let Some(g) = track.get("next_goal").filter(|_| noted) {
             display.insert("next_goal".into(), g.clone());
         }
         display.insert("action".into(), Value::Array(actions_val.clone()));

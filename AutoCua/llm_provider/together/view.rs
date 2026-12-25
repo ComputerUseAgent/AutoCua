@@ -59,20 +59,22 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("thinkingmachines/Inkling")),
         ("vision", Flag(true)),
         ("display_name", Text("Inkling")),
+        ("max_tokens", Number(32768)),
     ]),
     ("muse-glimmer-30b", &[
         ("api_name", Text("meta-models/Muse-Glimmer-30B")),
         ("vision", Flag(true)),
         ("display_name", Text("Muse Glimmer 30B")),
         // 131,072-token context, and Together rejects input + max_tokens
-        // over it. The coder compresses its memory at 110,000, so its cap
-        // stays at 10,000 here (32,768 would fail every step past 98,304).
-        ("coder_max_tokens", Number(10000)),
+        // over it. An agent compresses its memory at 110,000, so this stays
+        // at 10,000 (32,768 would fail every step past 98,304).
+        ("max_tokens", Number(10000)),
     ]),
     ("minimax-m3", &[
         ("api_name", Text("MiniMaxAI/MiniMax-M3")),
         ("vision", Flag(true)),
         ("display_name", Text("MiniMax M3")),
+        ("max_tokens", Number(32768)),
     ]),
 ];
 

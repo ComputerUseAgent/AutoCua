@@ -39,6 +39,7 @@ enum Value {
     Text(&'static str),
     Flag(bool),
     Number(i64),
+    #[allow(dead_code)] // no entry uses it now
     Map(&'static [(&'static str, Value)]),
 }
 
@@ -52,18 +53,19 @@ use Value::{Flag, Map, Number, Text};
 // in .env, DEFAULT_REGION when unset) and AWS serves it from whichever region
 // has capacity.
 //
-// Request settings, probed against Bedrock in eu-west-2 on 2026-10-05:
-//   effort            Claude: output_config.effort. Adaptive thinking is NOT
-//                     sent: with it, Opus 4.7 answered a tool_choice "auto"
-//                     request with an empty turn 3 times in 3; without it,
-//                     every call worked. The coder (cli_agent) does get
-//                     it, through each Claude entry's coder_thinking,
-//                     coder_effort and coder_tool_choice auto (a forced
-//                     call skips thinking): 14 live coder runs on
-//                     2026-11-07 (Opus 4.7, Opus 4.6, Sonnet 4.6, multi-
-//                     step file and bug-fix tasks) thought and finished
-//                     with no empty turn, and Converse took 32768 output
-//                     tokens with thinking, non-streamed.
+// Request settings. Kimi K3's and Grok 4.7's were probed against Bedrock in
+// eu-west-2 on 2026-10-05. Claude's come from AWS's documentation (the three
+// model cards, "Adaptive thinking" and "Preserved thinking", read
+// 2026-12-24): there was no key to probe them with.
+//   effort            Claude: output_config.effort.
+//   thinking          Claude: not in the table, llm_manager.rs's write_level
+//                     adds it. Adaptive at every level; disabled at "off",
+//                     which only Haiku 5.5 takes (Opus 5.6 and Sonnet 5.6
+//                     always think). The answer's thinking blocks are dropped
+//                     and none goes back, which AWS allows.
+//   tool_choice       Claude: auto. Opus 5.6 and Sonnet 5.6 take no forced
+//                     call, and Haiku 5.5 does not think with one (measured
+//                     on anthropic/).
 //   reasoning_config  Kimi K3 and Grok 4.7: their reasoning level. Kimi's
 //                     default is `max` and Grok's is `high`, so leaving it out
 //                     is the expensive choice.
@@ -71,15 +73,19 @@ use Value::{Flag, Map, Number, Text};
 //                     the turn the agent loop marks with cache_control. Kimi K3
 //                     rejects cachePoint with a 400 (it caches on its own) and
 //                     Grok 4.7 with a 403.
-//   max_tokens        Output cap: 10000 on every model, far under what Bedrock
-//                     allows (Opus 4.7 and 4.6: 128K, Sonnet 4.6: 64K, per
-//                     the AWS model cards on 2026-10-06; Kimi K3 and Grok 4.7
-//                     state no lower limit). Kimi K3 and Grok 4.7 always
-//                     reason, and their reasoning tokens count against it,
-//                     as on openrouter/. The coder gets out_cap's 32768
-//                     instead.
+//   max_tokens        How long one answer may be, its reasoning included, for
+//                     every agent and the coder. 32768, far under what Bedrock
+//                     allows (Claude: 128K; Kimi K3 and Grok 4.7 state no lower
+//                     limit): it takes the whole number from the account's
+//                     tokens a minute before it answers.
 // No sampling knob is sent to any of them: Kimi K3 and Grok 4.7 reject
-// temperature, and Opus 4.7 rejects top_k.
+// temperature, and Opus 5.6 and Sonnet 5.6 take only its default.
+//
+// Opus 5.6 needs one step in the AWS account, once per Region: AWS serves it
+// only when the account's data retention mode is `aws_review` (AWS may keep
+// and review what is sent to it), else every call is a ValidationException.
+// There is no console page for it:
+//   aws bedrock put-account-data-retention --mode aws_review --region eu-west-2
 
 /// The region every call goes through when AWS_BEDROCK_REGION is unset.
 const DEFAULT_REGION: &str = "eu-west-2";
@@ -97,50 +103,47 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("global.moonshotai.kimi-k3")),
         ("vision", Flag(true)),
         ("display_name", Text("Kimi K3")),
+        ("max_tokens", Number(32768)),
         ("reasoning_config", Text("low")),
         ("coder_reasoning_config", Text("medium")),
-        ("max_tokens", Number(10000)),
     ]),
     ("grok-4.7", &[
         ("api_name", Text("global.xai.grok-4.7")),
         ("vision", Flag(true)),
         ("display_name", Text("Grok 4.7")),
+        ("max_tokens", Number(32768)),
         ("reasoning_config", Text("low")),
         ("coder_reasoning_config", Text("medium")),
-        ("max_tokens", Number(10000)),
     ]),
-    ("claude-opus-4.7", &[
-        ("api_name", Text("global.anthropic.claude-opus-4-7")),
+    ("claude-opus-5.6", &[
+        ("api_name", Text("global.anthropic.claude-opus-5-6")),
         ("vision", Flag(true)),
-        ("display_name", Text("Claude Opus 4.7")),
+        ("display_name", Text("Claude Opus 5.6")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
-        ("coder_thinking", Map(&[("type", Text("adaptive"))])),
-        ("coder_tool_choice", Text("auto")),
+        ("tool_choice", Text("auto")),
         ("cache", Flag(true)),
-        ("max_tokens", Number(10000)),
     ]),
-    ("claude-opus-4.6", &[
-        ("api_name", Text("global.anthropic.claude-opus-4-6-v1")),
+    ("claude-sonnet-5.6", &[
+        ("api_name", Text("global.anthropic.claude-sonnet-5-6")),
         ("vision", Flag(true)),
-        ("display_name", Text("Claude Opus 4.6")),
+        ("display_name", Text("Claude Sonnet 5.6")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
-        ("coder_thinking", Map(&[("type", Text("adaptive"))])),
-        ("coder_tool_choice", Text("auto")),
+        ("tool_choice", Text("auto")),
         ("cache", Flag(true)),
-        ("max_tokens", Number(10000)),
     ]),
-    ("claude-sonnet-4.6", &[
-        ("api_name", Text("global.anthropic.claude-sonnet-4-6")),
+    ("claude-haiku-5.5", &[
+        ("api_name", Text("global.anthropic.claude-haiku-5-5")),
         ("vision", Flag(true)),
-        ("display_name", Text("Claude Sonnet 4.6")),
+        ("display_name", Text("Claude Haiku 5.5")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
-        ("coder_thinking", Map(&[("type", Text("adaptive"))])),
-        ("coder_tool_choice", Text("auto")),
+        ("tool_choice", Text("auto")),
         ("cache", Flag(true)),
-        ("max_tokens", Number(10000)),
     ]),
 ];
 

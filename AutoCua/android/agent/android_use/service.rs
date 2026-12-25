@@ -2162,23 +2162,27 @@ impl AgentService {
 /// The display block {thinking?, memory?, next_goal?, action}: only the
 /// fields this mode carries (fast has `memory` alone, on the turns that call
 /// it; Claude's `agent_memory` has no thinking), a `thinking` the model left
-/// out shown as the prose it wrote, else "skipped".
+/// out shown as the prose it wrote, else "skipped". A turn without its notes
+/// call shows no empty fields.
 fn display_block(track: &Map<String, Value>, resp_text: &str, actions: Value) -> Value {
     let mut display = Map::new();
+    let noted = track.values().any(truthy);
     if let Some(t) = track.get("thinking") {
         let value = if truthy(t) {
             t.clone()
-        } else if !resp_text.is_empty() {
+        } else if !resp_text.is_empty() || !noted {
             Value::String(resp_text.to_string())
         } else {
             Value::String(view::SKIPPED_THINKING.to_string())
         };
-        display.insert("thinking".into(), value);
+        if truthy(&value) {
+            display.insert("thinking".into(), value);
+        }
     }
-    if let Some(m) = track.get("memory").filter(|m| track.contains_key("next_goal") || truthy(m)) {
+    if let Some(m) = track.get("memory").filter(|_| noted) {
         display.insert("memory".into(), m.clone());
     }
-    if let Some(g) = track.get("next_goal") {
+    if let Some(g) = track.get("next_goal").filter(|_| noted) {
         display.insert("next_goal".into(), g.clone());
     }
     display.insert("action".into(), actions);

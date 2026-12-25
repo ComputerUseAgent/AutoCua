@@ -16,7 +16,7 @@ touched:
             steps.jsonl             one line per step, written as the run goes
             frames/step_NNN.png     the CLEAN screenshot the step was decided on
 
-An episode is one continuous trajectory. A main.py run is one episode. A
+An episode is one continuous trajectory. An autocua.py run is one episode. A
 desktop-app chat is ONE episode too: every task asked in that chat APPENDS to
 the same folder (steps and frames keep counting, each step carries its request
 number, the header lists every request with its task text and first step), so
@@ -41,7 +41,7 @@ from . import data_root
 ENABLED = False
 
 # The desktop app's chat this run belongs to (its chat_<id>), set by the app
-# around each computer-use run; None for main.py runs. The chat IS the episode:
+# around each computer-use run; None for autocua.py runs. The chat IS the episode:
 # its folder is episodes/<chat_id>, and every later task in the chat reopens
 # it and appends (see Episode).
 chat_id = None

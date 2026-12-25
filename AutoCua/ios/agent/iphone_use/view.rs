@@ -388,10 +388,10 @@ fn wire_calls_from<'py>(calls: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyList>
 ///
 /// A field the step's MODE never carried is left out, not rendered blank:
 /// fast mode has no `thinking`, and an empty one would read as a dropped
-/// block. A turn with no calls at all (a compression handoff, the repair
-/// turn after no tool was called) keeps all three, so its prose still has
-/// somewhere to land. What its screenshot showed comes first, as
-/// "image_to_text" (image_to_text/service.rs); such a turn is fast mode's.
+/// block, and Claude's `agent_memory` has none either. A turn with no calls
+/// at all (a compression handoff, the repair turn after no tool was called)
+/// shows its prose as `thinking`. What its screenshot showed comes first, as
+/// "image_to_text" (image_to_text/service.rs).
 #[pyfunction]
 fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = text.py();
@@ -426,15 +426,17 @@ fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>) -> PyRe
         // name = fn.get("name") or ""
         let called = or_text(function.call_method1("get", ("name",))?)?;
         let is_note = PyTuple::new(py, NOTE_CALLS)?.contains(&called)?;
-        if PyTuple::new(py, ["reasoning", "agent_memory"])?.contains(&called)? {
+        if called.eq("reasoning")? {
             // The `reasoning` call carries all three by contract: a
             // `thinking` it left out is a route step and must still render
-            // (as "skipped"). Claude's `agent_memory` renders the same way:
-            // its thinking slot carries the model's own prose when there is
-            // any, else "skipped". Fast mode's `memory` call carries `memory`
+            // (as "skipped"). Fast mode's `memory` call carries `memory`
             // alone (`next_goal` in older saves), which the loop below picks
             // up, so its turns keep leaving `thinking` out.
             present = [true; 3];
+        } else if called.eq("agent_memory")? {
+            // Claude has no thinking, only these two.
+            present[1] = true;
+            present[2] = true;
         }
         // Popped UNCONDITIONALLY, then the first value that holds something
         // is kept: later calls carry "" and must not render as action fields.
@@ -458,7 +460,7 @@ fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>) -> PyRe
         actions.append(action)?;
     }
     if !calls.is_truthy()? {
-        present = [true, seen.is_empty(), seen.is_empty()];
+        present = [true, false, false];
     }
     let [thinking, memory, next_goal] = values;
     let rendered = PyDict::new(py);

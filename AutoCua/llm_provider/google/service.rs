@@ -666,11 +666,23 @@ impl GoogleProvider {
 
         // Build generation config
         // Output cap. The handoff manager passes 10k (LLMManager.max_tokens);
-        // everything else keeps this default. 32k, not 10k: Gemini counts its
-        // thinking inside this cap, and 10k cut long tool calls off mid-way
-        // (finish_reason MAX_TOKENS, an empty reply).
-        // "max_output_tokens": self.max_tokens or out_cap(self.cli_agent, 32768),
-        let cap = or(attr(me, "max_tokens")?, || g(py, "out_cap")?.call1((attr(me, "cli_agent")?, 32768)))?;
+        // everything else gets the called model's max_tokens (its entry by
+        // api_name, as get_thinking_level finds it), else this default. 32k,
+        // not 10k: Gemini counts its thinking inside this cap, and 10k cut
+        // long tool calls off mid-way (finish_reason MAX_TOKENS, an empty
+        // reply).
+        // "max_output_tokens": self.max_tokens or out_cap(self.cli_agent, 32768, info),
+        let cap = or(attr(me, "max_tokens")?, || {
+            let mut info = none(py);
+            for entry in g(py, "MODEL_MAPPINGS")?.call_method0("values")?.try_iter()? {
+                let entry = entry?;
+                if entry.get_item("api_name")?.eq(&model)? {
+                    info = entry;
+                    break;
+                }
+            }
+            g(py, "out_cap")?.call1((attr(me, "cli_agent")?, 32768, info))
+        })?;
         let config_params = PyDict::new(py);
         config_params.set_item(PyString::intern(py, "max_output_tokens"), cap)?;
 

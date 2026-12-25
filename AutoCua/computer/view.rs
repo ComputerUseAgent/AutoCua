@@ -379,21 +379,22 @@ fn wire_calls_from<'py>(calls: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyList>
 /// the call arguments (the `reasoning` or `agent_memory` call in quality
 /// mode, fast mode's `memory` call, or the first action call in older
 /// saves) and shown as fields of their own. The notes call itself is NOT
-/// listed under action. A missing `thinking` renders as "skipped". The API
-/// payload is untouched: the model keeps getting the native transcript.
-/// What its screenshot showed comes first, as "image_to_text"
-/// (image_to_text/service.rs). A fast turn shows the one note it has
-/// (`memory`, or `next_goal` in an older save), and such a turn without any,
-/// like any turn with `notes` false, shows none.
+/// listed under action. A `thinking` the `reasoning` call left out renders
+/// as "skipped"; Claude's `agent_memory` and Fast's `memory` have none, so
+/// their turns render without one. The API payload is untouched: the model keeps getting the
+/// native transcript. What its screenshot showed comes first, as
+/// "image_to_text" (image_to_text/service.rs). A fast turn shows the one
+/// note it has (`memory`, or `next_goal` in an older save), and a turn
+/// without a notes call shows none.
 #[pyfunction]
-#[pyo3(signature = (text, calls, notes = true))]
-fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>, notes: bool) -> PyResult<Bound<'py, PyAny>> {
+fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = text.py();
     let empty = || PyString::new(py, "").into_any();
     let actions = PyList::empty(py);
     let (seen, text) = seen_first(text)?;
-    let mut noted = notes && seen.is_empty();
+    let mut noted = false;
     let mut fast = false;
+    let mut claude = false;
     // thinking, memory, next_goal
     let mut notes = [empty(), empty(), empty()];
     for tc in or_list(calls)?.try_iter()? {
@@ -435,6 +436,7 @@ fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>, notes: 
         if PyTuple::new(py, NOTE_CALLS)?.contains(&called)? {
             // Its whole content is the note fields above.
             noted = true;
+            claude |= called.eq("agent_memory")?;
             fast |= PyTuple::new(py, ["memory", "notes"])?.contains(called)?;
             continue;
         }
@@ -446,12 +448,12 @@ fn snapshot_turn<'py>(text: Bound<'py, PyAny>, calls: Bound<'py, PyAny>, notes: 
     }
     let dumps = json_dumps(py)?;
     let [thinking, memory, next_goal] = notes;
-    // thinking or (text or "").strip() or SKIPPED_THINKING
-    let thinking = if thinking.is_truthy()? {
+    // thinking or (text or "").strip() or SKIPPED_THINKING, none on Claude and in Fast
+    let thinking = if thinking.is_truthy()? || claude || fast {
         thinking
     } else {
         let spoken = or_text(text)?.call_method0("strip")?;
-        if spoken.is_truthy()? || !noted || fast {
+        if spoken.is_truthy()? || !noted {
             spoken
         } else {
             name(py, "SKIPPED_THINKING")?

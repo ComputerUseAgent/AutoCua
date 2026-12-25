@@ -1294,10 +1294,10 @@ pub struct LLMManager {
     /// Runtime key from the caller (priority over .env and the saved key).
     pub runtime_api_key: Option<String>,
     /// Coder/subagent flag: it turns on the one-call fallback model and, in
-    /// the Python providers, the coder's longer wait, bigger output cap and
-    /// its own table settings (coder_effort, coder_tool_choice,
-    /// coder_max_tokens in each llm_provider/<p>/view.py). NOT a
-    /// "native tools" switch: every mode but "text" is native. Each provider
+    /// the Python providers, the coder's longer wait and its own table
+    /// settings (coder_effort, coder_tool_choice in each
+    /// llm_provider/<p>/view.py). NOT a "native tools" switch: every mode but
+    /// "text" is native. Each provider
     /// also gates its screenshot splice on `not cli_agent` (the coder sends
     /// no screenshot).
     pub cli_agent: bool,

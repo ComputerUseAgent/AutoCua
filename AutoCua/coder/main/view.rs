@@ -197,8 +197,9 @@ fn is_compression_entry(text: &str, calls: &Value) -> bool {
 
 /// DISPLAY-ONLY rendering of one assistant turn as ONE JSON object:
 /// {"thinking", "memory", "next_goal", "action": [{type, ...}]}, always these
-/// four keys. The `reasoning` (or `agent_memory`) call is folded into the
-/// first three fields and is NOT listed under action; the other calls are
+/// four keys, but no `thinking` on an `agent_memory` turn: Claude has none.
+/// The `reasoning` (or `agent_memory`) call is folded into the first three
+/// fields and is NOT listed under action; the other calls are
 /// listed in order. Older saves that carried the notes as arguments on every
 /// call render the same way. `thinking` renders as "skipped" when the step
 /// had none and wrote no message. A compressed-memory entry renders as
@@ -218,6 +219,7 @@ pub fn snapshot_value(text: &str, calls: &Value) -> Value {
         _ => &[],
     };
     let mut notes = [String::new(), String::new(), String::new()];
+    let mut claude = false;
     let mut actions: Vec<Value> = Vec::new();
     for tc in list {
         let func = tc
@@ -238,6 +240,7 @@ pub fn snapshot_value(text: &str, calls: &Value) -> Value {
         }
         let name = func.get("name").and_then(Value::as_str).unwrap_or("");
         if name == "reasoning" || name == "agent_memory" {
+            claude |= name == "agent_memory";
             continue; // its whole content is the three fields above
         }
         let mut action = Map::new();
@@ -252,6 +255,9 @@ pub fn snapshot_value(text: &str, calls: &Value) -> Value {
         actions.push(Value::Object(action));
     }
     let [thinking, memory, next_goal] = notes;
+    if claude {
+        return json!({"memory": memory, "next_goal": next_goal, "action": actions});
+    }
     let thinking = if !thinking.is_empty() {
         thinking
     } else {

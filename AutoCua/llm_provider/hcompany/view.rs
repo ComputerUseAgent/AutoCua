@@ -59,9 +59,10 @@ use Value::{Flag, Number, Text};
 //                    (memory_compression/controller.rs): a long run on it
 //                    ends at the API's context limit before a compression.
 //
-// max_output is the most the API lets the model write in one answer (its
+// max_tokens is the most the API lets the model write in one answer (its
 // max_output_length in GET /v1/models; the docs say a request for more is a
-// 400). service.rs never asks for more, whatever the caller's cap is.
+// 400), and what every agent and the coder ask for. service.rs never asks for
+// more, whatever the caller's cap is.
 //
 // Thinking is on for every model, as the API has it. holo4-27b is asked for
 // its top level, xhigh, by its entry's effort (the owner, 2026-11-28: "switch
@@ -82,20 +83,20 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("holo4-27b")),
         ("vision", Flag(true)),
         ("display_name", Text("Holo4 27B")),
-        ("max_output", Number(16384)),
+        ("max_tokens", Number(16384)),
         ("effort", Text("xhigh")),
     ]),
     ("holo4-35b-a3b", &[
         ("api_name", Text("holo4-35b-a3b")),
         ("vision", Flag(true)),
         ("display_name", Text("Holo4 35B A3B")),
-        ("max_output", Number(16384)),
+        ("max_tokens", Number(16384)),
     ]),
     ("holo3-1-35b-a3b", &[
         ("api_name", Text("holo3-1-35b-a3b")),
         ("vision", Flag(true)),
         ("display_name", Text("Holo3.1 35B A3B")),
-        ("max_output", Number(8192)),
+        ("max_tokens", Number(8192)),
     ]),
 ];
 
@@ -159,7 +160,7 @@ fn get_model_info<'py>(short_name: Obj<'py>) -> PyResult<Obj<'py>> {
         return g(py, "MODEL_MAPPINGS")?.get_item(&short_name);
     }
     // If not found, assume it's already a full model name. It has no
-    // max_output: service.rs then keeps to the smallest one H Company serves.
+    // max_tokens: service.rs then keeps to the smallest one H Company serves.
     let info = PyDict::new(py);
     info.set_item(PyString::intern(py, "api_name"), &short_name)?;
     info.set_item(PyString::intern(py, "vision"), true)?;

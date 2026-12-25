@@ -6,7 +6,7 @@
 
 Scales to 1080p and encodes with the GPU (VideoToolbox / NVENC / QuickSync / AMF / VAAPI); falls back to
 libx265 on the CPU. Uses the system ffmpeg, then the one bundled in the imageio-ffmpeg pip package, whose Linux
-build has no GPU encoders: on Linux the GPU needs the distro's ffmpeg (README, "Linux, from pip"). A GPU encoder
+build has no GPU encoders: on Linux the GPU needs the distro's ffmpeg (agent_capabilities.md, "Linux, from pip"). A GPU encoder
 is used only once a test clip it encodes decodes back right, so one the build lacks, one without its GPU and one
 that writes a broken picture are all skipped quietly.
 """

@@ -68,7 +68,7 @@ fn fields(list: &[(&str, &str)]) -> Vec<(String, String)> {
 pub fn main_notes_fields_fast() -> &'static Vec<(String, String)> {
     static P: OnceLock<Vec<(String, String)>> = OnceLock::new();
     P.get_or_init(|| fields(&[
-        ("memory", r##"Follow <memory>, all three parts, every step: "Last step worked | failed | unclear: <what the screen or the result shows>. Carry: <critical information shown now that the task needs later, copied exactly>. Next goal: <what you do in this turn>, so that <the change the next screenshot must show> → then <the move after it>." 2-5 tight lines."##),
+        ("memory", r##"Follow <memory>, all three parts, every step: "Did: <last batch> - <worked | failed at <call> | unclear>, <what the screen shows>. Need later: <facts this screen will not be there to give, exactly as shown | none>. Next goal: <first ..., then ..., then ...>. If <visible change | tool result> → <next move | think: <decision>>.""##),
     ]))
 }
 
@@ -178,15 +178,18 @@ pub fn main_reasoning_tool() -> &'static Value {
 pub fn main_notes_tool_fast() -> &'static Value {
     static T: OnceLock<Value> = OnceLock::new();
     T.get_or_init(|| tool("memory", &field_params(main_notes_fields_fast()),
-        r##"Your one note for this step: a log entry, not an action. It has no result and nothing waits on it, so it NEVER ends a turn: emit it FIRST, and in the SAME turn the calls that do its "Next goal". A turn holding only this call is wasted. It is replayed in <agent_history>: your later steps know what came of each step, what you found and what you were about to do only from here.
+        r##"Your one note for this step, and your context for the next one: the screen is replaced and your thinking is not kept, so what this note leaves out is lost. It is a log entry, not an action: it has no result and nothing waits on it, so it NEVER ends a turn. Emit it FIRST, and in the SAME turn the batch that does its "Next goal". A turn holding only this call is wasted.
 - One text, three parts, all of them every step, in this order (see <memory>):
-  1. "Last step worked: / failed: / unclear:" what the last step's calls really did, judged on the CURRENT screenshot, or on the returned result for work the screen does not show (`web`, `shell`, `video_player`). First step: "Task start."
-  2. "Carry:" the critical information the screen or a result shows now and the task needs later, copied exactly. Nothing new: "nothing new".
-  3. "Next goal:" what you do in this turn, its targets by name (an [id] is new on every scan), and the visible change that must come of it.
+  1. "Did:" what the last batch did: worked, failed at <call> (nothing after it was executed) or unclear (still loading), and what the screen shows. A UI call is judged on its result and the CURRENT screenshot, a tool call (`web`, `shell`, `video_player`) on the result it returned. First step: "task start".
+  2. "Need later:" the facts a later step needs and this screen will not be there to give, exactly as shown: a value, a save location, the state you leave behind, what was ruled out and why. Only what is new; "none" when nothing is.
+  3. "Next goal:" the batch you send in this turn, told as the sequence it runs in - first, then, then - with targets by NAME/ROLE (an [id] is new on every scan). "If ..." is the visible change (or the tool result) that proves the whole batch; behind the "→" goes the move after it, or "think: <what to decide>".
+- Results only, never the reasoning behind them, and no longer than the facts need.
 - A keypad PIN `vault` (id 0, value "pin") stays the only action call of its turn: `memory`, then `vault`, nothing else.
 - Not used on the `done` step: `done` is always the only call of its turn.
-- Format: memory {"memory": "Last step worked: ... Carry: ... Next goal: ..., so that ... → then ..."}
-- Example: memory {"memory": "Last step worked: the airline's mail is open in Gmail. Carry: flight AB 142, 14 March, departs 09:35, terminal 5. Next goal: open Google Calendar (ToDo: add the flight), so that it shows the current month → then add an event on 14 March with these values."}"##,
+- Format: memory {"memory": "Did: <last batch> - <worked | failed at <call> | unclear>, <what the screen shows>. Need later: <facts | none>. Next goal: <first ..., then ..., then ...>. If <visible change | tool result> → <next move | think: <decision>>."}
+- Examples:
+  1. memory {"memory": "Did: opened the airline's mail - worked, Gmail shows it in full. Need later: flight AB 142, 14 March, departs 09:35, terminal 5. Next goal: open Calendar. If it shows the current month → add an event on 14 March with these values."}
+  2. memory {"memory": "Did: tapped Search - failed at that tap, the Play Store is still on the Apps tab. Need later: the tap landed on a heading, the tab itself sits in the bar at the bottom. Next goal: tap Search in the tab bar. If the Search screen opens with its field → type Netflix."}"##,
         &[]))
 }
 
@@ -331,7 +334,7 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
         1. done {"value": "**Netflix updated** to the latest version - login verified and version noted."}
         2. done {"value": "**Message sent to John** - delivery confirmed on screen."}
     3. Only start completion after reviewing <agent_history> to confirm every requested task is finished.
-    4. Then do a final verification from the latest input (double-check the last steps match the request; if playback is DRM-blocked, verify via a video_player check).
+    4. Then do a final verification from the latest input (double-check the last steps match the request; playback is verified via a video_player check).
     5. Use `done` as a dedicated final step only:
         1. Step 1 (no `done`): finish/cleanup + update ToDos/scratchpad.
         2. Step 2: output ONLY Format: done {"value": "<end-to-end summary in markdown format>"}

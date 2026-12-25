@@ -1394,25 +1394,29 @@ fn close_pairing<'py>(run: &Run<'py>, note: &Obj<'py>) -> PyResult<()> {
 fn display_payload<'py>(py: Python<'py>, reply: &Reply<'py>, action: &Obj<'py>) -> PyResult<Obj<'py>> {
     let track = &reply.track;
     let display = PyDict::new(py);
+    // A turn without its notes call (`done`) shows no empty fields.
+    let mut noted = false;
+    for value in track.call_method0("values")?.try_iter()? {
+        noted |= value?.is_truthy()?;
+    }
     if track.contains("thinking")? {
         // track["thinking"] or resp_text or SKIPPED_THINKING
         let thinking = track.get_item("thinking")?;
         let thinking = if thinking.is_truthy()? {
             thinking
-        } else if reply.resp_text.is_truthy()? {
+        } else if reply.resp_text.is_truthy()? || !noted {
             reply.resp_text.clone()
         } else {
             g(py, "SKIPPED_THINKING")?
         };
-        display.set_item("thinking", thinking)?;
-    }
-    if track.contains("memory")? {
-        let memory = track.get_item("memory")?;
-        if track.contains("next_goal")? || memory.is_truthy()? {
-            display.set_item("memory", memory)?;
+        if thinking.is_truthy()? {
+            display.set_item("thinking", thinking)?;
         }
     }
-    if track.contains("next_goal")? {
+    if noted && track.contains("memory")? {
+        display.set_item("memory", track.get_item("memory")?)?;
+    }
+    if noted && track.contains("next_goal")? {
         display.set_item("next_goal", track.get_item("next_goal")?)?;
     }
     display.set_item("action", action)?;

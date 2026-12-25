@@ -9,6 +9,7 @@
 // Left out on purpose: the two <template>s of the old CLI pills
 // (#cliPillTemplate, #cliMinionPillTemplate). Only script.js's old CLI block
 // cloned them, which cli_stage.js replaced, and it checks for them first.
+import { useEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { IntroAnimation } from './intro_animation.tsx';
@@ -77,7 +78,7 @@ function TrashIcon() {
     );
 }
 
-// The API key rows: provider id, the page to get a key, its name, the input's hint.
+// The LLM providers' API key rows: provider id, the page to get a key, its name, the input's hint.
 const PROVIDERS: [string, string, string, string][] = [
     ['openrouter', 'https://openrouter.ai/keys', 'OpenRouter', 'sk-or-...'],
     ['groq', 'https://console.groq.com/keys', 'Groq', 'gsk_...'],
@@ -90,9 +91,34 @@ const PROVIDERS: [string, string, string, string][] = [
     ['aws', 'https://console.aws.amazon.com/bedrock/home#/api-keys', 'AWS', 'ABSK...'],
     ['hcompany', 'https://platform.hcompany.ai/settings/api-keys', 'H Company', 'hk-...'],
     ['google', 'https://aistudio.google.com/apikey', 'Google', 'AIza...'],
-    ['specstream', 'https://specstream.ai/workspace/keys', 'SpecStream', 'Enter API key...'],
-    ['sofya', 'https://sofya.co/dashboard', 'Sofya', 'sofya_live_...'],
 ];
+
+// One API key row. script.js saves, seals and deletes its key by data-provider.
+function KeyRow({ id, url, name, hint }: { id: string; url: string; name: string; hint: string }) {
+    return (
+        <div className="settings-provider-row" data-provider={id}>
+            <a className="settings-provider-name" href={url} target="_blank">{name}</a>
+            <input type="password" className={id === 'google' ? 'settings-provider-input google-key-input' : 'settings-provider-input'} placeholder={hint} autoComplete="off" />
+            <button className="settings-delete-btn" title="Remove API key" style={{ display: 'none' }}>
+                <TrashIcon />
+            </button>
+            {id === 'google' && <button className="gcp-vertex-btn" id="gcpVertexBtn" title="Configure GCP Vertex AI">GCP Vertex</button>}
+        </div>
+    );
+}
+
+// The web search services' key rows. Their list is the backend's
+// (llm_provider/custom_search_provider/service.rs): a service added there
+// gets its row here by itself. A component of its own, so only these rows are
+// drawn when the list comes.
+function SearchServiceRows() {
+    const [services, setServices] = useState<{ id: string; name: string; key_page: string }[]>([]);
+    useEffect(() => {
+        fetch('/api/search-services').then(r => r.json()).then(list => { if (Array.isArray(list)) setServices(list); })
+            .catch(err => console.error('Failed to load the search services:', err));
+    }, []);
+    return <>{services.map(s => <KeyRow key={s.id} id={s.id} url={s.key_page} name={s.name} hint="Enter API key..." />)}</>;
+}
 
 // Settings Panel Overlay (script.js, device_connect.js and left_bar.js drive it).
 function SettingsOverlay() {
@@ -127,16 +153,8 @@ function SettingsOverlay() {
                     <div className="settings-view settings-apikeys-view" id="settingsApikeysView">
                         <div className="settings-section-heading">API Keys</div>
                         <div className="settings-provider-list">
-                            {PROVIDERS.map(([id, url, name, hint]) => (
-                                <div className="settings-provider-row" data-provider={id} key={id}>
-                                    <a className="settings-provider-name" href={url} target="_blank">{name}</a>
-                                    <input type="password" className={id === 'google' ? 'settings-provider-input google-key-input' : 'settings-provider-input'} placeholder={hint} autoComplete="off" />
-                                    <button className="settings-delete-btn" title="Remove API key" style={{ display: 'none' }}>
-                                        <TrashIcon />
-                                    </button>
-                                    {id === 'google' && <button className="gcp-vertex-btn" id="gcpVertexBtn" title="Configure GCP Vertex AI">GCP Vertex</button>}
-                                </div>
-                            ))}
+                            {PROVIDERS.map(([id, url, name, hint]) => <KeyRow key={id} id={id} url={url} name={name} hint={hint} />)}
+                            <SearchServiceRows />
                             {/* Ollama runs the model on this machine, so it has no key: its row
                                 says whether the Ollama app answers and how many models it offers
                                 (script.js loadOllamaStatus). Not a settings-provider-row, which

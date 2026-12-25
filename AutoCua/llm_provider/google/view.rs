@@ -20,7 +20,7 @@ use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::pyclass::CompareOp;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBool, PyDict, PyString, PyTuple};
+use pyo3::types::{PyBool, PyDict, PyInt, PyString, PyTuple};
 
 use crate::ios::controller;
 
@@ -30,14 +30,16 @@ type Obj<'py> = Bound<'py, PyAny>;
 // The table
 // ---------------------------------------------------------------------------
 
-/// One value in a model's entry: a str (Text) or a bool (Flag).
+/// One value in a model's entry: a str (Text), a bool (Flag) or a whole
+/// number (Number).
 #[derive(Clone, Copy)]
 enum Value {
     Text(&'static str),
     Flag(bool),
+    Number(i64),
 }
 
-use Value::{Flag, Text};
+use Value::{Flag, Number, Text};
 
 // Model mappings for Google provider
 // Maps user-friendly names to actual API model names
@@ -74,17 +76,22 @@ use Value::{Flag, Text};
 // api_name is intentionally duplicated across each pair. Only `vertex`
 // differs, which is what picks the client in service.py.
 
+// max_tokens: how long one answer may be, its thinking included, for every
+// agent and the coder. The models' own maximum.
+
 // One block per model, in the table's order, and in each block the entry's
 // keys in their order. To add a Gemini model, copy a block and change its
-// values: Text("...") for a str, Flag(true) / Flag(false) for a bool. For
-// the same model through Vertex AI, copy its block again with the short name
-// ending in `-vertex`, the same api_name and Flag(true) for vertex. The app
-// rebuilds this file by itself on its next start.
+// values: Text("...") for a str, Flag(true) / Flag(false) for a bool,
+// Number(65536) for a number. For the same model through Vertex AI, copy its
+// block again with the short name ending in `-vertex`, the same api_name and
+// Flag(true) for vertex. The app rebuilds this file by itself on its next
+// start.
 const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
     ("gemini-4-argon", &[
         ("api_name", Text("gemini-4-argon")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Argon")),
+        ("max_tokens", Number(32768)),
         ("vertex", Flag(false)),
         ("thinking_level", Text("medium")),
         ("coder_thinking_level", Text("medium")),
@@ -93,6 +100,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("gemini-4-carbon")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Carbon")),
+        ("max_tokens", Number(32768)),
         ("vertex", Flag(false)),
         ("thinking_level", Text("medium")),
         ("coder_thinking_level", Text("medium")),
@@ -101,6 +109,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("gemini-4-hydrogen")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Hydrogen")),
+        ("max_tokens", Number(65536)),
         ("vertex", Flag(false)),
         ("thinking_level", Text("medium")),
         ("coder_thinking_level", Text("medium")),
@@ -109,6 +118,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("gemini-4-neon")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Neon")),
+        ("max_tokens", Number(65536)),
         ("vertex", Flag(false)),
         ("thinking_level", Text("xhigh")),
         ("coder_thinking_level", Text("high")),
@@ -119,6 +129,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("gemini-4-helium")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Helium")),
+        ("max_tokens", Number(65536)),
         ("vertex", Flag(false)),
         ("thinking_level", Text("medium")),
         ("coder_thinking_level", Text("medium")),
@@ -127,6 +138,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("gemini-3.6-flash")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 3.6 Flash")),
+        ("max_tokens", Number(65536)),
         ("vertex", Flag(false)),
         ("thinking_level", Text("low")),
         ("coder_thinking_level", Text("medium")),
@@ -135,6 +147,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("gemini-3.8-flash")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 3.8 Flash")),
+        ("max_tokens", Number(65536)),
         ("vertex", Flag(false)),
         ("thinking_level", Text("low")),
         ("coder_thinking_level", Text("medium")),
@@ -143,6 +156,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("gemini-4-argon")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Argon (Vertex)")),
+        ("max_tokens", Number(32768)),
         ("vertex", Flag(true)),
         ("thinking_level", Text("medium")),
         ("coder_thinking_level", Text("medium")),
@@ -151,6 +165,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("gemini-4-carbon")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Carbon (Vertex)")),
+        ("max_tokens", Number(32768)),
         ("vertex", Flag(true)),
         ("thinking_level", Text("medium")),
         ("coder_thinking_level", Text("medium")),
@@ -159,6 +174,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("gemini-4-hydrogen")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Hydrogen (Vertex)")),
+        ("max_tokens", Number(65536)),
         ("vertex", Flag(true)),
         ("thinking_level", Text("medium")),
         ("coder_thinking_level", Text("medium")),
@@ -167,6 +183,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("gemini-4-neon")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Neon (Vertex)")),
+        ("max_tokens", Number(65536)),
         ("vertex", Flag(true)),
         ("thinking_level", Text("xhigh")),
         ("coder_thinking_level", Text("high")),
@@ -175,6 +192,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("gemini-4-helium")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Helium (Vertex)")),
+        ("max_tokens", Number(65536)),
         ("vertex", Flag(true)),
         ("thinking_level", Text("medium")),
         ("coder_thinking_level", Text("medium")),
@@ -183,6 +201,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("gemini-3.6-flash")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 3.6 Flash (Vertex)")),
+        ("max_tokens", Number(65536)),
         ("vertex", Flag(true)),
         ("thinking_level", Text("low")),
         ("coder_thinking_level", Text("medium")),
@@ -191,6 +210,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("gemini-3.8-flash")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 3.8 Flash (Vertex)")),
+        ("max_tokens", Number(65536)),
         ("vertex", Flag(true)),
         ("thinking_level", Text("low")),
         ("coder_thinking_level", Text("medium")),
@@ -202,6 +222,7 @@ fn value_object(py: Python<'_>, value: Value) -> Obj<'_> {
     match value {
         Text(text) => PyString::new(py, text).into_any(),
         Flag(flag) => PyBool::new(py, flag).to_owned().into_any(),
+        Number(number) => PyInt::new(py, number).into_any(),
     }
 }
 

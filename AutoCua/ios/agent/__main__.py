@@ -6,7 +6,7 @@ Subprocess entry for one parallel iOS task: on its own simulator
 (run_parallel_iphone_agents, --udid).
 
 Usage:
-    python -m AutoCua.ios.agent --task "..." --provider anthropic --model claude-sonnet-5
+    python -m AutoCua.ios.agent --task "..." --provider anthropic --model claude-sonnet-5.6
 
 When called from run_parallel_sim_agents or run_parallel_iphone_agents (agent_launcher.py):
     - The parent booted this task's OWN simulator (or connected its OWN

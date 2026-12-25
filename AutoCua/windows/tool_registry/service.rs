@@ -708,7 +708,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     // Fast mode's notes tool is `memory`, one text in three labeled parts: what
     // the last step's calls really did, what to carry on from this screen, and
     // the next goal (<memory> in fast_system_prompt.md).
-    let fields = display(py, &[("memory", note_field(py, "Follow <memory>, all three parts, every step: \"Last step worked | failed | unclear: <what the screen or the result shows>. Carry: <critical information shown now that the task needs later, copied exactly>. Next goal: <what you do in this turn>, so that <the change the next screenshot must show> → then <the move after it>.\" 2-5 tight lines.")?.as_any())])?;
+    let fields = display(py, &[("memory", note_field(py, "Follow <memory>, all three parts, every step: \"Did: <last batch> - <worked | failed at <call> | unclear>, <what the screen shows>. Need later: <facts this screen will not be there to give, exactly as shown | none>. Next goal: <first ..., then ..., then ...>. If <visible change> → <next move | think: <decision>>.\"")?.as_any())])?;
     store(m, "MAIN_NOTES_FIELDS_FAST", &fields)?;
 
     // The MAIN DRIVER's `reasoning` tool fields (quality mode; fast mode's are
@@ -751,14 +751,17 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     let make = name(m, "_tool")?;
     let fields = name(m, "MAIN_NOTES_FIELDS_FAST")?;
     let description = PyString::new(py, concat!(
-        "Your one note for this step: a log entry, not an action. It has no result and nothing waits on it, so it NEVER ends a turn: emit it FIRST, and in the SAME turn the calls that do its \"Next goal\". A turn holding only this call is wasted. It is replayed in <agent_history>: your later steps know what came of each step, what you found and what you were about to do only from here.\n",
+        "Your one note for this step, and your context for the next one: the screen is replaced and your thinking is not kept, so what this note leaves out is lost. It is a log entry, not an action: it has no result and nothing waits on it, so it NEVER ends a turn. Emit it FIRST, and in the SAME turn the batch that does its \"Next goal\". A turn holding only this call is wasted.\n",
         "- One text, three parts, all of them every step, in this order (see <memory>):\n",
-        "  1. \"Last step worked: / failed: / unclear:\" what the last step's calls really did, judged on the CURRENT screenshot, or on the returned result for work the screen does not show (`web`, `shell`, a sub-agent's report). First step: \"Task start.\"\n",
-        "  2. \"Carry:\" the critical information the screen or a result shows now and the task needs later, copied exactly. Nothing new: \"nothing new\".\n",
-        "  3. \"Next goal:\" what you do in this turn, its targets by name (an [id] is new on every scan), and the visible change that must come of it.\n",
+        "  1. \"Did:\" what the last batch did, judged on its results and the CURRENT screenshot: worked, failed at <call> (nothing after it was executed) or unclear (still loading), and what the screen shows. For work the screen does not show (`web`, `shell`, a sub-agent's report): what the result brought. First step: \"task start\".\n",
+        "  2. \"Need later:\" the facts a later step needs and this screen will not be there to give, exactly as shown: a value, a path, the state you leave behind, what was ruled out and why. Only what is new; \"none\" when nothing is.\n",
+        "  3. \"Next goal:\" the batch you send in this turn, told as the sequence it runs in - first, then, then - with targets by NAME/ROLE (an [id] is new on every scan). \"If ...\" is the visible change that proves the whole batch; behind the \"→\" goes the move after it, or \"think: <what to decide>\".\n",
+        "- Results only, never the reasoning behind them, and no longer than the facts need.\n",
         "- Not used on the `done` step: `done` is always the only call of its turn.\n",
-        "- Format: memory {\"memory\": \"Last step worked: ... Carry: ... Next goal: ..., so that ... → then ...\"}\n",
-        "- Example: memory {\"memory\": \"Last step worked: the invoice mail is open in Outlook. Carry: Northwind, invoice 4471, $1,280.00, due 14 March. Next goal: bring the file 'Invoices' in Excel to the front (ToDo: enter the invoice), so that its table shows → then type the four values into the first empty row.\"}",
+        "- Format: memory {\"memory\": \"Did: <last batch> - <worked | failed at <call> | unclear>, <what the screen shows>. Need later: <facts | none>. Next goal: <first ..., then ..., then ...>. If <visible change> → <next move | think: <decision>>.\"}\n",
+        "- Examples:\n",
+        "  1. memory {\"memory\": \"Did: opened the invoice mail - worked, Outlook shows it in full. Need later: Northwind, invoice 4471, $1,280.00, due 14 March. Next goal: bring the file 'Invoices' in Excel to the front. If its table shows → type the four values into the first empty row.\"}\n",
+        "  2. memory {\"memory\": \"Did: clicked the Downloads tile - failed at that click, File Explorer is still on Home. Need later: a single click on a folder's tile only selects it, the item that opens it on one click sits in the navigation pane. Next goal: click Downloads in the navigation pane. If File Explorer lists the contents of Downloads → open abc.pdf in the file list.\"}",
     ));
     let made = make.call1((intern!(py, "memory"), fields, description))?;
     store(m, "MAIN_NOTES_TOOL_FAST", &made)?;

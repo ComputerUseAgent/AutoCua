@@ -36,9 +36,7 @@ document.addEventListener('DOMContentLoaded', () => {
         requesty: null,
         aws: null,
         hcompany: null,
-        ollama: null,
-        specstream: null,
-        sofya: null
+        ollama: null
     };
 
 
@@ -518,10 +516,13 @@ document.addEventListener('DOMContentLoaded', () => {
             .catch(err => console.error('Failed to load key status:', err));
     };
 
-    // Delete button handlers
-    document.querySelectorAll('.settings-delete-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const row = btn.closest('.settings-provider-row');
+    // Delete button handlers: one on the list, as the search services' rows
+    // come after this runs (index.tsx SearchServiceRows)
+    const providerList = document.querySelector('.settings-provider-list');
+    if (providerList) {
+        providerList.addEventListener('click', (e) => {
+            if (!e.target.closest('.settings-delete-btn')) return;
+            const row = e.target.closest('.settings-provider-row');
             const provider = row.dataset.provider;
 
             fetch('/api/keys/delete', {
@@ -549,7 +550,7 @@ document.addEventListener('DOMContentLoaded', () => {
             })
             .catch(err => console.error('Failed to delete key:', err));
         });
-    });
+    }
 
     // ============================================
     // GCP VERTEX AI POPUP

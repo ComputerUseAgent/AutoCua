@@ -5,7 +5,7 @@ Subprocess entry for one parallel Android task: on its own emulator
 (run_parallel_emulator_agents) or on its own phone (run_parallel_android_agents).
 
 Usage:
-    python -m AutoCua.android.agent --task "..." --provider anthropic --model claude-sonnet-5 --serial emulator-5556
+    python -m AutoCua.android.agent --task "..." --provider anthropic --model claude-sonnet-5.6 --serial emulator-5556
 
 When called from run_parallel_emulator_agents or run_parallel_android_agents (agent_launcher.py):
     - The parent booted this task's OWN emulator (or picked its OWN phone);

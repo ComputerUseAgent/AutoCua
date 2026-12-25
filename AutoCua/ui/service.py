@@ -3,16 +3,16 @@ window.* push callbacks, the provider/api-key/settings/path helpers, and (at
 the end of this file) the order-sensitive process bootstrap plus the window
 (the Chromium desktop shell in AutoCua/desktop when it is installed, else
 pywebview's) and main(). It used to be split across app.py and this file;
-app.py is gone and main.py is the only entry point:
+app.py is gone and autocua.py is the only entry point:
 
-    UI = True   in main.py  ->  AutoCua.ui.service.main()   (this file)
-    UI = False  in main.py  ->  run_agent(...) in the terminal
+    UI = True   in autocua.py  ->  AutoCua.ui.service.main()   (this file)
+    UI = False  in autocua.py  ->  run_agent(...) in the terminal
 
 This module is imported ONLY for UI mode, so its import-time bootstrap
 (stdio fixup, banner-mode stdio, the compiled build's embedded open() patch)
 never touches a terminal run. The controller/telegram modules
 that did `from app import debug_log, IS_COMPILED, app_data_dir` take their
-try/except fallbacks now. For binary builds, point Nuitka at main.py (or at
+try/except fallbacks now. For binary builds, point Nuitka at autocua.py (or at
 this file); Nuitka follows imports."""
 
 import io
@@ -981,9 +981,6 @@ PROVIDER_KEY_MAP = {
     'requesty': 'REQUESTY_API_KEY',
     'aws': 'AWS_API_KEY',
     'hcompany': 'HCOMPANY_API_KEY',
-    # Web-search key for the `web` tool on providers without native search (not an LLM provider).
-    'specstream': 'SPECSTREAM_API_KEY',
-    'sofya': 'SOFYA_API_KEY',
 }
 
 # Providers that run without a key (a model on this machine), so the app
@@ -993,6 +990,25 @@ KEYLESS_PROVIDERS = ('ollama',)
 
 # Extra keys stored in the same .env
 EXTRA_KEYS = ['VERTEX_PROJECT_ID', 'VERTEX_LOCATION']
+
+
+def search_services():
+    """The web search services with a key row in Settings, [{id, name, key,
+    key_page}]: the `web` tool's own list, in
+    llm_provider/custom_search_provider/service.rs. [] when it cannot load,
+    so the providers' keys still work."""
+    try:
+        from AutoCua.universal_tool.web import search_services as services
+        return services()
+    except Exception:
+        debug_exception("search_services")
+        return []
+
+
+def key_names():
+    """Settings' key rows, id -> key name in the .env: the search services
+    and the LLM providers."""
+    return {s['id']: s['key'] for s in search_services()} | PROVIDER_KEY_MAP
 
 
 def read_api_keys():
@@ -1833,7 +1849,7 @@ def get_keys_status():
     try:
         keys = read_api_keys()
         status = {}
-        for provider_id, env_name in PROVIDER_KEY_MAP.items():
+        for provider_id, env_name in key_names().items():
             status[provider_id] = bool(keys.get(env_name, ''))
         # Nothing to set up, so always usable; a stopped Ollama is reported
         # by the run itself, with what to do.
@@ -1843,6 +1859,12 @@ def get_keys_status():
     except Exception:
         debug_exception("get_keys_status")
         return jsonify({})
+
+
+@app.route('/api/search-services', methods=['GET'])
+def get_search_services():
+    """The web search services, for their key rows in Settings."""
+    return jsonify(search_services())
 
 
 @app.route('/api/ollama/status', methods=['GET'])
@@ -1874,7 +1896,7 @@ def save_api_key():
         # space or line break around it must not be saved with it.
         key_value = (data.get('key') or '').strip()
 
-        env_name = PROVIDER_KEY_MAP.get(provider)
+        env_name = key_names().get(provider)
         if not env_name:
             return jsonify({'error': 'Unknown provider'}), 400
 
@@ -1895,7 +1917,7 @@ def delete_api_key():
         data = request.get_json()
         provider = data.get('provider')
 
-        env_name = PROVIDER_KEY_MAP.get(provider)
+        env_name = key_names().get(provider)
         if not env_name:
             return jsonify({'error': 'Unknown provider'}), 400
 
@@ -4109,7 +4131,7 @@ def _prepare_native() -> None:
     since debug_exception is silent in a checkout."""
     if IS_COMPILED:
         return
-    if (_REPO_ROOT / "main.py").is_file():
+    if (_REPO_ROOT / "autocua.py").is_file():
         from AutoCua.utils import rust
         try:
             rust.ensure_built()
@@ -5542,7 +5564,7 @@ def delete_chat(chat_id):
 def _read_main_system_prompt(agent_mode=None):
     """Best-effort read of the system prompt of the agent that owns a chat, so
     a downloaded conversation log shows the same SYSTEM PROMPT block as a
-    main.py run: the coder's for a Coder chat, else the computer-use
+    autocua.py run: the coder's for a Coder chat, else the computer-use
     agent's for this system (AutoCua/computer/<platform>). Only for chats
     saved without their exact log."""
     try:
@@ -5643,7 +5665,7 @@ if "--banner-mode" in sys.argv:
 
 # -----------------------------------------------------------------------------
 # Fix for bundled app (MUST be before any print statements). This module is
-# only imported for UI mode (main.py with UI = True), so there is no terminal
+# only imported for UI mode (autocua.py with UI = True), so there is no terminal
 # run to skip; only --banner-mode is skipped, the subprocess already wired its
 # stdio above.
 # -----------------------------------------------------------------------------

@@ -35,6 +35,7 @@ use super::tool::vault::service::{vault_service, DEVICE_ENTRIES, MAX_PIN_ATTEMPT
 use super::tool::videoplayer::service as videoplayer;
 use crate::universal_tool::web::service::WebService;
 use crate::android::agent::android_use::view::{py_str_of, truthy};
+use crate::android::tree::element::{bounds, is_input, read_tree};
 
 /// Python `str(x or "")`.
 fn str_or_empty(v: &Value) -> String {
@@ -79,6 +80,94 @@ fn each_result(action_data: &Value, mut results: Vec<Value>, reply: Value) -> Va
     }
     let said = reply.get("message").cloned().unwrap_or_else(|| json!("Unknown error"));
     json!({"status": status, "action": "multiple", "results": results, "message": said})
+}
+
+/// What the model reads when the guard below stops a call.
+const MOVED: &str = "Not run: the typing before this call changed the screen (the keyboard came up or the page slid), and this place no longer holds what this step's screenshot shows there. Nothing was tapped. Send this call, and the ones after it, again on the next screenshot.";
+
+/// The view a tap at one display point lands on, as the phone's tree has
+/// it: the smallest one that holds the point.
+#[derive(PartialEq)]
+struct Under {
+    class: String,
+    id: String,
+    label: String,
+    /// Left out for a text field: typing changes it, and that is no move.
+    text: String,
+    bounds: (i64, i64, i64, i64),
+}
+
+/// The view under (x, y) in a tree from read_tree(): every view when
+/// `inputs` is false, only the text fields when it is true.
+fn under(xml: &str, x: i64, y: i64, inputs: bool) -> Option<Under> {
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    let (px, py) = (x as f64, y as f64);
+    let mut best: Option<(f64, Under)> = None;
+    for n in doc.descendants().filter(|n| n.has_tag_name("node")) {
+        let class = n.attribute("class").unwrap_or("");
+        let Some((bx, by, bw, bh)) = bounds(n.attribute("bounds").unwrap_or("")) else {
+            continue;
+        };
+        let holds = bw > 0.0 && bh > 0.0 && px >= bx && py >= by && px < bx + bw && py < by + bh;
+        if !holds || (inputs && !is_input(class)) {
+            continue;
+        }
+        // Of two boxes of one size the later one is drawn over the other.
+        if best.as_ref().map_or(true, |(area, _)| bw * bh <= *area) {
+            let text = if is_input(class) { "" } else { n.attribute("text").unwrap_or("") };
+            best = Some((
+                bw * bh,
+                Under {
+                    class: class.to_string(),
+                    id: n.attribute("resource-id").unwrap_or("").to_string(),
+                    label: n.attribute("content-desc").unwrap_or("").to_string(),
+                    text: text.to_string(),
+                    bounds: (bx as i64, by as i64, bw as i64, bh as i64),
+                },
+            ));
+        }
+    }
+    best.map(|(_, view)| view)
+}
+
+/// A batch's guard against a tap on an old place. Typing brings the
+/// keyboard up and can slide the page, and the calls after it still aim at
+/// the places of the step's scan (measured: such a tap landed on another
+/// control). This is the phone's tree as read right before the batch's
+/// first typing call, and the point that call types at.
+struct Typed {
+    before: String,
+    at: (i64, i64),
+}
+
+impl Typed {
+    /// Does a tap at (x, y) still land on what it landed on before the
+    /// typing? Two looks at a fresh read of the tree: the field that was
+    /// typed into is where it was (a page that slid took it along), and the
+    /// view under the point is the one that was there. A read that fails
+    /// lets the call run as it always did.
+    fn moved(&self, x: i64, y: i64) -> bool {
+        let Ok(now) = read_tree() else {
+            return false;
+        };
+        let slid = match (under(&self.before, self.at.0, self.at.1, true), under(&now, self.at.0, self.at.1, true)) {
+            (Some(was), Some(is)) => {
+                was.class != is.class || was.id != is.id || (was.bounds.0, was.bounds.1) != (is.bounds.0, is.bounds.1)
+            }
+            (Some(_), None) => true,
+            // No text field read at that point before the typing: nothing to hold on to.
+            (None, _) => false,
+        };
+        slid || under(&self.before, x, y, false) != under(&now, x, y, false)
+    }
+}
+
+/// The calls that aim at a place of the step's scan.
+fn aims(action: &Value) -> bool {
+    matches!(
+        action.get("type").and_then(Value::as_str),
+        Some("click" | "input" | "scroll" | "vault" | "ground_click" | "ground_scroll")
+    )
 }
 
 /// The animated "🌐 Web..." line while a web search runs. Terminal only: the
@@ -305,7 +394,11 @@ impl ControllerView {
             _ => Vec::new(),
         };
 
-        for action_item in &actions {
+        // Set by the batch's first typing call, when a later call still aims
+        // at a place of this step's scan.
+        let mut typed: Option<Typed> = None;
+
+        for (index, action_item) in actions.iter().enumerate() {
             // Check stop before every action
             if self.stopped(py)? {
                 return Ok(stopped());
@@ -321,6 +414,34 @@ impl ControllerView {
                 continue;
             };
             let get = |key: &str| action_item.get(key).cloned().unwrap_or(Value::Null);
+
+            // After typing in this batch the screen may have moved: a call
+            // that aims at a place of the scan runs only if that place still
+            // holds what it held (Typed). If not, the batch stops here.
+            let aim = match action_type.as_str() {
+                "click" | "input" | "scroll" | "vault" => self.controller_service.tap_point(&get("id")),
+                "ground_click" | "ground_scroll" => self.controller_service.ground_xy(&get("x"), &get("y")),
+                _ => None,
+            };
+            if let (Some(typed), Some((x, y))) = (&typed, aim) {
+                if py.detach(|| typed.moved(x, y)) {
+                    eprintln!("✗ {action_type} not run: the screen moved after the typing before it");
+                    let mut result = json!({"status": "error", "action": action_type, "message": MOVED});
+                    if action_type.starts_with("ground") {
+                        result["x"] = get("x");
+                        result["y"] = get("y");
+                    } else {
+                        result["element"] = get("id");
+                    }
+                    results.push(result.clone());
+                    return Ok(result);
+                }
+            }
+            if typed.is_none() && matches!(action_type.as_str(), "input" | "vault") && actions[index + 1..].iter().any(aims) {
+                if let (Some(at), Ok(before)) = (aim, py.detach(read_tree)) {
+                    typed = Some(Typed { before, at });
+                }
+            }
 
             match action_type.as_str() {
                 // The phone calls below run adb (a tap is Android's own `input`
