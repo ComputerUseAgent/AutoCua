@@ -1,7 +1,7 @@
 # Agent Capabilities — every `run_agent` setting
 
-Reference for anyone (human or AI agent) editing [main.py](main.py). Everything
-`main.py` does is one call to `run_agent(...)`, and this file covers every
+Reference for anyone (human or AI agent) editing [autocua.py](autocua.py). Everything
+`autocua.py` does is one call to `run_agent(...)`, and this file covers every
 argument that call takes.
 
 **Pass every flag straight into the call:** `save_conversation=True`,
@@ -224,7 +224,7 @@ parallel, each as its own child process.
   error, or `Ctrl+C`. On Android it boots every copy of the emulator first,
   all at once, and stops them all at the end the same way.
 
-## How to write it in main.py
+## How to write it in autocua.py
 
 Write each task as its own string, then pass the first as `task` and the rest
 as a list in `extra_tasks`. There is no `task_2=` argument: the extras only
@@ -519,7 +519,7 @@ alone unless it saves its own conversation: with `True` it clears them first.
 ## What it writes (when `True`)
 
 Files land in the **current working directory**, wherever you ran
-`python main.py` from:
+`python autocua.py` from:
 
 ```
 conversation/
@@ -545,7 +545,7 @@ keep before the next one.
   `./parallel/task_N/` (a `devices` run: under each device's folder, e.g.
   `./parallel/My_iPhone/`).
 
-## How to turn it on in main.py
+## How to turn it on in autocua.py
 
 ```python
 run_agent(
@@ -813,7 +813,7 @@ with a printed notice.
   pass an exact simulator name such as `"iPad Pro 11-inch (M5)"` (any case).
   A partial name is treated as an exact one and fails.
 
-## How to use it in main.py
+## How to use it in autocua.py
 
 ```python
 run_agent(
@@ -853,11 +853,11 @@ AutoCua_data/
     └── MyApp-Simulator.ipa      # or MyApp.app
 ```
 
-`AutoCua_data/` sits next to `main.py` when you run `python main.py` from the
+`AutoCua_data/` sits next to `autocua.py` when you run `python autocua.py` from the
 repo (in your home folder for the packaged app, in the working directory for a
 pip install).
 
-**2. Name it in `main.py`:**
+**2. Name it in `autocua.py`:**
 
 ```python
 run_agent(
@@ -948,14 +948,14 @@ parallel tasks each simulator's boot thread starts its own install.
 
 ## What it is
 
-`main.py` is the only entry point. By default it runs `task` in the terminal;
+`autocua.py` is the only entry point. By default it runs `task` in the terminal;
 with `ui=True` it opens the **desktop app** instead (the native window with
 the chat, stages, skills and settings) and returns when that window closes.
 
 | | `ui=False` (default) | `ui=True` |
 |---|---|---|
-| What runs | `task` from `main.py`, in the terminal | The desktop app |
-| Mode / model / task | From `main.py` | Chosen inside the app |
+| What runs | `task` from `autocua.py`, in the terminal | The desktop app |
+| Mode / model / task | From `autocua.py` | Chosen inside the app |
 | Other flags in `run_agent(...)` | Honoured | Ignored |
 | Needs | An API key | An API key (Settings → API Keys works too). For the Chromium window, Electron: the first launch asks whether to download it (120 to 160 MB, once); without it the app opens in pywebview |
 
@@ -964,7 +964,7 @@ the chat, stages, skills and settings) and returns when that window closes.
 **`ui=False`: terminal.** Nothing opens; the agent prints its steps to the
 terminal exactly as described in the parts above.
 
-## How to turn it on in main.py
+## How to turn it on in autocua.py
 
 ```python
 run_agent(ui=True)          # open the desktop app instead of running a task
@@ -1015,7 +1015,7 @@ loads Flask or pywebview.
 
 `"computer use"` hands coding work to a **coding agent**, which can split it
 further across **minions**. By default they run hidden in the background and
-their output is not shown in the `main.py` terminal. With
+their output is not shown in the `autocua.py` terminal. With
 `external_terminal=True` each one opens in **its own terminal window**, so you
 can watch it work:
 
@@ -1071,7 +1071,7 @@ run_agent(
 ```
 
 - **Default: `None`**, so the key comes from `.env`. Prefer `.env`: a key in
-  `main.py` is easy to commit by accident, and this one is also passed on the
+  `autocua.py` is easy to commit by accident, and this one is also passed on the
   command line of every coding agent and minion the run starts, where other
   programs on the machine can see it.
 - Single task only: parallel runs drop it, and each task reads `.env`.
@@ -1201,7 +1201,7 @@ The emulator needs the computer's virtualization:
 When it's missing, the run stops before booting and says which of these to
 do. Google builds no emulator for Windows or Linux on ARM.
 
-## How to use it in main.py
+## How to use it in autocua.py
 
 ```python
 run_agent(

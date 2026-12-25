@@ -21,7 +21,7 @@ cache folder:
     Windows   %LOCALAPPDATA%/AutoCua/electron/v<version>-win32-<arch>/
     Linux     ${XDG_CACHE_HOME:-~/.cache}/AutoCua/electron/v<version>-linux-<arch>/
 
-Not AutoCua_data, which after a pip install is wherever main.py was run from
+Not AutoCua_data, which after a pip install is wherever autocua.py was run from
 (every such folder would get its own 300-400 MB copy), and not site-packages,
 which need not be writable and holds one copy per environment.
 AUTOCUA_ELECTRON_CACHE moves the folder. ELECTRON_MIRROR and

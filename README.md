@@ -292,10 +292,10 @@ pip install AutoCua
 
 On Linux, install a few distro packages first: see [Linux, from pip](#linux-from-pip).
 
-Put the four lines from [Pick a surface](#pick-a-surface) in a `main.py`, then:
+Put the four lines from [Pick a surface](#pick-a-surface) in an `autocua.py`, then:
 
 ```bash
-python main.py
+python autocua.py
 ```
 
 That is the whole API.
@@ -314,7 +314,7 @@ which come from your distro.
 |---|---|
 | **Browser agent** — Rust | Ships **prebuilt** in the Windows x64, Apple Silicon macOS and Linux x86_64 wheels. On any other platform pip builds it from the source distribution, which needs [Rust](https://rustup.rs) and a C compiler. |
 | **WebDriverAgent** — iOS | **Never downloaded.** It lives in `AutoCua_data/WebDriverAgent`. While it is missing, iOS automation is paused, and the terminal and the app show the one command that puts it there, with the full path: `git clone --depth 1 --branch v15.1.1 https://github.com/appium/WebDriverAgent.git "<your AutoCua_data>/WebDriverAgent"`. Needs full Xcode and git. |
-| **adb** — Android | **Downloaded when you say yes** on the terminal: by the setup scripts, by `python main.py` once before its window opens, or by `python -m AutoCua.android_connector.adb fetch` (the window itself cannot ask): Google's platform-tools, unless an `adb` is already on your PATH, from Google and pinned by size and SHA-256, never shipped in this repo. Nothing is installed on the phone. |
+| **adb** — Android | **Downloaded when you say yes** on the terminal: by the setup scripts, by `python autocua.py` once before its window opens, or by `python -m AutoCua.android_connector.adb fetch` (the window itself cannot ask): Google's platform-tools, unless an `adb` is already on your PATH, from Google and pinned by size and SHA-256, never shipped in this repo. Nothing is installed on the phone. |
 | **Android emulator** — Google's | **Downloaded on the first emulator run, after you accept Google's SDK terms on the terminal**: Google's emulator and the Android version it needs, about 2.5 GB, into a per-user folder. An Android Studio SDK that already has both is used instead. Needs the computer's hypervisor ([below](#android-optional)). |
 | **Android agent** — Rust | Ships **prebuilt** in the same three wheels as the browser agent. On any other platform the source distribution carries its sources, and it builds on the first Android run, about a minute, once, which needs [Rust](https://rustup.rs) and a C compiler. |
 | **Electron** — the desktop app's Chromium window | **Downloaded only if you say yes.** The first `ui=True` launch from a terminal asks (120 to 160 MB, once) on macOS 13+, Windows 10+ and Linux, except stock Ubuntu 23.10+ ([below](#the-desktop-app)); without it the app opens in pywebview. `python -m AutoCua.utils.electron` fetches it any time. No Node.js needed. |
@@ -389,16 +389,16 @@ Skip it on Fedora and openSUSE: their own ffmpeg builds leave out codecs the app
 and Packman have full ones). Without it, recordings are still compressed, on the CPU.
 
 Ubuntu and Debian refuse `pip install` into the system Python, so create a virtualenv first,
-inside the folder that holds your `main.py` and `.env` so the agent finds that `.env`. Build it on
+inside the folder that holds your `autocua.py` and `.env` so the agent finds that `.env`. Build it on
 your **distro's own `python3`** (3.10 or newer; 3.15 recommended): AutoCua loads the system PyGObject from inside
 the venv only for the same 3.x version, so a venv on another version stops with "cannot import gi".
 
 ```bash
-cd my-agent                         # the folder with your main.py and .env
+cd my-agent                         # the folder with your autocua.py and .env
 python3 -m venv .venv
 source .venv/bin/activate
 pip install AutoCua
-python main.py                      # the main.py from Quick start
+python autocua.py                   # the autocua.py from Quick start
 ```
 
 The browser and Android agents are prebuilt in the wheel, so you need no Rust or C compiler. On the first
@@ -412,7 +412,7 @@ The first scan also downloads the PP-OCRv6 models that read text the desktop doe
   time, it asks in the terminal whether to download Electron for its Chromium window (`y`, `n`
   for no and don't ask again, or Enter for not now); without it the same app opens in
   pywebview ([The desktop app](#the-desktop-app)).
-- Put your provider key in a `.env` file next to your `main.py`, or paste it into Settings in the
+- Put your provider key in a `.env` file next to your `autocua.py`, or paste it into Settings in the
   app, which saves it into that same `.env`.
 - Model names come from **[model_list.txt](https://github.com/ComputerUseAgent/AutoCua/blob/main/model_list.txt)** and are case sensitive. A name
   that is not on the list is forwarded verbatim and comes back as a 404.
@@ -430,10 +430,11 @@ bash setup_mac.sh            # macOS
 setup_windows.bat            # Windows
 
 cp .env.example .env         # add your provider key
-python main.py
+python autocua.py
 ```
 
-`main.py` is the whole configuration surface: one `run_agent(...)` call. Edit it in place:
+`autocua.py` is the whole configuration surface: one `run_agent(...)` call. As it comes, it opens
+the desktop app. For a run in the terminal, edit it in place:
 
 ```python
 run_agent(
@@ -1326,7 +1327,7 @@ agent: computer use on macOS, Windows and Linux, the iPhone and Android agents, 
 ```bash
 bash setup_mac.sh
 cp .env.example .env
-python main.py
+python autocua.py
 ```
 
 The script installs [uv](https://astral.sh/uv), creates a virtualenv on the Python already on
@@ -1355,7 +1356,7 @@ you on first launch. A terminal run does not, so grant it yourself.
 ```bat
 setup_windows.bat
 copy .env.example .env
-python main.py
+python autocua.py
 ```
 
 Setup installs uv and a Rust toolchain with mingw-w64 so you do not need Visual Studio, and
@@ -1371,7 +1372,7 @@ answering UAC prompts needs the Interception driver, which you add yourself
 bash setup_linux.sh
 source .venv/bin/activate
 cp .env.example .env
-python main.py
+python autocua.py
 ```
 
 The script installs the distro packages with `sudo` (the AT-SPI and GTK introspection bindings
@@ -1476,8 +1477,8 @@ AutoCua talks to the phone through Google's adb. If you already have one, it is 
 nothing is downloaded: Android Studio's platform-tools, `brew install android-platform-tools` on a
 Mac, `sudo apt install adb` on Linux, any `adb` on your PATH. Without one, AutoCua offers to fetch
 Google's platform-tools into `AutoCua/android_connector/`, pinned by size and SHA-256, after your y:
-the setup scripts do, `python main.py` does once before its window opens (a no is remembered), and
-`python -m AutoCua.android_connector.adb fetch` does on any terminal. In a checkout, `python main.py`
+the setup scripts do, `python autocua.py` does once before its window opens (a no is remembered), and
+`python -m AutoCua.android_connector.adb fetch` does on any terminal. In a checkout, `python autocua.py`
 also builds the Rust agents in the terminal before the window opens, once, in a minute or two,
 with the [Rust](https://rustup.rs) and C compiler the setup scripts install; the pip wheels ship them
 prebuilt. `python -m AutoCua.android_connector.adb` fetches adb and shows the phone on its own.
@@ -1583,7 +1584,7 @@ as it is the one the app used, and the `.env`'s old value is added at its end as
 ## Project layout
 
 ```
-main.py                    the only entry point: one run_agent(mode=, provider=, model=, task=, ...) call
+autocua.py                 the only entry point: one run_agent(mode=, provider=, model=, task=, ...) call
 pyproject.toml             the AutoCua package, dependencies and the maturin build
 agent_capabilities.md      every optional flag, in detail
 model_list.txt             provider and model names

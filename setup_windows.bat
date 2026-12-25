@@ -7,7 +7,7 @@ setlocal enabledelayedexpansion
 ::  Installs uv, creates venv\ and installs requirements_windows.txt into it.
 ::  It needs no Administrator rights, installs no driver and never reboots.
 ::  Platform-shared files
-::  (main.py, cli.py, ui/index.html, ui/script.js) detect the OS at
+::  (autocua.py, cli.py, ui/index.html, ui/script.js) detect the OS at
 ::  runtime, so no file patching is needed - one checkout runs on both macOS
 ::  and Windows as-is.
 ::
@@ -37,19 +37,19 @@ echo ============================================
 echo.
 
 :: --- 3. Sanity-check repo layout ---
-:: Required: main.py, requirements_windows.txt.
+:: Required: autocua.py, requirements_windows.txt.
 :: The Interception driver is neither vendored nor installed here - the end of
 :: this script says how to add it yourself (see THIRD_PARTY_NOTICES.md).
 :: Optional (proprietary): AutoCua\windows - skipped if absent.
 set "MISSING="
-if not exist "main.py" set "MISSING=main.py"
+if not exist "autocua.py" set "MISSING=autocua.py"
 if not exist "requirements_windows.txt" set "MISSING=requirements_windows.txt"
 
 if defined MISSING (
     echo [ERROR] Required file not found: %MISSING%
     echo.
     echo Are you running this from the repo root? Expected layout:
-    echo   ^<repo^>\main.py
+    echo   ^<repo^>\autocua.py
     echo   ^<repo^>\requirements_windows.txt
     echo.
     pause
@@ -230,7 +230,7 @@ echo [OK] Requirements installed
 :: --- 7. Rust toolchain (for the browser agent) ---
 :: The browser agent is a Rust extension module (AutoCua\browser, PyO3 cdylib)
 :: that AutoCua\browser\agent\__init__.py compiles on first import. No cargo
-:: means  python main.py  dies with "cargo not found" the moment the browser
+:: means  python autocua.py  dies with "cargo not found" the moment the browser
 :: mode is selected, so the toolchain belongs in setup rather than in a README
 :: step.
 ::

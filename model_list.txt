@@ -1,7 +1,7 @@
 AutoCua - Supported Providers & Models
 ========================================
 
-In main.py, pass them straight to run_agent:
+In autocua.py, pass them straight to run_agent:
 
     run_agent(
         mode="computer use",

@@ -142,7 +142,7 @@ screen_record.py
 /cli_minion_result
 
 # User data — lives OUTSIDE the install folder so an uninstall can't destroy it
-# (the installer's [UninstallDelete] wipes all of {app}). `python main.py` puts
+# (the installer's [UninstallDelete] wipes all of {app}). `python autocua.py` puts
 # it at the repo root; the packaged build uses <home>/AutoCua_data. The default
 # skills are tracked inside the package (AutoCua/default_skills/), so nothing
 # under here is tracked except vault/README.md (the credentials.json format).

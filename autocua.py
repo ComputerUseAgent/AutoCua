@@ -7,12 +7,6 @@ from AutoCua.agent_launcher import run_agent
 load_dotenv()
 
 run_agent(
-    mode="coder",
-    provider="aws",
-    model="grok-4.7",
-    task="add 2 number",
-    save_conversation=True,
-    external_terminal=True,
     ui=True
 )
 

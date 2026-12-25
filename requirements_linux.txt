@@ -115,11 +115,11 @@ google-genai>=1.64
 
 
 # ======================================================================
-# 3. Desktop GUI app (main.py with UI = True)
+# 3. Desktop GUI app (autocua.py with UI = True)
 # ======================================================================
 # AutoCua/ui/service.py is shared across platforms and imports flask
 # and webview at module level, with werkzeug further down. Headless
-# `python main.py` (UI = False) needs none of this group.
+# `python autocua.py` (UI = False) needs none of this group.
 #
 # pywebview uses its GTK backend here, which needs the WebKit typelib and
 # pycairo from the distro — `sudo apt install gir1.2-webkit2-4.1

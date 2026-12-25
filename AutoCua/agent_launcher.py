@@ -47,7 +47,7 @@ import threading
 import time
 from pathlib import Path
 
-# Repo root (the folder holding main.py and the AutoCua package) — parallel
+# Repo root (the folder holding autocua.py and the AutoCua package) — parallel
 # children run with cwd inside ./parallel/task_N/, so they need this on
 # PYTHONPATH to import AutoCua.
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -413,7 +413,7 @@ def _any_case(launch):
 
     Every flag is spelt in lower case (agent_capabilities.md), and Python
     tells capitals apart: a flag written with one was another flag, which
-    nobody takes, so it was dropped without a word (seen: main.py's
+    nobody takes, so it was dropped without a word (seen: autocua.py's
     Fullscreen=True, and no full screen). Only the names are lowered; a value
     goes through as it is written. A flag given twice in two spellings is
     refused, as Python refuses one given twice.
@@ -471,7 +471,7 @@ def run_agent(mode=None, provider=None, model=None, task=None, os=None,
 
     extra_tasks ("browser", and "mobile use, ios" or "mobile use, android"
     with device="simulation"): optional list of additional task strings
-    (main.py's task_2, task_3, ...). Any non-empty entries make ALL tasks —
+    (autocua.py's task_2, task_3, ...). Any non-empty entries make ALL tasks —
     including `task` — run in parallel: in browser mode each as its own agent
     sharing one Chrome, pinned to its own single tab; on iOS each on its own
     simulator; on Android each on its own copy of the emulator.

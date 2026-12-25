@@ -21,7 +21,7 @@
 #
 # After it finishes:
 #   source .venv/bin/activate
-#   python app.py                # launch the GUI app (macOS + Windows)
+#   python autocua.py            # open the app
 #
 
 set -e
@@ -115,7 +115,7 @@ ask_yes_no() {
 # PyPI packages, much faster, and it resolves the whole tree at once instead of
 # one package at a time).
 #
-# The old "sync shared files to macOS flavor" step is long gone too — main.py,
+# The old "sync shared files to macOS flavor" step is long gone too — autocua.py,
 # cli.py, ui/index.html and ui/script.js detect the OS at runtime,
 # so a single checkout runs on both macOS and Windows with zero file patching.
 print_step "STEP 1: Checking for uv"
@@ -221,7 +221,7 @@ fi
 # The browser agent is the one mode that isn't pure Python: AutoCua/browser
 # is a PyO3 cdylib that AutoCua/browser/agent/__init__.py compiles with cargo
 # on first import. No cargo means
-#     python main.py
+#     python autocua.py
 # dies with "cargo not found" the moment the browser mode is selected, so the
 # toolchain belongs in setup rather than in a README step. setup_windows.bat
 # has done this since it shipped; this is the macOS half of the same step.
@@ -631,7 +631,7 @@ print_ok "Dependencies installed into $VENV_DIR/"
 printf "\n"
 print_info "Next steps:"
 printf "    source %s/bin/activate\n" "$VENV_DIR"
-[ -f "main.py" ]             && printf "    python main.py               # run the CLI agent\n"
+[ -f "autocua.py" ]          && printf "    python autocua.py            # open the app\n"
 [ -f "app.py" ]              && printf "    python app.py                # launch the GUI app\n"
 [ -f "mac_binary_build.py" ] && printf "    python mac_binary_build.py   # produce AutoCua.dmg\n"
 printf "\n"
@@ -639,7 +639,7 @@ case "$IOS_STATE" in
     ready)
         print_ok "iPhone / iPad: WebDriverAgent ready at $WDA_DIR  (version: $WDA_ACTUAL)"
         print_info "To sign it onto a device, open the sign & run UI, either way works:"
-        printf "    python main.py                             # the app: Settings > Connect Device > iPhone\n"
+        printf "    python autocua.py                          # the app: Settings > Connect Device > iPhone\n"
         printf "    python AutoCua/ios_connector/setup.py      # or standalone, on port 8765\n"
         print_info "You will need an Apple ID added in Xcode (Settings > Accounts), and"
         print_info "the iPhone on USB, unlocked and trusting this Mac. A free Apple ID's"
