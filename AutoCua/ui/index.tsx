@@ -92,6 +92,7 @@ const PROVIDERS: [string, string, string, string][] = [
     ['google', 'https://aistudio.google.com/apikey', 'Google', 'AIza...'],
     ['specstream', 'https://specstream.ai/workspace/keys', 'SpecStream', 'Enter API key...'],
     ['sofya', 'https://sofya.co/dashboard', 'Sofya', 'sofya_live_...'],
+    ['searchapi', 'https://www.searchapi.io', 'SearchApi', 'Enter API key...'],
 ];
 
 // Settings Panel Overlay (script.js, device_connect.js and left_bar.js drive it).

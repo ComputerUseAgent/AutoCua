@@ -984,6 +984,7 @@ PROVIDER_KEY_MAP = {
     # Web-search key for the `web` tool on providers without native search (not an LLM provider).
     'specstream': 'SPECSTREAM_API_KEY',
     'sofya': 'SOFYA_API_KEY',
+    'searchapi': 'SEARCHAPI_API_KEY',
 }
 
 # Providers that run without a key (a model on this machine), so the app
