@@ -34,7 +34,7 @@
 //!   request, each in front of the answer the model gave on it: the docs say
 //!   to keep at most the last 3 in context. The loops keep only the current
 //!   one, so this provider keeps the two before it by itself (past_shots);
-//! - the output cap never passes the model's own (the table's max_output);
+//! - the output cap never passes the model's own (the table's max_tokens);
 //! - temperature is H Company's figure for the kind of call;
 //! - a 429 (over the tier's requests a minute: 10 on a free account) is
 //!   waited out for the seconds its retry-after header gives, and asked again.
@@ -90,11 +90,12 @@ const CURRENT_SCREEN: &str = "Current screen: act on this one.\n<observation>\n"
 /// sent none: it is the same in every reply, so it names no step.
 const NO_CALL_ID: &str = "call_0";
 
-/// The output cap of every agent but the coder, when the caller gives none.
+/// The output cap of every agent but the coder for a model with no table
+/// entry, when the caller gives none.
 const STEP_MAX_TOKENS: i64 = 8192;
 
 /// The most a model may write when its table entry does not say
-/// (max_output): the smallest cap H Company serves, the Holo3 models'.
+/// (max_tokens): the smallest cap H Company serves, the Holo3 models'.
 const SMALLEST_MAX_OUTPUT: i64 = 8192;
 
 /// How many times one request waits out a 429 before the 429 is the answer.
@@ -457,19 +458,18 @@ impl HCompanyProvider {
         let headers = dict(py, &[("Authorization", &auth), ("Content-Type", &lit(py, "application/json"))])?;
 
         // Output cap. The caller's own (the handoff manager passes 10k,
-        // LLMManager.max_tokens), else STEP_MAX_TOKENS, and for the coder its
-        // table entry's coder_max_tokens, else 32768 (out_cap). Never above
-        // what the API lets this model write, the table's max_output (the
+        // LLMManager.max_tokens), else the table entry's max_tokens (out_cap).
+        // Never above what the API lets this model write, that same number (the
         // docs: a request for more is a 400); thinking is counted in it.
         // wanted = self.max_tokens or out_cap(self.cli_agent, STEP_MAX_TOKENS, self.model_info)
-        // "max_tokens": min(wanted, self.model_info.get("max_output") or SMALLEST_MAX_OUTPUT)
+        // "max_tokens": min(wanted, self.model_info.get("max_tokens") or SMALLEST_MAX_OUTPUT)
         let wanted = or(attr(me, "max_tokens")?, || {
             let out_cap = g(py, "out_cap")?;
             let cli_agent = attr(me, "cli_agent")?;
             let model_info = attr(me, "model_info")?;
             out_cap.call1((cli_agent, STEP_MAX_TOKENS, model_info))
         })?;
-        let most = or(get(&attr(me, "model_info")?, "max_output")?, || {
+        let most = or(get(&attr(me, "model_info")?, "max_tokens")?, || {
             Ok(SMALLEST_MAX_OUTPUT.into_pyobject(py)?.into_any())
         })?;
         let max_tokens = g(py, "min")?.call1((wanted, most))?;

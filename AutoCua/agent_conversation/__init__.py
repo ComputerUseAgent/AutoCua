@@ -3,7 +3,7 @@
 All conversation-memory management lives in this package: saving, loading and
 optimizing a session's conversation, and the on-disk session folders + index.
 The agent stays a thin one-shot loop; app.py talks ONLY to ConversationService
-(load a session -> trigger the main agent -> save the run). main.py / cli.py
+(load a session -> trigger the main agent -> save the run). autocua.py / cli.py
 never import this package, so they remain direct one-shot entry points.
 
 The service is Rust (service.rs), its part of the one Rust extension,

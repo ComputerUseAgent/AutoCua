@@ -121,9 +121,9 @@ const CLI_FALLBACK_CANDIDATES: [(&str, &[&str]); 10] = [
     // it has nothing to fall back TO and correctly resolves to None.
     ("openai", &["gpt-6.3-astra"]),
     ("openrouter", &["gemini-3.6-flash", "gpt-6.3-astra"]),
-    ("anthropic", &["claude-haiku-4.5", "claude-sonnet-5"]),
+    ("anthropic", &["claude-haiku-5.5", "claude-sonnet-5.6"]),
     ("google", &["gemini-3.6-flash", "gemini-4-argon"]),
-    ("perplexity", &["gemini-3.6-flash", "kimi-k3"]),
+    ("perplexity", &["gemini-3.8-flash", "gpt-6.2-sol"]),
     ("together", &["minimax-m3", "inkling"]),
     // Single entry, like groq: one registered model, so nothing to fall back TO.
     ("cerebras", &["qwen-3.8-27b"]),
@@ -1109,8 +1109,8 @@ fn apply_thinking(py: Python<'_>, provider: &Obj<'_>) -> PyResult<()> {
 /// effort everywhere else) and its coder_ twin, the same, since the coder
 /// takes the same level as every other agent. "off" is "none" there, but
 /// Anthropic's own "off" (anthropic/view.rs sends thinking disabled), and
-/// Bedrock's Claude, which keeps effort low and drops its thinking. "on" (a
-/// model with no levels) is Anthropic's own "on" (Haiku: thinking at the
+/// Bedrock's Claude, which gets thinking disabled at effort low. "on" (a
+/// model with no levels) is Anthropic's own "on" (thinking at the
 /// smallest budget, which takes tool_choice auto and no sampling knobs),
 /// "medium" on Ollama, "low" elsewhere: each of them turns it on. Bedrock's
 /// Claude thinks (adaptive) at every level but off. The keys are put back
@@ -1160,16 +1160,11 @@ pub fn write_level(py: Python<'_>, provider: &str, model: &str, entry: &Bound<'_
     entry.set_item(field, value)?;
     entry.set_item(coder.as_str(), value)?;
     if bedrock_claude {
+        // Claude 5 thinks when the field is missing, so "off" has to say it.
         for key in ["thinking", "coder_thinking"] {
-            if level == "off" {
-                if entry.contains(key)? {
-                    entry.del_item(key)?;
-                }
-            } else {
-                let adaptive = PyDict::new(py);
-                adaptive.set_item("type", "adaptive")?;
-                entry.set_item(key, adaptive)?;
-            }
+            let thinking = PyDict::new(py);
+            thinking.set_item("type", if level == "off" { "disabled" } else { "adaptive" })?;
+            entry.set_item(key, thinking)?;
         }
     }
     if provider == "anthropic" && level == "on" {

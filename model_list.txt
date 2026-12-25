@@ -1,7 +1,7 @@
 AutoCua - Supported Providers & Models
 ========================================
 
-In main.py, pass them straight to run_agent:
+In autocua.py, pass them straight to run_agent:
 
     run_agent(
         mode="computer use",
@@ -30,20 +30,26 @@ gpt-6.3-astra             medium    high      yes
 gpt-6-luna                low       medium    yes
 gpt-6.2-sol               low       medium    yes
 gpt-6.1-terra             low       medium    yes
-claude-opus-5             medium    high      yes
-claude-sonnet-5           low       medium    yes
-claude-sonnet-5.5         low       medium    yes
-claude-opus-5.5           medium    high      yes
+gpt-6.2-astra             medium    high      yes
+gpt-6.1-sol               low       medium    yes
+gpt-6-astra               medium    high      yes
+gpt-6-sol                 low       medium    yes
+claude-opus-5.6           low       medium    yes
+claude-sonnet-5.6         low       medium    yes
+claude-haiku-5.5          low       medium    yes
 grok-4.7                  low       medium    yes
 mimo-v2.6-pro-ultraspeed  low       low       yes
 deepseek-v4.1-flash       low       medium    yes
 deepseek-v4.1-flash-1017  low       low       yes
+deepseek-v4.1-flash-1214  low       low       yes
 minimax-m3.1-flash        low       medium    yes
 muse-wonder               low       medium    yes
-claude-opus-5-fast        low       medium    yes
+mistral-5-flash           low       high      yes
+mistral-5-nano            low       high      yes
 mistral-medium-3.5        none      none      yes
+qwen4-max                 low       high      yes
+qwen4-35b-a3b             low       high      yes
 qwen3.8-max-0902          low       medium    yes
-qwen3.8-flash             low       medium    yes
 
 
 --------------------------------------------------------------
@@ -70,11 +76,9 @@ provider="anthropic"
 --------------------------------------------------------------
 model name                thinking  coder     vision
 --------------------------------------------------------------
-claude-haiku-4.5          sampling  sampling  yes
-claude-opus-5             low       medium    yes
-claude-sonnet-5           low       medium    yes
-claude-sonnet-5.5         low       medium    yes
-claude-opus-5.5           low       medium    yes
+claude-opus-5.6           low       medium    yes
+claude-sonnet-5.6         low       medium    yes
+claude-haiku-5.5          low       medium    yes
 
 
 --------------------------------------------------------------
@@ -95,12 +99,23 @@ provider="perplexity"
 --------------------------------------------------------------
 model name                thinking  coder     vision
 --------------------------------------------------------------
+claude-opus-5.6           low       medium    yes
+gpt-6.3-astra             medium    high      yes
+gpt-6.2-astra             medium    high      yes
+gpt-6.2-sol               low       medium    yes
+gpt-6.1-sol               low       medium    yes
+gpt-6.1-terra             low       medium    yes
+gpt-6-astra               medium    high      yes
+gpt-6-sol                 low       medium    yes
+gpt-6-luna                low       medium    yes
 gemini-4-argon            low       medium    yes
-gemini-3.6-flash          low       medium    yes
+gemini-4-carbon           low       medium    yes
+gemini-4-neon             xhigh     high      yes
+gemini-4-helium           low       medium    yes
+gemini-4-hydrogen         low       medium    yes
 gemini-3.8-flash          low       medium    yes
-grok-4.5                  low       medium    yes
-kimi-k3                   low       medium    yes
-glm-5.3-flash             low       high      yes
+deepseek-v4.1-flash       low       high      yes
+deepseek-v4.1-flash-1214  low       high      yes
 
 
 
@@ -127,10 +142,9 @@ provider="requesty"
 --------------------------------------------------------------
 model name                thinking  coder     vision
 --------------------------------------------------------------
-claude-sonnet-5           low       medium    yes
-claude-sonnet-5.5         low       medium    yes
-claude-opus-5             medium    high      yes
-claude-opus-5.5           medium    high      yes
+claude-opus-5.6           low       medium    yes
+claude-sonnet-5.6         low       medium    yes
+claude-haiku-5.5          low       medium    yes
 gemini-3.6-flash          default   default   yes
 gemini-4-argon            low       medium    yes
 gpt-6.3-astra             default   default   yes
@@ -147,9 +161,9 @@ model name                thinking  coder     vision
 --------------------------------------------------------------
 kimi-k3                   low       medium    yes
 grok-4.7                  low       medium    yes
-claude-opus-4.7           low       medium    yes
-claude-opus-4.6           low       medium    yes
-claude-sonnet-4.6         low       medium    yes
+claude-opus-5.6           low       medium    yes
+claude-sonnet-5.6         low       medium    yes
+claude-haiku-5.5          low       medium    yes
 
 
 --------------------------------------------------------------

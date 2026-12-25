@@ -48,9 +48,10 @@ use Value::{Flag, Map, Number, Text};
 // tool calling — the two things this loop needs on every step.
 //
 // Sampling and reasoning are set once in service.py, not per model:
-// temperature 1, top_p 0.95, seed 42, max_completion_tokens 32768, and
-// reasoning_effort "high" for the coder and its minions, "low" for every other
-// agent.
+// temperature 1, top_p 0.95, seed 42, and reasoning_effort "high" for the coder
+// and its minions, "low" for every other agent.
+// max_tokens: how long one answer may be, its thinking included, for every
+// agent and the coder. The model's own maximum.
 // effort: the reasoning level every agent sends; coder_effort: the coder's.
 
 // One block per model, in the table's order, and in each block the entry's
@@ -63,6 +64,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("qwen-3.8-27b")),
         ("vision", Flag(true)),
         ("display_name", Text("Qwen 3.8 27B")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("high")),
     ]),

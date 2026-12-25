@@ -117,7 +117,8 @@ Each step includes:
 1. The ToDo is your high-level task list (`task_1`, `task_2`, ...) - context setup for <user_request>. Per-step planning lives in <next_goal>, so keep the ToDo short.
 2. Simple request, then a short ToDo (or skip it if trivial). Complex request, then reason out the plan first, then write the ToDo capturing those tasks.
 3. Timing is flexible: create it at iteration 1 by default, but you MAY create or expand it later mid-loop if the task proves more complex than it first looked and no ToDo yet captures it.
-4. Format: call `todo_list` with `value` = "Objective: <goal>\n- [ ] task_1\n- [ ] task_2" (auto-numbered). Advance with `update_todo`; re-issue `todo_list` only to re-capture the plan when it materially changes.
+4. A line that cannot be proved as written (the app gives the part in other terms or units, has no control for it, or its list does not follow the control once set) stays open: find another way to prove it - where the app explains its terms, the item's own details, a view where the control works, a command that reads the value, or, last, every result. Replacing the line is the last option: once you have that other way, replace the line with `rewrite_todo` to name it, saying what the screen showed. The new line still points at <user_request>: the part keeps the request's words, and a line is never replaced to make it easier to tick.
+5. Format: call `todo_list` with `value` = "Objective: <goal>\n- [ ] task_1\n- [ ] task_2" (auto-numbered). Advance with `update_todo`; re-issue `todo_list` only to re-capture the plan when it materially changes.
 </todo_capability>
 <scratchpad>
 1. This is your durable scratchpad. Use it for verified checkpoints AND any key fact you need to remember (file paths, metrics, scraped data, observations) or to highlight the answer to any <user_request /> that is asked as a question.

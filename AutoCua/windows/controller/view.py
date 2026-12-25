@@ -295,7 +295,7 @@ class ControllerView:
             cli_callback: Optional callback for CLI agent streaming (await_start/task_start/task_line/task_end/await_end)
             api_key: Optional runtime API key for LLM providers (passed to CLI agent)
             stop_event: Optional threading.Event for stopping actions mid-execution
-            external_terminal: If True, dispatched CLI sub-agents are launched in their own visible cmd console (CREATE_NEW_CONSOLE) instead of having their stdout/stderr piped back. Used by main.py headless mode so the user can watch sub-agent progress live.
+            external_terminal: If True, dispatched CLI sub-agents are launched in their own visible cmd console (CREATE_NEW_CONSOLE) instead of having their stdout/stderr piped back. Used by autocua.py headless mode so the user can watch sub-agent progress live.
             cli_report_usage: If True, dispatched CLI agents get `--report-usage`:
                 the coder sends each call's token usage up its stdout, for the
                 frontend memory bar. Only the Shell-use path (frontend
@@ -1346,7 +1346,7 @@ class ControllerView:
                     cli_proc = None
 
                     if self.external_terminal:
-                        # Headless main.py mode: give the sub-agent its own
+                        # Headless autocua.py mode: give the sub-agent its own
                         # visible cmd console so the user can watch it live.
                         # Output is inherited (no PIPE) — it appears in the
                         # new console window. CREATE_NEW_CONSOLE keeps the

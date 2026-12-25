@@ -15,8 +15,8 @@ one folder no installer owns:
 
     base = Path.home()   packaged build   -> C:/Users/<u>/AutoCua_data
                                           -> /Users/<u>/AutoCua_data on macOS
-    base = <repo root>   `python main.py` -> <repo>/AutoCua_data
-    base = cwd           pip install      -> <where you ran main.py>/AutoCua_data
+    base = <repo root>   `autocua.py`     -> <repo>/AutoCua_data
+    base = cwd           pip install      -> <where you ran autocua.py>/AutoCua_data
                                              (created the first time anything
                                              asks for it)
 
@@ -82,11 +82,11 @@ def _base_dir() -> Path:
     """Parent folder that holds AutoCua_data/ (not created here)."""
     if IS_COMPILED:
         return _home_dir()
-    # Dev = the checkout this file lives in (main.py beside the package).
-    if (_REPO_ROOT / "main.py").is_file():
+    # Dev = the checkout this file lives in (autocua.py beside the package).
+    if (_REPO_ROOT / "autocua.py").is_file():
         return _REPO_ROOT
     # pip install: the package sits in site-packages, so the data goes next to
-    # whatever main.py the user ran — the working directory. data_root()
+    # whatever autocua.py the user ran — the working directory. data_root()
     # creates the folder the first time it is asked for.
     return Path.cwd()
 
@@ -123,7 +123,7 @@ def data_root() -> Path:
 
 def _default_env_file(root: Path, chosen: bool) -> Path:
     """The .env when nothing pinned one yet: beside the data folder, the .env
-    you edit by hand (<repo>/.env in a checkout, the folder you run main.py
+    you edit by hand (<repo>/.env in a checkout, the folder you run autocua.py
     from after pip install), taken from the path as it is, so a symlinked
     AutoCua_data does not move it. Inside the data folder for a folder you
     chose with AutoCua_DATA_DIR (the folder above it may not be yours to
@@ -306,7 +306,7 @@ def vault_file() -> Path:
 # panel and the Telegram bot write, and every reader (llm_provider, Settings,
 # Telegram) reads that same file. data_root() decides where it is once, and
 # pins it in AutoCua_ENV_FILE for every child (_default_env_file): beside
-# AutoCua_data (<repo>/.env in a checkout, the folder you run main.py from after
+# AutoCua_data (<repo>/.env in a checkout, the folder you run autocua.py from after
 # pip install), or inside it.
 #
 # python-dotenv parses it, the parser load_dotenv uses, so quotes, `export` and

@@ -8,7 +8,7 @@
 #   maturin build --release -o dist            # -> dist/autocua-*.whl
 #
 # note/pypi-release.md has the per-machine commands. A checkout keeps working
-# exactly as before (python main.py, the setup scripts, cargo building the
+# exactly as before (python autocua.py, the setup scripts, cargo building the
 # agents on first import).
 
 [build-system]
@@ -35,7 +35,7 @@ classifiers = [
     "Programming Language :: Rust",
 ]
 
-# Everything main.py needs on either platform, terminal and UI alike. The
+# Everything autocua.py needs on either platform, terminal and UI alike. The
 # markers pick the OS; the floors are the versions the Windows list pinned.
 dependencies = [
     "requests>=2.34.2",

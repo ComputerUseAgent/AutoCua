@@ -278,7 +278,8 @@ pub const REASONING_RESULT: &str = "ok";
 /// call in quality mode, the first action call in fast mode and in older
 /// saves) and shown as
 /// their own fields; the notes call itself is NOT listed under action, and a
-/// missing `thinking` renders as "skipped". A turn without notes (scrape mode
+/// missing `thinking` renders as "skipped"; Claude's `agent_memory` and Fast's
+/// `memory` have none, so their turns render without one. A turn without notes (scrape mode
 /// has no notes tool) renders without those fields, and a fast turn (its note
 /// on the `memory` call) with the one it has: `memory`, or `next_goal` in an
 /// older save. What its screenshot showed comes first, as "image_to_text".
@@ -286,6 +287,7 @@ pub const REASONING_RESULT: &str = "ok";
 pub fn snapshot_value(text: &str, calls: &Value) -> Value {
     let mut actions: Vec<Value> = Vec::new();
     let mut fast_notes = false;
+    let mut claude = false;
     let mut noted = false;
     let mut thinking = String::new();
     let mut memory = String::new();
@@ -331,6 +333,7 @@ pub fn snapshot_value(text: &str, calls: &Value) -> Value {
                 fast_notes = true;
             }
             // `agent_memory` is Claude's notes tool (quality mode).
+            claude |= name_str == "agent_memory";
             if name_str == "reasoning" || name_str == "agent_memory" || name_str == "memory" {
                 noted = true;
                 continue; // its whole content is the note fields above
@@ -358,11 +361,11 @@ pub fn snapshot_value(text: &str, calls: &Value) -> Value {
     }
     // Older saves have the notes on the first action call.
     noted |= !(thinking.is_empty() && memory.is_empty() && next_goal.is_empty());
-    if thinking.is_empty() {
+    if thinking.is_empty() && !claude && !fast_notes {
         thinking = words.trim().to_string();
-    }
-    if noted && !fast_notes && thinking.is_empty() {
-        thinking = SKIPPED_THINKING.to_string();
+        if noted && thinking.is_empty() {
+            thinking = SKIPPED_THINKING.to_string();
+        }
     }
     if !thinking.is_empty() {
         turn.insert("thinking".into(), json!(thinking));

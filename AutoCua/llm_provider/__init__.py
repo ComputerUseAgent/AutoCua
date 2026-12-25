@@ -32,8 +32,9 @@ LLM_HTTP_TIMEOUT = (15, 180)
 # provider that way) wait longer and may write longer, and each model's
 # table entry states its coder settings next to its normal ones:
 # coder_effort (or coder_<the table's level field>), coder_tool_choice,
-# coder_thinking, coder_max_tokens. Every other agent keeps
-# LLM_HTTP_TIMEOUT, its provider's own cap and the table's normal fields.
+# coder_thinking. Every other agent keeps LLM_HTTP_TIMEOUT and the table's
+# normal fields. max_tokens is one number per model, for all of them;
+# CODER_MAX_TOKENS is the coder's for a model that has no table entry.
 CODER_HTTP_TIMEOUT = (15, 600)
 CODER_MAX_TOKENS = 32768
 
@@ -45,11 +46,10 @@ def http_timeout(cli_agent: bool):
 
 def out_cap(cli_agent: bool, default: int, info: dict = None,
             coder_default: int = CODER_MAX_TOKENS) -> int:
-    """The output cap: `default` for every agent but the coder, which gets
-    its table entry's `coder_max_tokens`, else `coder_default`."""
-    if not cli_agent:
-        return default
-    return (info or {}).get("coder_max_tokens") or coder_default
+    """The output cap: the table entry's `max_tokens`, the same for every
+    agent and the coder. A model with no entry (a typed name) gets `default`,
+    and `coder_default` in the coder."""
+    return (info or {}).get("max_tokens") or (coder_default if cli_agent else default)
 
 
 # A thread that calls the model at a thinking level of its own keeps the model's

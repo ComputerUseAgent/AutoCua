@@ -3,16 +3,16 @@ window.* push callbacks, the provider/api-key/settings/path helpers, and (at
 the end of this file) the order-sensitive process bootstrap plus the window
 (the Chromium desktop shell in AutoCua/desktop when it is installed, else
 pywebview's) and main(). It used to be split across app.py and this file;
-app.py is gone and main.py is the only entry point:
+app.py is gone and autocua.py is the only entry point:
 
-    UI = True   in main.py  ->  AutoCua.ui.service.main()   (this file)
-    UI = False  in main.py  ->  run_agent(...) in the terminal
+    UI = True   in autocua.py  ->  AutoCua.ui.service.main()   (this file)
+    UI = False  in autocua.py  ->  run_agent(...) in the terminal
 
 This module is imported ONLY for UI mode, so its import-time bootstrap
 (stdio fixup, banner-mode stdio, the compiled build's embedded open() patch)
 never touches a terminal run. The controller/telegram modules
 that did `from app import debug_log, IS_COMPILED, app_data_dir` take their
-try/except fallbacks now. For binary builds, point Nuitka at main.py (or at
+try/except fallbacks now. For binary builds, point Nuitka at autocua.py (or at
 this file); Nuitka follows imports."""
 
 import io
@@ -4109,7 +4109,7 @@ def _prepare_native() -> None:
     since debug_exception is silent in a checkout."""
     if IS_COMPILED:
         return
-    if (_REPO_ROOT / "main.py").is_file():
+    if (_REPO_ROOT / "autocua.py").is_file():
         from AutoCua.utils import rust
         try:
             rust.ensure_built()
@@ -5542,7 +5542,7 @@ def delete_chat(chat_id):
 def _read_main_system_prompt(agent_mode=None):
     """Best-effort read of the system prompt of the agent that owns a chat, so
     a downloaded conversation log shows the same SYSTEM PROMPT block as a
-    main.py run: the coder's for a Coder chat, else the computer-use
+    autocua.py run: the coder's for a Coder chat, else the computer-use
     agent's for this system (AutoCua/computer/<platform>). Only for chats
     saved without their exact log."""
     try:
@@ -5643,7 +5643,7 @@ if "--banner-mode" in sys.argv:
 
 # -----------------------------------------------------------------------------
 # Fix for bundled app (MUST be before any print statements). This module is
-# only imported for UI mode (main.py with UI = True), so there is no terminal
+# only imported for UI mode (autocua.py with UI = True), so there is no terminal
 # run to skip; only --banner-mode is skipped, the subprocess already wired its
 # stdio above.
 # -----------------------------------------------------------------------------

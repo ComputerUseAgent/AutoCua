@@ -65,6 +65,11 @@ use Value::{Flag, Number, Text};
 // Reasoning cannot be switched off on Gemini, Grok 4.5 or Qwen — those are
 // mandatory-reasoning models, so the lowest level they publish is the floor.
 
+// max_tokens: how long one answer may be, its thinking included, for every
+// agent and the coder. 32768, not the models' own maximum (65536 to 943718):
+// OpenRouter wants the money for the whole number in the account before it
+// starts, and answers 402 when it is not there.
+
 // One block per model, in the table's order, and in each block the entry's
 // keys in their order. To add an OpenRouter model, copy a block and change
 // its values: Text("..."), Flag(true) / Flag(false) and Number(16000). The
@@ -74,6 +79,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("google/gemini-3.6-flash")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 3.6 Flash")),
+        ("max_tokens", Number(32768)),
         // 3.6 Flash is the one Gemini that publishes `minimal`.
         ("effort", Text("minimal")),
         ("coder_effort", Text("low")),
@@ -82,6 +88,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("google/gemini-3.8-flash")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 3.8 Flash")),
+        ("max_tokens", Number(32768)),
         // 3.8 Flash publishes low/medium/high only - `minimal` returns an
         // error there - so `low` is its floor.
         ("effort", Text("low")),
@@ -96,6 +103,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("google/gemini-4-argon")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Argon")),
+        ("max_tokens", Number(32768)),
         // Probed 2026-11-04 with the real driver and coder prompts: `low`
         // batches the notes call with the actions and reads its tool results
         // on the next turn. About ten seconds a call.
@@ -108,6 +116,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("google/gemini-4-carbon")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Carbon")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
@@ -115,6 +124,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("google/gemini-4-hydrogen")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Hydrogen")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
@@ -125,6 +135,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("google/gemini-4-neon")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Neon")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("xhigh")),
         ("coder_effort", Text("high")),
     ]),
@@ -133,6 +144,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("google/gemini-helium")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Helium")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
@@ -148,11 +160,11 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6.3 Astra")),
+        ("max_tokens", Number(32768)),
         // Astra publishes low/medium/high/xhigh/max and rejects `none` and
         // `minimal`; one entry, at `medium`.
         ("effort", Text("medium")),
         ("coder_effort", Text("high")),
-        ("coder_max_tokens", Number(16000)),
     ]),
     // Luna and Sol behave like Astra: probed 2026-09-23 with the real driver,
     // coder and minion prompts, chat/completions gave the notes call alone
@@ -165,10 +177,10 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6 Luna")),
+        ("max_tokens", Number(32768)),
         // Accepts every level from none to max; `low` matches the table.
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
-        ("coder_max_tokens", Number(16000)),
     ]),
     ("gpt-6.2-sol", &[
         ("api_name", Text("openai/gpt-6.2-sol")),
@@ -176,11 +188,11 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6.2 Sol")),
+        ("max_tokens", Number(32768)),
         // Accepts low to max (refuses none and minimal); `low` matches the
         // table. Replaced GPT-6 Sol 2026-12-19, as 6.3 Astra did 6 Astra.
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
-        ("coder_max_tokens", Number(16000)),
     ]),
     // GPT-6.1 Terra behaves like the GPT-6 entries (probed 2026-11-04): on
     // chat/completions it gave the notes call alone three turns in a row. The
@@ -191,50 +203,94 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("step_call", Flag(true)),
         ("vision", Flag(true)),
         ("display_name", Text("GPT-6.1 Terra")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
-        ("coder_max_tokens", Number(16000)),
     ]),
-    ("claude-opus-5", &[
-        ("api_name", Text("anthropic/claude-opus-5")),
+    // The four other GPT-6 models OpenRouter serves, so the list is the same
+    // eight as on Perplexity (owner, 2026-12-24; ids and levels read from
+    // OpenRouter's catalogue). Set like their line's entry above: an Astra at
+    // `medium`, a Sol at `low`. All publish low to max; GPT-6 Sol alone also
+    // takes `none`.
+    ("gpt-6.2-astra", &[
+        ("api_name", Text("openai/gpt-6.2-astra")),
+        ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
         ("vision", Flag(true)),
-        ("display_name", Text("Claude Opus 5")),
+        ("display_name", Text("GPT-6.2 Astra")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("medium")),
         ("coder_effort", Text("high")),
-        ("coder_tool_choice", Text("auto")),
     ]),
-    ("claude-sonnet-5", &[
-        ("api_name", Text("anthropic/claude-sonnet-5")),
+    ("gpt-6.1-sol", &[
+        ("api_name", Text("openai/gpt-6.1-sol")),
+        ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
         ("vision", Flag(true)),
-        ("display_name", Text("Claude Sonnet 5")),
+        ("display_name", Text("GPT-6.1 Sol")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
-        ("coder_tool_choice", Text("auto")),
     ]),
-    // Claude 5.5: Anthropic rejects forced tool use on both ("required" is a
-    // 400 "tool_choice: type tool and any are not supported for this model",
-    // probed 2026-10-01), so both carry `tool_choice`, sent in place of
-    // "required" for them only.
-    ("claude-sonnet-5.5", &[
-        ("api_name", Text("anthropic/claude-sonnet-5.5")),
+    ("gpt-6-astra", &[
+        ("api_name", Text("openai/gpt-6-astra")),
+        ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
         ("vision", Flag(true)),
-        ("display_name", Text("Claude Sonnet 5.5")),
+        ("display_name", Text("GPT-6 Astra")),
+        ("max_tokens", Number(32768)),
+        ("effort", Text("medium")),
+        ("coder_effort", Text("high")),
+    ]),
+    ("gpt-6-sol", &[
+        ("api_name", Text("openai/gpt-6-sol")),
+        ("async_tools", Flag(true)),
+        ("step_call", Flag(true)),
+        ("vision", Flag(true)),
+        ("display_name", Text("GPT-6 Sol")),
+        ("max_tokens", Number(32768)),
+        ("effort", Text("low")),
+        ("coder_effort", Text("medium")),
+    ]),
+    // Claude: Opus 5.6, Sonnet 5.6 and Haiku 5.5, the three the anthropic
+    // provider carries, in place of the older five (2026-12-24; ids and levels
+    // read from OpenRouter's catalogue). Anthropic rejects forced tool use on
+    // Opus 5.6 and Sonnet 5.6 (a 400, measured on the anthropic provider
+    // 2026-12-23) and Haiku 5.5 does not think under it, so all three carry
+    // `tool_choice`, sent in place of "required" for them only. They publish
+    // low, medium, high, xhigh and max; Haiku alone also takes `none`.
+    ("claude-opus-5.6", &[
+        ("api_name", Text("anthropic/claude-opus-5.6")),
+        ("vision", Flag(true)),
+        ("display_name", Text("Claude Opus 5.6")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
         ("tool_choice", Text("auto")),
     ]),
-    ("claude-opus-5.5", &[
-        ("api_name", Text("anthropic/claude-opus-5.5")),
+    ("claude-sonnet-5.6", &[
+        ("api_name", Text("anthropic/claude-sonnet-5.6")),
         ("vision", Flag(true)),
-        ("display_name", Text("Claude Opus 5.5")),
-        ("effort", Text("medium")),
-        ("coder_effort", Text("high")),
+        ("display_name", Text("Claude Sonnet 5.6")),
+        ("max_tokens", Number(32768)),
+        ("effort", Text("low")),
+        ("coder_effort", Text("medium")),
+        ("tool_choice", Text("auto")),
+    ]),
+    ("claude-haiku-5.5", &[
+        ("api_name", Text("anthropic/claude-haiku-5.5")),
+        ("vision", Flag(true)),
+        ("display_name", Text("Claude Haiku 5.5")),
+        ("max_tokens", Number(32768)),
+        ("effort", Text("low")),
+        ("coder_effort", Text("medium")),
         ("tool_choice", Text("auto")),
     ]),
     ("grok-4.7", &[
         ("api_name", Text("x-ai/grok-4.7")),
         ("vision", Flag(true)),
         ("display_name", Text("Grok 4.7")),
+        ("max_tokens", Number(32768)),
         // Replaces 4.3 and 4.5 (2026-09-22). Probed with a forced tool call:
         // minimal, low and medium are all accepted and batch; `low` matches
         // the rest of the table.
@@ -245,6 +301,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("xiaomi/mimo-v2.6-pro-ultraspeed")),
         ("vision", Flag(true)),
         ("display_name", Text("MiMo V2.6 Pro UltraSpeed")),
+        ("max_tokens", Number(32768)),
         // Probed 2026-09-22: minimal and low both batch a forced tool call
         // in about a second; at `medium` the same probe came back with no
         // call at all, so `low` it is, for the coder too (no level up).
@@ -255,6 +312,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("deepseek/deepseek-v4.1-flash")),
         ("vision", Flag(true)),
         ("display_name", Text("DeepSeek V4.1 Flash")),
+        ("max_tokens", Number(32768)),
         // Probed 2026-09-22: every level is accepted and batches; the
         // backends (Together, CoreWeave) report zero reasoning tokens at
         // each, so the level is a formality here.
@@ -265,6 +323,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("deepseek/deepseek-v4.1-flash-1017")),
         ("vision", Flag(true)),
         ("display_name", Text("DeepSeek V4.1 Flash 1017")),
+        ("max_tokens", Number(32768)),
         // The 2026-10-17 snapshot, served by DeepSeek itself. Probed
         // 2026-11-04: `low` batches the notes call with the actions in about
         // two seconds, in the driver and in the coder. The coder stays at
@@ -273,10 +332,24 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("effort", Text("low")),
         ("coder_effort", Text("low")),
     ]),
+    ("deepseek-v4.1-flash-1214", &[
+        ("api_name", Text("deepseek/deepseek-v4.1-flash-1214")),
+        ("vision", Flag(true)),
+        ("display_name", Text("DeepSeek V4.1 Flash 1214")),
+        ("max_tokens", Number(32768)),
+        // The 2026-12-14 snapshot (id and levels read from OpenRouter's
+        // catalogue 2026-12-24: none, low, high, max). Set like the 1017
+        // snapshot above, the coder at `low` too. Probed 2026-12-24: every
+        // level is accepted, and a real browser run finished right in seven
+        // turns, six of them without the notes call.
+        ("effort", Text("low")),
+        ("coder_effort", Text("low")),
+    ]),
     ("minimax-m3.1-flash", &[
         ("api_name", Text("minimax/minimax-m3.1-flash")),
         ("vision", Flag(true)),
         ("display_name", Text("MiniMax M3.1 Flash")),
+        ("max_tokens", Number(32768)),
         // Probed 2026-11-04: with "required" it batched the notes call and the
         // action in two runs of three, and in the third acted on the next
         // turn; "auto" always split them, so it keeps "required".
@@ -287,6 +360,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("meta/muse-wonder")),
         ("vision", Flag(true)),
         ("display_name", Text("Muse Wonder")),
+        ("max_tokens", Number(32768)),
         // Meta's backend accepts only tool_choice "auto" ("required" is a 400,
         // "only auto"), so this entry carries `tool_choice`, sent in place of
         // "required" for it only. Probed 2026-11-04: `low` batches the notes
@@ -302,45 +376,80 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
     // Muse Spark 1.3, Kimi K3 and Kimi K3.1 Pro were removed the same day:
     // they mostly sent the notes call first (Kimi at about nine seconds a
     // call), and on Requesty their coder at times did not act for three turns.
-    ("claude-opus-5-fast", &[
-        ("api_name", Text("anthropic/claude-opus-5-fast")),
+    // Mistral 5 Flash and Nano (2026-12-17; ids and levels read from
+    // OpenRouter's catalogue 2026-12-24). Both always think and publish three
+    // levels, low, high and max, so `low` is the floor and the coder runs one
+    // up, at `high`. On chat/completions both wrote the notes call alone turn
+    // after turn: the coder finished 1 of 14 runs, and Nano never acted in 70
+    // turns on Android and the Mac. So they run on the Responses endpoint
+    // (`async_tools`) like GPT-6, with the notes and all actions in one call,
+    // made strict (see STRICT in ../responses.rs).
+    ("mistral-5-flash", &[
+        ("api_name", Text("mistralai/mistral-5-flash")),
+        ("async_tools", Flag(true)),
+        ("step_call", Text("strict")),
         ("vision", Flag(true)),
-        ("display_name", Text("Claude Opus 5 Fast")),
+        ("display_name", Text("Mistral 5 Flash")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
-        ("coder_effort", Text("medium")),
-        ("coder_tool_choice", Text("auto")),
+        ("coder_effort", Text("high")),
     ]),
-    // Still the newest Mistral on OpenRouter — the line has not moved since
-    // 2026-04-30, so this entry is current, not stale.
+    ("mistral-5-nano", &[
+        ("api_name", Text("mistralai/mistral-5-nano")),
+        ("async_tools", Flag(true)),
+        ("step_call", Text("strict")),
+        ("vision", Flag(true)),
+        ("display_name", Text("Mistral 5 Nano")),
+        ("max_tokens", Number(32768)),
+        ("effort", Text("low")),
+        ("coder_effort", Text("high")),
+    ]),
     ("mistral-medium-3.5", &[
         ("api_name", Text("mistralai/mistral-medium-3-5")),
         ("vision", Flag(true)),
         ("display_name", Text("Mistral Medium 3.5")),
+        ("max_tokens", Number(32768)),
         // Mistral publishes only two levels, high and none, so `none` here
         // means reasoning genuinely off — not "lowest setting" as elsewhere.
         ("effort", Text("none")),
         ("coder_effort", Text("none")),
     ]),
-    // Qwen: Alibaba's backend rejects tool_choice="required" whenever thinking
+    // Qwen 4 (2026-12-24; ids and levels read from OpenRouter's catalogue).
+    // Max takes a forced call while it thinks, unlike Qwen 3.8 below. 35B-A3B
+    // wrote the notes call alone in 8 of 10 first steps, so it takes the one
+    // strict call of Mistral 5: then 38 of 40 acted (the other two, with
+    // thinking off, came back as broken JSON).
+    ("qwen4-max", &[
+        ("api_name", Text("qwen/qwen4-max")),
+        ("vision", Flag(true)),
+        ("display_name", Text("Qwen4 Max")),
+        ("max_tokens", Number(32768)),
+        ("effort", Text("low")),
+        ("coder_effort", Text("high")),
+    ]),
+    ("qwen4-35b-a3b", &[
+        ("api_name", Text("qwen/qwen4-35b-a3b")),
+        ("async_tools", Flag(true)),
+        ("step_call", Text("strict")),
+        ("vision", Flag(true)),
+        ("display_name", Text("Qwen4 35B-A3B")),
+        ("max_tokens", Number(32768)),
+        ("effort", Text("low")),
+        ("coder_effort", Text("high")),
+    ]),
+    // Qwen 3.8: Alibaba rejects tool_choice="required" whenever thinking
     // is on (400 "does not support being set to required or object in
-    // thinking mode"), and this loop sends that on every call. Flash accepts
-    // it only with thinking off and then emits one call per turn; Max cannot
-    // switch thinking off at all. With tool_choice="auto" both batch at `low`
-    // (probed 2026-09-22), so these two entries carry `tool_choice`, which
-    // the provider sends in place of "required" for them ONLY; the loop's
-    // no-tool-called nudge is the backstop for a prose-only turn.
+    // thinking mode"), and this loop sends that on every call. Max cannot
+    // switch thinking off at all. With tool_choice="auto" it batches at `low`
+    // (probed 2026-09-22), so its entry carries `tool_choice`, which the
+    // provider sends in place of "required"; the loop's no-tool-called nudge
+    // is the backstop for a prose-only turn. Qwen3.8 Flash is out since
+    // 2026-12-24: in the browser's Fast mode it made one call a turn.
     ("qwen3.8-max-0902", &[
         ("api_name", Text("qwen/qwen3.8-max-0902")),
         ("vision", Flag(true)),
         ("display_name", Text("Qwen3.8 Max (0902)")),
-        ("effort", Text("low")),
-        ("coder_effort", Text("medium")),
-        ("tool_choice", Text("auto")),
-    ]),
-    ("qwen3.8-flash", &[
-        ("api_name", Text("qwen/qwen3.8-flash")),
-        ("vision", Flag(true)),
-        ("display_name", Text("Qwen3.8 Flash")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
         ("tool_choice", Text("auto")),

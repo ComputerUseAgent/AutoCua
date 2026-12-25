@@ -16,7 +16,7 @@
 #
 # After it finishes:
 #   source .venv/bin/activate
-#   python main.py               # run the agent (modes: see agent_capabilities.md)
+#   python autocua.py            # open the app (other modes: see agent_capabilities.md)
 #
 # Only the distro-package step needs sudo. Everything else stays in your home
 # folder: ~/.local/bin (uv), ~/.cargo (Rust) and ./.venv (Python).
@@ -99,7 +99,7 @@ as_root() {
 #   python3-cairo gir1.2-webkit2-4.1
 #       pywebview's GTK backend, for the desktop GUI app. WebKit2 4.1 is the
 #       GTK3 build — the generation element.py pins. Not needed for headless
-#       `python main.py`, and the GUI does not start on Linux yet, but a fresh
+#       `python autocua.py`, and the GUI does not start on Linux yet, but a fresh
 #       machine that lacks them fails at `import webview` rather than at a
 #       place that explains itself.
 #   libglib2.0-bin libgtk-3-bin xdg-utils
@@ -310,7 +310,7 @@ fi
 # The browser agent is the one mode that isn't pure Python: AutoCua/browser
 # is a PyO3 cdylib that AutoCua/browser/agent/__init__.py compiles with cargo
 # on first import. No cargo means
-#     python main.py
+#     python autocua.py
 # dies with "cargo not found" the moment the browser mode is selected, so the
 # toolchain belongs in setup rather than in a README step — same step as the
 # macOS and Windows scripts.
@@ -459,14 +459,49 @@ else
 fi
 
 # -----------------------------------------------------------------------------
+# The two files you start with
+# -----------------------------------------------------------------------------
+# autocua.py is what you run, agent_capabilities.md lists every setting it
+# takes. A file that is already here is kept, your edits too. A missing one
+# comes from the repo; when that fails (no internet), the terminal says what
+# to paste.
+start_files() {
+    local f repo="ComputerUseAgent/AutoCua"
+    for f in autocua.py agent_capabilities.md; do
+        [ -f "$f" ] && continue
+        if fetch "https://raw.githubusercontent.com/$repo/main/$f" "$f.part" 2>/dev/null && mv "$f.part" "$f"; then
+            print_ok "Downloaded $f"
+        elif [ "$f" = "autocua.py" ]; then
+            print_error "Could not download $f."
+            print_info  "Make a file named $f in $PWD and paste this into it:"
+            cat <<'PY'
+
+from dotenv import load_dotenv
+
+from AutoCua.agent_launcher import run_agent
+
+load_dotenv()
+
+run_agent(ui=True)
+
+PY
+        else
+            print_info "Could not download $f. Read it at https://github.com/$repo/blob/main/$f"
+        fi
+        rm -f "$f.part"
+    done
+}
+
+# -----------------------------------------------------------------------------
 # Done
 # -----------------------------------------------------------------------------
 print_step "SETUP COMPLETE"
 print_ok "Dependencies installed into $VENV_DIR/"
+start_files
 printf "\n"
 print_info "Next steps:"
 printf "    source %s/bin/activate\n" "$VENV_DIR"
-[ -f "main.py" ] && printf "    python main.py                              # run the agent\n"
+printf "    python autocua.py                           # open the app\n"
 printf "\n"
 print_info "Self-checks for computer use (optional):"
 printf "    python -m AutoCua.linux.tree.test 0           # scan the focused window\n"

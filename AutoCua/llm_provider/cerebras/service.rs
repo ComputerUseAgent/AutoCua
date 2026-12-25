@@ -13,8 +13,8 @@
 //! service.py did its work when it was imported; here that is two steps.
 //! register() gives the module _build. Then the loader binds what
 //! service.py's import lines bound (json, requests, Dict, Any, Optional,
-//! entry_value, http_timeout, screenshots) and calls _build(), which runs
-//! the rest of service.py's lines in their order: the class, then
+//! entry_value, http_timeout, out_cap, screenshots) and calls _build(),
+//! which runs the rest of service.py's lines in their order: the class, then
 //! _normalize_tool_response.
 //!
 //! Every global a line reads (json, requests, entry_value, http_timeout,
@@ -370,9 +370,12 @@ impl CerebrasProvider {
         // Thinking bills as completion tokens, so leave room for it AND
         // the tool call that has to follow.
         // Output cap. The handoff manager passes 10k (LLMManager.max_tokens);
-        // everything else keeps this default.
-        // "max_completion_tokens": self.max_tokens or 32768,
-        let max_tokens = or(attr(me, "max_tokens")?, || Ok(32768i64.into_pyobject(py)?.into_any()))?;
+        // everything else gets its entry's max_tokens, else this default.
+        // "max_completion_tokens": self.max_tokens or out_cap(self.cli_agent, 32768, self.model_info),
+        let max_tokens = or(attr(me, "max_tokens")?, || {
+            let out_cap = g(py, "out_cap")?;
+            out_cap.call1((attr(me, "cli_agent")?, 32768, attr(me, "model_info")?))
+        })?;
         // The table's level for this caller: the coder and its
         // subagents (coder_effort) work through code and think hard;
         // computer use, browser and the memory handoff (effort) answer

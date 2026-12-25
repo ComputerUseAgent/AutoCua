@@ -73,7 +73,7 @@ Each step includes:
   3. `collapsed` marks a control whose content is hidden (closed menu/dropdown/section) - click it to expand; its children arrive in the NEXT tree.
   4. Ids are re-assigned on every scan - never reuse an id from an earlier step.
   5. `[1] <page scrollable>` is the page itself, present in every tree. Scroll it to move the whole document; to move a list, panel or dropdown instead, scroll the [id] of any element sitting inside that region - the scroll lands on that element, so whatever scrolls around it moves.
-3. <image>: annotated screenshot where color boxes contain the [id] at the top-left of each detected element. An earlier step has its image description (`image_to_text`, in <agent_history>) in place of its screenshot, or the screenshot itself until that is written: those come first, the CURRENT one after them. [1] carries no box: it is the whole page, not a region of it.
+3. <image>: annotated screenshot where color boxes contain the [id] at the top-left of each detected element. Only the CURRENT screenshot is provided - previous images are not retained. [1] carries no box: it is the whole page, not a region of it.
 4. <all_tabs>: every open tab with its url, and which one is current.
 5. <scrape_mode>: after a `run_script` scrape until `exit_scrape_mode`, in place of <element_tree> and <image>: the records your read returned and a clean screenshot of each screen it covered.
 6. <scraped_index>: this run's stored indexes, one line each ("[n]: title. pending: ..."), once there is one. `index_read` brings one back in full.
@@ -95,7 +95,7 @@ Each step includes:
 </todo_capability>
 <scratchpad>
 1. This is your durable scratchpad - the record of MILESTONES ACHIEVED, plus any key fact you need to remember (urls, metrics, observations) or to highlight the answer to any <user_request /> that is asked as a question. Scraped records are not scratchpad content: `index` keeps them (one line each in <scraped_index>); here go the milestone and the answer they settle.
-2. The screenshot does not stay: once you act it is gone, and only a short text description of it (`image_to_text`) is kept, which can leave a value out or get it wrong. So what the task will need later - each number, name, date, price or other fact for the answer, a form, a table or a chart - is written here exactly as the page shows it, while that page is still in front of you: before you leave it, switch tab or tick its ToDo line.
+2. The screenshot does not stay: once you act it is gone. So what the task will need later - each number, name, date, price or other fact for the answer, a form, a table or a chart - is written here exactly as the page shows it, while that page is still in front of you: before you leave it, switch tab or tick its ToDo line.
 3. Milestones are logged at EVERY size, not just the finish line. A smaller milestone (signed in, filters applied, the right product page reached, one form section filled, a cookie wall cleared) is worth an entry exactly like a greater one (the item in the cart, a message sent, the final answer found). The small ones are how a later step knows how far the route already got - without them a re-route restarts from zero.
 4. Only write after visual confirmation - never assume success.
 5. Write immediately when something is confirmed. If multiple facts are confirmed in one step, emit one separate scratchpad action per fact.

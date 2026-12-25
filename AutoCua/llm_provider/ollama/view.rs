@@ -39,10 +39,8 @@ type Obj<'py> = Bound<'py, PyAny>;
 enum Value {
     Text(&'static str),
     Flag(bool),
-    // No entry uses the two below yet; they are here for one that does
-    // (a "max_tokens": Number(10000), a nested dict as Map(&[...])).
-    #[allow(dead_code)]
     Number(i64),
+    // No entry uses this one yet: a nested dict, as Map(&[...]).
     #[allow(dead_code)]
     Map(&'static [(&'static str, Value)]),
 }
@@ -106,6 +104,9 @@ use Value::{Flag, Map, Number, Text};
 // tool calls sent as text). In fast mode, most of them answered without any
 // tool call, so quality mode suits a local model better.
 
+// max_tokens: how long one answer may be, its thinking included, for every
+// agent and the coder. A model on this machine has no maximum of its own.
+
 // One block per model, in the table's order, and in each block the entry's
 // keys in their order. To add an Ollama model, copy a block and change its
 // values: Text("..."), Flag(true) / Flag(false), Number(10000), and for a
@@ -116,6 +117,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("qwen3.8:27b")),
         ("vision", Flag(true)),
         ("display_name", Text("Qwen3.8 27B (Ollama)")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("none")),
         ("coder_effort", Text("medium")),
     ]),
@@ -123,6 +125,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("qwen3.6:35b-a3b-nvfp4")),
         ("vision", Flag(true)),
         ("display_name", Text("Qwen3.6 35B-A3B (Ollama)")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("none")),
         ("coder_effort", Text("medium")),
     ]),
@@ -130,6 +133,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("ornith-1.5:35b")),
         ("vision", Flag(true)),
         ("display_name", Text("Ornith 1.5 35B-A3B (Ollama)")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("none")),
         ("coder_effort", Text("medium")),
     ]),
@@ -137,6 +141,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("qwen4:35b-a3b")),
         ("vision", Flag(true)),
         ("display_name", Text("Qwen4 35B-A3B (Ollama)")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("none")),
         ("coder_effort", Text("low")),
     ]),
@@ -144,6 +149,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("qwen4:35b-a3b-dflash2-nvfp4")),
         ("vision", Flag(true)),
         ("display_name", Text("Qwen4 35B-A3B DFlash2 (Ollama)")),
+        ("max_tokens", Number(32768)),
         ("effort", Text("none")),
         ("coder_effort", Text("low")),
     ]),

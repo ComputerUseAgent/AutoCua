@@ -50,11 +50,11 @@ use Value::{Flag, Number, Text};
 // Reasoning is left unset for every agent but the coder: the model has
 // thinking and non-thinking modes, and with no reasoning field it keeps
 // Groq's own default (`none`, no thinking). The coder sends coder_effort
-// (the model takes none / low / medium / high) and may write up to
-// coder_max_tokens, 10,000: the model allows 16,384 (third-party listings;
-// Groq's own page was not reachable), but its context is 131,072 and the
-// coder compresses its memory at 110,000, so input + cap must fit above
-// that. Temperature is handled once in service.py (0.2).
+// (the model takes none / low / medium / high). max_tokens, how long one answer
+// may be for every agent and the coder, is 10,000: the model allows 16,384, but
+// its context is 131,072 and an agent compresses its memory at 110,000, so
+// input + cap must fit above that. Temperature is handled once in service.py
+// (0.2).
 //
 // Caveat worth keeping in view: Groq classes this as a PREVIEW model —
 // "intended for evaluation purposes only... may be discontinued at short
@@ -71,8 +71,8 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("api_name", Text("qwen/qwen3.8-27b")),
         ("vision", Flag(true)),
         ("display_name", Text("Qwen3.8 27B")),
+        ("max_tokens", Number(10000)),
         ("coder_effort", Text("medium")),
-        ("coder_max_tokens", Number(10000)),
     ]),
 ];
 

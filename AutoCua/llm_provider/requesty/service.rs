@@ -373,7 +373,7 @@ impl RequestyProvider {
         let headers = dict(py, &[("Authorization", &auth), ("Content-Type", &lit(py, "application/json"))])?;
 
         // Output cap. The handoff manager passes 10k (LLMManager.max_tokens);
-        // everything else keeps this default.
+        // everything else gets its entry's max_tokens, else this default.
         // "max_tokens": self.max_tokens or out_cap(self.cli_agent, 10000, self.model_info)
         let max_tokens = or(attr(me, "max_tokens")?, || {
             let out_cap = g(py, "out_cap")?;

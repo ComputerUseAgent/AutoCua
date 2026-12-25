@@ -47,7 +47,7 @@ import threading
 import time
 from pathlib import Path
 
-# Repo root (the folder holding main.py and the AutoCua package) — parallel
+# Repo root (the folder holding autocua.py and the AutoCua package) — parallel
 # children run with cwd inside ./parallel/task_N/, so they need this on
 # PYTHONPATH to import AutoCua.
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -413,7 +413,7 @@ def _any_case(launch):
 
     Every flag is spelt in lower case (agent_capabilities.md), and Python
     tells capitals apart: a flag written with one was another flag, which
-    nobody takes, so it was dropped without a word (seen: main.py's
+    nobody takes, so it was dropped without a word (seen: autocua.py's
     Fullscreen=True, and no full screen). Only the names are lowered; a value
     goes through as it is written. A flag given twice in two spellings is
     refused, as Python refuses one given twice.
@@ -431,7 +431,7 @@ def _any_case(launch):
 
 
 @_any_case
-def run_agent(mode, provider, model, task=None, os=None,
+def run_agent(mode=None, provider=None, model=None, task=None, os=None,
               device=None, ios_version=None, sim_device=None, app_build=None,
               android_version=None,
               save_conversation=False, external_terminal=False,
@@ -441,7 +441,8 @@ def run_agent(mode, provider, model, task=None, os=None,
 
     ui: True opens the desktop app (AutoCua/ui) instead of running
     `task` in the terminal. Every other argument is ignored — the app has its
-    own mode/model/task controls — and the call returns once its window closes.
+    own mode/model/task controls, so run_agent(ui=True) is enough — and the
+    call returns once its window closes.
     It opens in the Chromium shell (AutoCua/desktop) when Electron is here
     (a checkout's `npm install`, or AutoCua/utils/electron.py's download,
     which the first launch asks about on the terminal), else in the
@@ -470,7 +471,7 @@ def run_agent(mode, provider, model, task=None, os=None,
 
     extra_tasks ("browser", and "mobile use, ios" or "mobile use, android"
     with device="simulation"): optional list of additional task strings
-    (main.py's task_2, task_3, ...). Any non-empty entries make ALL tasks —
+    (autocua.py's task_2, task_3, ...). Any non-empty entries make ALL tasks —
     including `task` — run in parallel: in browser mode each as its own agent
     sharing one Chrome, pinned to its own single tab; on iOS each on its own
     simulator; on Android each on its own copy of the emulator.
@@ -495,13 +496,20 @@ def run_agent(mode, provider, model, task=None, os=None,
     lowest level that thinks; the same goes for any other model the run uses.
     A level the model does not list is a ValueError that names its levels.
     """
-    if task is None and devices is None:
-        # task has a default only so devices={...} can stand in for it.
-        raise TypeError("run_agent() missing required argument: 'task'")
     if ui:
         from AutoCua.ui.service import main as launch_ui
         launch_ui()
         return {"status": "success", "message": "desktop app closed"}
+
+    # A run in the terminal needs these. They have defaults only so ui=True
+    # can stand alone, and devices={...} in for task.
+    needed = {"mode": mode, "provider": provider, "model": model}
+    if devices is None:
+        needed["task"] = task
+    missing = [f"'{name}'" for name, value in needed.items() if value is None]
+    if missing:
+        raise TypeError(f"run_agent() missing required argument{'s' if len(missing) > 1 else ''}: "
+                        f"{', '.join(missing)}")
 
     # The run's thinking level, before any agent starts: the agents (and their
     # own processes) read it when they first load their model.
