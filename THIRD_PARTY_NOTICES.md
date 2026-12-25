@@ -38,7 +38,7 @@ pinned by AutoCua (§24).
 |---|---|
 | **Author** | Francisco Lopes da Silva ("oblitum") |
 | **Upstream** | https://github.com/oblitum/Interception |
-| **How it reaches you** | **Not vendored in this repository, and never downloaded or installed by AutoCua.** Users who want UAC handling install the author's own GitHub release themselves (README.md, "Answering UAC prompts on Windows"). `setup_windows.bat` only prints a reminder. |
+| **How it reaches you** | **Not vendored in this repository, and never downloaded or installed by AutoCua.** Users who want UAC handling install the author's own GitHub release themselves (agent_capabilities.md, "Answering UAC prompts on Windows"). `setup_windows.bat` only prints a reminder. |
 | **Tested version** | `v1.0.1`, asset `Interception.zip` |
 | **SHA-256** | `ad038963d6413055765128b0b931f6e765147c9916dba79e65d872b261f9af10` for that asset, to check a download yourself |
 | **License** | **Dual-licensed.** Non-commercial use: LGPL v3.0. Commercial use: requires a **separate paid commercial license** obtained from the author. Both texts ship inside the downloaded archive under `licenses/`. |

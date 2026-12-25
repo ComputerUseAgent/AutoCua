@@ -432,7 +432,7 @@ if !errorlevel! neq 0 (
 :: Interception is THIRD-PARTY software by Francisco Lopes da Silva (oblitum),
 :: dual-licensed LGPL-3.0 (non-commercial) / paid commercial license. AutoCua
 :: neither ships nor installs it: whoever wants UAC handling installs it
-:: themselves, from its author (README.md, "Answering UAC prompts on Windows").
+:: themselves, from its author (agent_capabilities.md, "Answering UAC prompts on Windows").
 echo.
 echo ============================================
 echo   Friendly reminder
@@ -441,7 +441,7 @@ echo.
 echo [i] In a few cases, like Windows UAC prompts, AutoCua needs the
 echo     Interception driver for full control. This setup does not install
 echo     it, and everything else works without it. If you want it, see
-echo     README.md, "Answering UAC prompts on Windows".
+echo     agent_capabilities.md, "Answering UAC prompts on Windows".
 
 :: --- 10. The two files you start with ---
 :: autocua.py is what you run, agent_capabilities.md lists every setting it
