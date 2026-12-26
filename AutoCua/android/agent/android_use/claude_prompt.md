@@ -74,12 +74,13 @@ Each step includes:
 </todo_capability>
 <scratchpad>
 1. This is your durable scratchpad. Use it for verified checkpoints AND any key fact you need to remember (save locations, metrics, scraped data, observations) or to highlight the answer to any <user_request /> that is asked as a question.
-2. Only write after visual confirmation - never assume success.
-3. Write immediately when something is confirmed. If multiple facts are confirmed in one step, emit one separate `scratchpad` call per fact.
-4. Use for: major task completions, metrics/numbers/final answers, important web findings, exact save locations in the Files app + filenames, insights about an app that later steps depend on.
-5. Avoid writing repetitive information.
-6. Format: scratchpad {"value": "one-line_verified_note"}
-7. Examples:
+2. The screenshot does not stay: once you act it is gone. So what the task will need later - each number, name, date, price or other fact for the answer, a form or a message - is written here exactly as the screen shows it, while that screen is still in front of you: before you leave it, switch to another app or tick its ToDo line.
+3. Only write after visual confirmation - never assume success.
+4. Write immediately when something is confirmed. If multiple facts are confirmed in one step, emit one separate `scratchpad` call per fact.
+5. Use for: major task completions, metrics/numbers/final answers, important web findings, exact save locations in the Files app + filenames, insights about an app that later steps depend on.
+6. Avoid writing repetitive information.
+7. Format: scratchpad {"value": "one-line_verified_note"}
+8. Examples:
   1. scratchpad {"value": "Done: Email sent to abc@gmail.com with flight details + attachments"}
   2. scratchpad {"value": "Saved abc.pdf to Files > Internal storage > testing/abc.pdf"}
   3. scratchpad {"value": "Key metric: Disney+ revenue (Q3 2025) = 2.1B $"}
