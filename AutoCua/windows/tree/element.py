@@ -574,6 +574,52 @@ def _ocr_lines_of_front_app(lines, layer):
     return kept
 
 
+# Web pages that were not ready within the wait of _wait_for_web_pages: they
+# are not waited for a second time.
+_web_pages_not_ready = set()
+
+
+def _wait_for_web_pages(hwnd, limit=2.0):
+    """Wait until the web pages that show in a window have their elements.
+
+    Chrome and what is built on it (Edge, Brave, Electron apps, WebView2) make
+    a page's elements only once a program asks for them, and in the
+    background. The read right after that first ask got the browser's own
+    buttons and an empty page: the page's words came as OCR lines, its buttons
+    and links not at all, and only the next scan had them. Each page that
+    shows has a child window of its own (Chrome_RenderWidgetHostHWND). It is
+    asked here, and until its elements are there the root under it has an
+    empty box: 0.02 to 0.7 s after the ask (measured; the longest on a page of
+    33,000 elements). A page with nothing on it gets its box too. At most
+    `limit` seconds for the window. A window without a web page costs one
+    list of its child windows, a page that is ready about 3 ms."""
+    pages = []
+    try:
+        win32gui.EnumChildWindows(
+            hwnd, lambda h, _: (win32gui.GetClassName(h) == "Chrome_RenderWidgetHostHWND" and
+                                win32gui.IsWindowVisible(h) and
+                                h not in _web_pages_not_ready and pages.append(h)) or True, None)
+    except Exception:
+        return
+    deadline = time.time() + limit
+    for page in pages:
+        while True:
+            try:
+                root = _uia.RawViewWalker.GetFirstChildElement(_uia.ElementFromHandle(page))
+                # The ask: Chrome starts when a property of the root is read.
+                # Reading the box alone does not start it (measured).
+                root.CurrentControlType
+                box = root.CurrentBoundingRectangle
+            except Exception:
+                break  # this page gives no answer: the scan goes on as before
+            if box.right > box.left and box.bottom > box.top:
+                break
+            if time.time() >= deadline:
+                _web_pages_not_ready.add(page)
+                break
+            time.sleep(0.05)
+
+
 # ========== TASKBAR VISIBILITY ==========
 # Shell_TrayWnd stays IsWindowVisible, uncloaked and fully UIA-walkable while a
 # full-screen window paints over it (the shell only drops the taskbar's
@@ -1120,6 +1166,10 @@ class UIElementScanner:
                             time.sleep(0.1)
                         except:
                             pass
+
+                    # A web page's elements are made only when first asked
+                    # for: wait for them, so this scan's read has the page.
+                    _wait_for_web_pages(hwnd)
 
                     # Start parallel scans only for top layer
                     if is_top_layer:
