@@ -1430,6 +1430,14 @@ def _probe_status_bars(pids):
     return out
 
 
+def _probe_status_bars_beside(pids):
+    """Ask pids beside the scan: an answer goes into the cache when it is
+    there, for the next scan. A process that ended meanwhile is left out."""
+    for pid, owns in _probe_status_bars(pids).items():
+        if pid in _status_probe_cache:
+            _status_probe_cache[pid] = owns
+
+
 def _status_item_pids():
     """PIDs of processes that own menu-bar status items.
 
@@ -1444,14 +1452,22 @@ def _status_item_pids():
     And the answer is cached per PID, so steady-state scans only probe
     newly-launched processes. Known-negative processes are re-tested every
     STATUS_REPROBE_INTERVAL seconds, since an app can add a status item long
-    after launch."""
+    after launch.
+
+    A process with no user interface (activation policy 2: helpers,
+    extensions, a script) can own a status item too, so it is asked like
+    the others, but beside the scan (_probe_status_bars_beside): until its
+    answer is there it counts as owning none. The processes that never
+    answer are of that kind (four copies of one extension used up the
+    timeout each: the whole 0.26s of a re-test), and waiting for all of
+    that kind made the first check 0.59s where the others take 0.24s."""
     global _status_last_full_probe
 
     now = time.time()
-    live = {app.processIdentifier() for app
-            in NSWorkspace.sharedWorkspace().runningApplications()}
+    apps = NSWorkspace.sharedWorkspace().runningApplications()
+    live = {app.processIdentifier() for app in apps}
 
-    for dead in [p for p in _status_probe_cache if p not in live]:
+    for dead in [p for p in list(_status_probe_cache) if p not in live]:
         del _status_probe_cache[dead]
 
     recheck = (now - _status_last_full_probe) >= STATUS_REPROBE_INTERVAL
@@ -1462,7 +1478,17 @@ def _status_item_pids():
             if pid not in _status_probe_cache
             or (recheck and not _status_probe_cache[pid])]
     if todo:
-        _status_probe_cache.update(_probe_status_bars(todo))
+        no_ui = {app.processIdentifier() for app in apps
+                 if app.activationPolicy() == 2}
+        beside = [pid for pid in todo if pid in no_ui]
+        todo = [pid for pid in todo if pid not in no_ui]
+        if todo:
+            _status_probe_cache.update(_probe_status_bars(todo))
+        if beside:
+            for pid in beside:
+                _status_probe_cache.setdefault(pid, False)
+            threading.Thread(target=_probe_status_bars_beside,
+                             args=(beside,), daemon=True).start()
 
     return [pid for pid in live if _status_probe_cache.get(pid)]
 
