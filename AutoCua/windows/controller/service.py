@@ -192,6 +192,21 @@ def _restore_clipboard(saved):
         pass
 
 
+def _field_text(element, most):
+    """The text a field shows now, by UI Automation, with every line end as
+    "\\n": its value, or for a document its text (as many characters as a text
+    of `most` can take there). None when it gives none, as a password field:
+    then nothing can be seen arriving in it."""
+    try:
+        try:
+            text = element.iface_value.CurrentValue
+        except Exception:
+            text = element.iface_text.DocumentRange.GetText(most * 2 + 16)
+    except Exception:
+        return None
+    return (text or "").replace("\r\n", "\n").replace("\r", "\n")
+
+
 # ---------------------------------------------------------------------------
 # Agent screen: the left click on the agent's own desktop (see _click_on_agent_screen)
 # ---------------------------------------------------------------------------
@@ -2336,11 +2351,14 @@ class ControllerService:
             Explorer, rich text) is saved and put back, not only plain text;
           * the value is marked no-history, so Win+V, the cloud clipboard and
             clipboard managers skip it — a pasted password included;
-          * the old clipboard goes back 0.8 s after Ctrl+V (longer for long
-            text) instead of 0.3 s. An app reads the clipboard only when it
-            gets round to handling the paste, and a busy web page or Office can
-            take longer than a fraction of a second — which used to paste the
-            OLD clipboard;
+          * the old clipboard goes back only once the app has read the value.
+            An app reads the clipboard when it gets round to handling the
+            paste, and a busy web page or Office can take longer than a
+            fraction of a second, which used to paste the OLD clipboard. With
+            `element`, the app has read it as soon as the element shows the
+            text. Where that cannot be seen (no element, a password field, a
+            field that changes what it gets or showed this text before), it is
+            0.8 s after Ctrl+V, longer for long text;
           * if something else wrote the clipboard while the paste was in
             flight (the user copied something), it is left alone.
 
@@ -2368,12 +2386,22 @@ class ControllerService:
                 _restore_clipboard(saved)
             raise _ClipboardUnavailable(str(e)) from e
 
+        # What the element shows before the paste, to see the text arrive in it.
+        wanted = text.replace("\r\n", "\n").replace("\r", "\n")
+        before = _field_text(element, len(text)) if element is not None else None
         time.sleep(0.05)
         if element is not None:
             element.type_keys('^v', with_spaces=True)
         else:
             pyautogui.hotkey('ctrl', 'v')
-        time.sleep(max(0.8, len(text) * 0.005))
+        held = max(0.8, len(text) * 0.005)
+        if before is None or wanted in before:
+            time.sleep(held)
+        else:
+            # The app has read the clipboard once the element shows the text.
+            end = time.monotonic() + held
+            while time.monotonic() < end and wanted not in (_field_text(element, len(text)) or ""):
+                time.sleep(0.02)
 
         # Put the user's clipboard back, unless something else wrote to it
         # meanwhile (the user copied something during the paste).
@@ -2462,9 +2490,10 @@ class ControllerService:
 
             logger.info(f"{'Pasted' if pasted else 'Typed'} '{value}' into element {index}")
 
-            # A paste has already landed and settled (_paste_text waits 0.8 s
-            # before giving the clipboard back); only keystrokes need the
-            # per-character settle (20 ms/char, min 0.5 s).
+            # A paste has landed when _paste_text is back, and the tool answers
+            # at once: the loop waits before the next scan (input_wait in
+            # lib.rs). Only keystrokes need the per-character settle
+            # (20 ms/char, min 0.5 s).
             wait_time = 0 if pasted else max(0.5, len(value) * 0.02)
             time.sleep(wait_time)
             
@@ -3016,7 +3045,7 @@ class ControllerService:
         except _NotDone as e:
             raise AgentScreenError(str(e)) from None
 
-    def _click_on_agent_screen(self, index, clicks=1, right=False, value=None):
+    def _click_on_agent_screen(self, index, clicks=1, right=False, value=None, rest=1.0):
         """Agent screen: a left click on an element of the scan, on the second
         desktop: one click, two (a double click) or three (a triple click),
         or a right click.
@@ -3033,7 +3062,10 @@ class ControllerService:
 
         An element of a Store app kept off the user's screen is pressed in that
         app (_agent_screen_parked_click); with `value`, input's, its text box
-        takes the value instead of a click."""
+        takes the value instead of a click.
+
+        `rest`: the seconds it rests after the click. input gives its own:
+        it goes on as soon as the cursor is in the element."""
         from ...agent_screen.windows.service import agent_screen, AgentScreenError, parked_front
         action = "right_click" if right else {2: "double_click", 3: "triple_click"}.get(clicks, "click")
         element_info = self.elements_mapping[index]
@@ -3058,7 +3090,7 @@ class ControllerService:
         except (AgentScreenError, _NotDone) as e:
             return {"status": "error", "action": action, "index": index, "message": str(e)}
         # The same rest as after a click on the user's screen: what the click set off has shown by the next look.
-        time.sleep(1.0)
+        time.sleep(rest)
         return {"status": "success", "action": action, "index": index, "element_name": element_info.get('name', 'Unknown')}
 
     def _input_on_agent_screen(self, index, value):
@@ -3071,17 +3103,21 @@ class ControllerService:
 
         Nothing is deleted or typed unless the click put the cursor in the element: the window that has the
         keyboard focus there must be the one at the element's place. Otherwise the keys would go to what
-        had the focus before, another field or another app."""
+        had the focus before, another field or another app.
+
+        It answers as soon as the value is typed. The click's rest of a second is not taken: 0.1 s as after
+        the click of input on the user's screen, and then the cursor is waited for, up to the rest of that
+        second. The loop waits before the next scan (input_wait in lib.rs)."""
         from .hotkey.service import _keys_on_agent_screen, _press_on_agent_screen
         value = "" if value is None else str(value)
         if self.elements_mapping[index].get("parked"):
             # A Store app kept off the user's screen takes no keys: its text box takes the value as a whole,
             # with no click (_agent_screen_parked_click). The agent's mouse goes there in the live view.
-            done = self._click_on_agent_screen(index, value=value)
+            done = self._click_on_agent_screen(index, value=value, rest=0)
             if done.get("status") != "success":
                 return {**done, "action": "input"}
             return {**done, "action": "input", "value": value, "message": "verify yourself using Raw Vision"}
-        clicked = self._click_on_agent_screen(index)
+        clicked = self._click_on_agent_screen(index, rest=0.1)
         if clicked.get("status") != "success":
             return {**clicked, "action": "input"}
         rect = self.elements_mapping[index]['rect']
@@ -3092,15 +3128,19 @@ class ControllerService:
             # the element's place goes to, or one inside it (WinUI keeps its focus in a small window inside).
             # When a click missed Notepad's find box, ctrl+a and Backspace went to the text area under it and
             # deleted the whole text (measured, before a click took WinUI content first).
-            _, focus = _agent_screen_key_target()
-            target = None
-            for top in _agent_screen_windows():
-                if _agent_screen_holds(top, x, y) and not _agent_screen_click_through(top):
-                    found = _agent_screen_window_at(top, x, y, [])
-                    if found:
-                        target = found[0]
-                        break
-            if target is None or not (focus == target or _agent_screen_is_inside(focus, target)):
+            def cursor_there():
+                _, focus = _agent_screen_key_target()
+                target = None
+                for top in _agent_screen_windows():
+                    if _agent_screen_holds(top, x, y) and not _agent_screen_click_through(top):
+                        found = _agent_screen_window_at(top, x, y, [])
+                        if found:
+                            target = found[0]
+                            break
+                return target is not None and (focus == target or _agent_screen_is_inside(focus, target))
+
+            # An app that is slow with the cursor is waited for, as long as the click rested before.
+            if not _agent_screen_wait(0.9, cursor_there):
                 raise _NotDone(f"the click did not put the cursor in element {index}: nothing was deleted or typed")
             for keys in ("ctrl+a", "backspace"):
                 _press_on_agent_screen(_keys_on_agent_screen(keys))

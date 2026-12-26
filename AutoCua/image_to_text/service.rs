@@ -1,8 +1,9 @@
 //! The image-to-text agent: a small second agent beside an agent that works by
-//! screenshots, the browser agent, and in fast mode the computer, iPhone and
-//! Android agents too. It turns the screenshot of each step into text, and the
-//! text takes the screenshot's place in that agent's history: it is cheap, it
-//! stays, and a page does not have to be opened again for what it showed.
+//! screenshots (the browser, computer, iPhone and Android agents), in fast mode
+//! and, on a Claude model, in quality mode too. It turns the screenshot of each
+//! step into text, and the text takes the screenshot's place in that agent's
+//! history: it is cheap, it stays, and a page does not have to be opened again
+//! for what it showed.
 //!
 //! It runs on that agent's own model with the thinking off (or at the lowest
 //! level the model has) and no tools, and answers in plain text

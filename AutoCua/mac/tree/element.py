@@ -159,6 +159,14 @@ AX_TREE_QUICK_INTERVAL = 0.02
 # one (Safari's new tab / Start Page, settings windows) are not web content,
 # so waiting the full load budget on them is pure stall.
 BROWSER_WEB_AREA_GRACE = 1.5
+# A page inside another app (Spotify) can be switched off while the app's
+# switch still reads on (see _wake_dark_page). The most a scan waits for such
+# a page once it is switched on (Spotify builds it in 50 to 61 ms), the step
+# between two looks while it waits, and how long a page that did not come on
+# is left alone before the next try.
+DARK_PAGE_WAIT = 0.3
+DARK_PAGE_STEP = 0.005
+DARK_PAGE_RETRY = 30
 
 
 # ========== ELEMENT CONFIG (macOS AX roles) ==========
@@ -566,6 +574,64 @@ def _wait_for_ax_web_content(app_ax, window, timeout=AX_TREE_READY_TIMEOUT):
     return False
 
 
+_dark_page_misses = {}   # pid -> when a switch last woke no page there
+
+
+def _wake_dark_page(app_ax, pid, frame, ctx):
+    """Switch a switched-off page of the app in front on again.
+
+    An app that shows a Chromium page in its window (Spotify) builds the
+    page's elements when AXEnhancedUserInterface is set while the app is in
+    front, and drops them each time its window was hidden and shown again.
+    The switch still reads on then, so prepare_scan does not send it, and the
+    scan read the window buttons and OCR lines only (Spotify: 4 elements, 78
+    with the page on). A switched-off page is an AXScrollArea with nothing
+    inside at the window's middle. The switch is sent again and the page is
+    left in ctx; _await_dark_page waits for it before the window is read.
+
+    Runs on a thread beside the screenshot, so a scan pays nothing for the
+    look, and the 50 to 61 ms Spotify needs go by while the picture is
+    taken. No pixel changes."""
+    try:
+        err, box = AXUIElementCopyElementAtPosition(
+            app_ax, frame["x"] + frame["width"] / 2,
+            frame["y"] + frame["height"] * 0.6, None)
+        dark = False
+        if (err == kAXErrorSuccess and box is not None
+                and str(ax_attr(box, "AXRole")) == "AXScrollArea"):
+            inside = ax_attrs(box, ("AXChildren", "AXContents"))
+            dark = not inside["AXChildren"] and not inside["AXContents"]
+        if not dark:
+            _dark_page_misses.pop(pid, None)
+        elif time.time() - _dark_page_misses.get(pid, 0) >= DARK_PAGE_RETRY:
+            AXUIElementSetAttributeValue(app_ax, "AXEnhancedUserInterface", True)
+            ctx["dark_page"] = box
+    except Exception:
+        pass
+
+
+def _await_dark_page(ctx):
+    """Wait until the page _wake_dark_page switched on has its elements.
+
+    A read started at that moment is complete (Spotify, 6 of 6). A page that
+    stays empty (an empty scroll area of an ordinary app, or an app that is
+    not in front) costs DARK_PAGE_WAIT once and is then left alone for
+    DARK_PAGE_RETRY seconds."""
+    probe = ctx.get("page_probe")
+    if probe is None:
+        return
+    probe.join()
+    box = ctx.get("dark_page")
+    if box is None:
+        return
+    deadline = time.time() + DARK_PAGE_WAIT
+    while time.time() < deadline:
+        if ax_attr(box, "AXChildren"):
+            return
+        time.sleep(DARK_PAGE_STEP)
+    _dark_page_misses[ctx["top"]["pid"]] = time.time()
+
+
 # ========== LABEL BUILDER ==========
 
 GENERIC_LABELS = frozenset({
@@ -686,6 +752,36 @@ def _point_in_rect(px, py, rect):
     """Return True if point (px, py) is inside rect."""
     return (rect["x"] <= px <= rect["x"] + rect["width"]
             and rect["y"] <= py <= rect["y"] + rect["height"])
+
+
+# Roles a person types into (see _off_view_strip).
+_TEXT_ENTRY_ROLES = frozenset({"AXTextField", "AXTextArea", "AXComboBox"})
+
+
+def _off_view_strip(frame, role, ancestors):
+    """True for a web element that lies outside the part of its page that
+    shows.
+
+    Chromium (Chrome, Brave, the apps built on Electron) does not give the
+    real place of such an element. It gives a strip 1 point thick on the
+    nearest edge of what cuts the element off, 1 x 1 in a corner. The strip
+    lies inside the window and inside its parents, so every rule below calls
+    it fully visible. Measured: the links of YouTube's collapsed side bar,
+    each 1 x 40 on the page's left edge and listed as "full"; in an Electron
+    editor 2,615 of 2,866 listed elements, chat messages scrolled out of
+    view, each 1 point high on the chat's top edge. No listed element outside
+    web content was that thin, so only web content is looked at.
+
+    A text field that is only narrow stays, to be safe: the own input of a
+    web code editor (Monaco) is a very small box at its cursor, and the
+    browser scanner keeps text fields for that editor. Not measured here with
+    such a cursor in view. The children of a strip are still walked: a fixed
+    element inside a parent that is scrolled out can show."""
+    if frame["width"] >= 2 and frame["height"] >= 2:
+        return False
+    if role in _TEXT_ENTRY_ROLES and frame["height"] >= 2:
+        return False
+    return any(isinstance(a, tuple) and a[1] == "AXWebArea" for a in ancestors)
 
 
 def _named_at_its_middle(element, rect, pid):
@@ -841,7 +937,8 @@ def walk(element, results, depth, screen, clip=None, parent_frame=None,
             child_clip = my_frame
 
     cfg = ELEMENT_CONFIG.get(role_str)
-    if cfg and cfg.get("track") and not (skip_roles and role_str in skip_roles):
+    if (cfg and cfg.get("track") and not (skip_roles and role_str in skip_roles)
+            and not (my_frame and _off_view_strip(my_frame, role_str, ancestors))):
         use_focus = is_browser and not cfg.get("is_enabled_flag", True)
         if use_focus:
             pre = ax_attrs(element, _PHASE2_ATTRS_FOCUS[role_str])
@@ -1364,6 +1461,14 @@ def _probe_status_bars(pids):
     return out
 
 
+def _probe_status_bars_beside(pids):
+    """Ask pids beside the scan: an answer goes into the cache when it is
+    there, for the next scan. A process that ended meanwhile is left out."""
+    for pid, owns in _probe_status_bars(pids).items():
+        if pid in _status_probe_cache:
+            _status_probe_cache[pid] = owns
+
+
 def _status_item_pids():
     """PIDs of processes that own menu-bar status items.
 
@@ -1378,14 +1483,22 @@ def _status_item_pids():
     And the answer is cached per PID, so steady-state scans only probe
     newly-launched processes. Known-negative processes are re-tested every
     STATUS_REPROBE_INTERVAL seconds, since an app can add a status item long
-    after launch."""
+    after launch.
+
+    A process with no user interface (activation policy 2: helpers,
+    extensions, a script) can own a status item too, so it is asked like
+    the others, but beside the scan (_probe_status_bars_beside): until its
+    answer is there it counts as owning none. The processes that never
+    answer are of that kind (four copies of one extension used up the
+    timeout each: the whole 0.26s of a re-test), and waiting for all of
+    that kind made the first check 0.59s where the others take 0.24s."""
     global _status_last_full_probe
 
     now = time.time()
-    live = {app.processIdentifier() for app
-            in NSWorkspace.sharedWorkspace().runningApplications()}
+    apps = NSWorkspace.sharedWorkspace().runningApplications()
+    live = {app.processIdentifier() for app in apps}
 
-    for dead in [p for p in _status_probe_cache if p not in live]:
+    for dead in [p for p in list(_status_probe_cache) if p not in live]:
         del _status_probe_cache[dead]
 
     recheck = (now - _status_last_full_probe) >= STATUS_REPROBE_INTERVAL
@@ -1396,7 +1509,17 @@ def _status_item_pids():
             if pid not in _status_probe_cache
             or (recheck and not _status_probe_cache[pid])]
     if todo:
-        _status_probe_cache.update(_probe_status_bars(todo))
+        no_ui = {app.processIdentifier() for app in apps
+                 if app.activationPolicy() == 2}
+        beside = [pid for pid in todo if pid in no_ui]
+        todo = [pid for pid in todo if pid not in no_ui]
+        if todo:
+            _status_probe_cache.update(_probe_status_bars(todo))
+        if beside:
+            for pid in beside:
+                _status_probe_cache.setdefault(pid, False)
+            threading.Thread(target=_probe_status_bars_beside,
+                             args=(beside,), daemon=True).start()
 
     return [pid for pid in live if _status_probe_cache.get(pid)]
 
@@ -1549,6 +1672,14 @@ def prepare_scan(screen):
                 # one beat to finish compositing before the capture.
                 time.sleep(0.2)
 
+    if not ctx["is_browser"]:
+        # A switched-off page in the window is switched on beside the
+        # screenshot; collect_elements waits for it before it reads the window.
+        ctx["page_probe"] = threading.Thread(
+            target=_wake_dark_page, daemon=True,
+            args=(app_ax, top["pid"], top["frame"], ctx))
+        ctx["page_probe"].start()
+
     return ctx
 
 
@@ -1578,6 +1709,7 @@ def collect_elements(screen, ctx):
         is_browser = ctx["is_browser"]
         windows = ctx["windows"]
         matched_windows = ctx["matched_windows"]
+        _await_dark_page(ctx)
 
         if windows:
             if matched_windows:

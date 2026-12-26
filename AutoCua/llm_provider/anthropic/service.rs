@@ -719,6 +719,14 @@ impl AnthropicProvider {
         let thinking = g(py, "get_thinking_params")?.call1((&model, attr(me, "cli_agent")?))?;
         data.call_method1("update", (thinking,))?;
 
+        // Fast mode: an entry with `speed` (view.rs) has it sent as it stands
+        // there. Read from the entry this provider was given, not by the
+        // model's name: the coder's one-call fallback has its own entry.
+        let speed = g(py, "entry_value")?.call1((attr(me, "model_info")?, "speed", attr(me, "cli_agent")?))?;
+        if speed.is_truthy()? {
+            data.set_item("speed", speed)?;
+        }
+
         if system_param.is_truthy()? {
             data.set_item("system", &system_param)?;
         }

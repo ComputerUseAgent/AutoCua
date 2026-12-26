@@ -40,7 +40,7 @@ from ApplicationServices import (AXIsProcessTrusted, AXUIElementPerformAction, A
                                  AXValueCreate, AXValueGetValue, kAXValueCFRangeType, kAXValueCGPointType)
 from Cocoa import (NSWorkspace, NSApplicationActivateIgnoringOtherApps, NSData,
                    NSPasteboard, NSPasteboardItem, NSPasteboardTypeString)
-from ..tree.element import get_screen, _find_topmost_app_on_screen, _apps_front_to_back, find_app, ax_attr, ax_attrs, get_frame, Rect
+from ..tree.element import get_screen, _find_topmost_app_on_screen, _apps_front_to_back, find_app, ax_attr, ax_attrs, get_frame, Rect, MAX_DEPTH
 
 # pyautogui only used for keyboard + scroll (not mouse clicks)
 pyautogui.MINIMUM_DURATION = 0
@@ -165,6 +165,21 @@ def _took(element, before, expected, wait):
         time.sleep(0.02)
 
 
+def _shows(element, before, text, wait):
+    """Wait until the field `element` shows the pasted `text`, for up to
+    `wait` seconds: the app has then read the clipboard. Spaces and line ends
+    do not count, as a rich field changes them. The whole `wait` when that
+    can not be told: a field that is not known or gives no text, or one that
+    had the text in it `before`."""
+    bare = lambda s: "".join(s.split())
+    end, sign = time.monotonic() + wait, bare(text)
+    known = before is not None and sign and sign not in bare(before)
+    while time.monotonic() < end:
+        if known and sign in bare(_ax_text(element) or ""):
+            return
+        time.sleep(0.02)
+
+
 def _focused(pid=None):
     """The element with the keyboard focus: in the app `pid`, or on your
     screen when None."""
@@ -180,6 +195,26 @@ def _holds(element, x, y):
     frame = get_frame(element) if element is not None else None
     return bool(frame and frame["x"] <= x <= frame["x"] + frame["width"]
                 and frame["y"] <= y <= frame["y"] + frame["height"])
+
+
+def _in_view(element, rect):
+    """The part of `rect`, the frame of `element`, that its scroll areas and
+    its window show. One of them that shows nothing of it is left out."""
+    for _ in range(MAX_DEPTH):
+        element = ax_attr(element, "AXParent")
+        role = ax_attr(element, "AXRole") if element is not None else None
+        if role is None:
+            break
+        frame = get_frame(element) if role in ("AXScrollArea", "AXWindow") else None
+        if frame:
+            part = Rect(max(rect.left, int(frame["x"])), max(rect.top, int(frame["y"])),
+                        min(rect.right, int(frame["x"] + frame["width"])),
+                        min(rect.bottom, int(frame["y"] + frame["height"])))
+            if part.right > part.left and part.bottom > part.top:
+                rect = part
+        if role == "AXWindow":
+            break
+    return rect
 
 
 def _menu_item(pid, char, mods=0, code=None):
@@ -985,7 +1020,13 @@ class ControllerService:
         except Exception as e:
             logger.warning(f"force_focus_target_app failed: {e}")
 
-    def _warp_move_click(self, x, y, click_count=1):
+    def _target_app_in_front(self):
+        """True when the app a click is for (_force_focus_target_app) is the
+        front app already."""
+        top, _ = _find_topmost_app_on_screen(get_screen())
+        return top is not None and top["pid"] == _front_pid()
+
+    def _warp_move_click(self, x, y, click_count=1, at_once=False):
         """
         Full click sequence with ONE event source (proven working approach):
         force-focus target app → warp cursor → move event → click down/up.
@@ -993,12 +1034,17 @@ class ControllerService:
         In an Agent screen run the click is made on the Agent screen instead
         (_click_on_agent_screen): the same point and count, the agent's mouse
         there first. It never falls through to the real pointer.
+
+        `at_once` (input): the press comes with none of the rests in front of
+        it. An app that is not in front is still brought there first, and
+        waited for.
         """
         if self.agent_screen:
             self._click_on_agent_screen(x, y, click_count)
             return
 
-        self._force_focus_target_app()
+        if not (at_once and self._target_app_in_front()):
+            self._force_focus_target_app()
 
         point = CGPointMake(float(x), float(y))
         source = self._quartz_source()
@@ -1006,7 +1052,8 @@ class ControllerService:
         # Warp cursor physically
         CGWarpMouseCursorPosition(point)
         CGAssociateMouseAndMouseCursorPosition(True)
-        time.sleep(0.5)
+        if not at_once:
+            time.sleep(0.5)
 
         # Move event (same source)
         move = CGEventCreateMouseEvent(
@@ -1016,7 +1063,8 @@ class ControllerService:
             logger.error("Quartz: failed to create move event")
             return
         CGEventPost(kCGHIDEventTap, move)
-        time.sleep(0.3)
+        if not at_once:
+            time.sleep(0.3)
 
         # Click down/up (same source)
         for i in range(1, click_count + 1):
@@ -1141,7 +1189,7 @@ class ControllerService:
     # The Agent screen itself (agent_screen/mac/service.py) only makes the display
     # and draws the agent's mouse in the app's live views.
 
-    def _click_on_agent_screen(self, x, y, clicks=1, right=False):
+    def _click_on_agent_screen(self, x, y, clicks=1, right=False, at_once=False):
         """An Agent screen run: `clicks` clicks of the left button at a point of
         the Agent screen (2 is a double click, 3 a triple click), or a right
         click, in the points all screens share, as the scan's boxes are.
@@ -1154,15 +1202,20 @@ class ControllerService:
         handed to its app: your pointer does not move and nothing comes in
         front. A menu the click opens does not get your keyboard (the part
         "the keyboard stays with you" above the class). Raised, with the
-        reason, when it was not made."""
+        reason, when it was not made.
+
+        `at_once` (input): the click goes out while the mouse still travels
+        there, and the caller lets the mouse come up (mouse_up)."""
         from ...agent_screen.mac.service import agent_screen
         screen = agent_screen()
         pressed = time.monotonic() + screen.mouse_to(x, y)
         held = []
         try:
-            while time.monotonic() < pressed:
+            while True:
                 if self.stop_event and self.stop_event.is_set():
                     raise RuntimeError("Stopped by user")
+                if at_once or time.monotonic() >= pressed:
+                    break
                 time.sleep(0.02)
             pids = screen.pids()
             found = _agent_screen_window_at(screen.place, pids, x, y)
@@ -1208,7 +1261,8 @@ class ControllerService:
             try:
                 _agent_screen_keyboard_free(held)
             finally:
-                screen.mouse_up()    # after a failure or a Stop too, or the arrow stays down
+                if not at_once:
+                    screen.mouse_up()    # after a failure or a Stop too, or the arrow stays down
 
     def _drag_on_agent_screen(self, x, y, to_x, to_y):
         """drag_drop on the Agent screen: the left button is pressed at
@@ -1517,64 +1571,74 @@ class ControllerService:
 
     def _input_on_agent_screen(self, index, element_info, value):
         """input on the Agent screen, done as on your screen: the element is
-        clicked (_click_on_agent_screen: the agent's mouse goes there first),
-        all its text is selected through Accessibility, and the value is
-        pasted over it once with the app's own Paste menu item (a Cmd+V would
-        not reach an app that is not in front). Nothing is read back and
-        written again another way (see ControllerService.input). An empty
-        value deletes the selection with the Delete key handed to the app.
-        Your mouse and keyboard are not used, and your clipboard only for the
-        paste, saved and put back.
+        clicked (_click_on_agent_screen), all its text is selected through
+        Accessibility, and the value is pasted over it once with the app's own
+        Paste menu item (a Cmd+V would not reach an app that is not in front).
+        The click goes out while the agent's mouse travels there, and the text
+        goes in as the mouse arrives, 0.18 s after the app took the click at
+        the earliest: a page may open another box on the click, and the cursor
+        goes there (0.1 s was too early for one that took 0.15 s). Nothing is
+        read back and written again another way (see ControllerService.input).
+        An empty value deletes the selection with the Delete key handed to the
+        app. Your mouse and keyboard are not used, and your clipboard only for
+        the paste, saved and put back.
 
         Nothing is written unless the click put the cursor in the element:
         the app's focused element must hold the point clicked. Otherwise the
         value would go to what had the cursor before."""
-        from ...agent_screen.mac.service import agent_screen
+        from ...agent_screen.mac.service import agent_screen, _MOUSE_TRAVEL
         x, y = self._get_click_coords_for_element(element_info)
-        try:
-            self._click_on_agent_screen(x, y)
-        except RuntimeError as e:
-            status = "stopped" if str(e) == "Stopped by user" else "error"
-            return {"status": status, "action": "input", "index": index, "message": str(e)}
-        self._note_click(index, x, y)
-        screen = agent_screen()
-        found = _agent_screen_window_at(screen.place, screen.pids(), x, y)
-        focused = _focused(found[1]) if found else None
-        if not _holds(focused, x, y):
-            return {"status": "error", "action": "input", "index": index,
-                    "message": f"the click did not put the cursor in element {index}: nothing was deleted or typed"}
         value = "" if value is None else str(value)
-        pid = found[1]
+        screen = agent_screen()
+        there = time.monotonic() + _MOUSE_TRAVEL
         try:
-            self._select_all(focused, pid)
-        except RuntimeError as e:
-            return {"status": "error", "action": "input", "index": index, "message": f"element {index}: {e}"}
-        if self.stop_event and self.stop_event.is_set():
-            return {"status": "stopped", "action": "input", "index": index, "message": "Stopped by user"}
-        if value:
-            item = _menu_item(pid, "V")
-            if item is None:
-                return {"status": "error", "action": "input", "index": index,
-                        "message": f"element {index}: the app has no Paste menu item: nothing was written. Use typewrite."}
-            pressed = []
-
-            def press():
-                # The app turns its Paste item on about a second after the
-                # text is on the clipboard (measured in TextEdit); pressed
-                # while it reads off, it pastes nothing.
-                if _menu_item_on(item, _MENU_REFRESH):
-                    pressed.append(AXUIElementPerformAction(item, "AXPress") == 0)
             try:
-                self._paste_text(value, press)
-            except _ClipboardUnavailable as e:
+                self._click_on_agent_screen(x, y, at_once=True)
+            except RuntimeError as e:
+                status = "stopped" if str(e) == "Stopped by user" else "error"
+                return {"status": status, "action": "input", "index": index, "message": str(e)}
+            ready = max(there, time.monotonic() + 0.18) - 0.05     # _paste_text takes the 0.05 s itself
+            self._note_click(index, x, y)
+            found = _agent_screen_window_at(screen.place, screen.pids(), x, y)
+            pid = found[1] if found else None
+            item = _menu_item(pid, "V") if found and value else None
+            while time.monotonic() < ready and not (self.stop_event and self.stop_event.is_set()):
+                time.sleep(0.01)
+            focused = _focused(pid) if found else None
+            if not _holds(focused, x, y):
                 return {"status": "error", "action": "input", "index": index,
-                        "message": f"the clipboard is not available ({e}): nothing was written. Use typewrite."}
-            if not any(pressed):
-                return {"status": "error", "action": "input", "index": index,
-                        "message": f"element {index}: the app's Paste menu item stayed off: nothing was pasted. Use typewrite."}
-        else:
-            _agent_screen_press(pid, _KEY_DELETE, "\x7f")
-        time.sleep(0.22)
+                        "message": f"the click did not put the cursor in element {index}: nothing was deleted or typed"}
+            try:
+                self._select_all(focused, pid)
+            except RuntimeError as e:
+                return {"status": "error", "action": "input", "index": index, "message": f"element {index}: {e}"}
+            if self.stop_event and self.stop_event.is_set():
+                return {"status": "stopped", "action": "input", "index": index, "message": "Stopped by user"}
+            if value:
+                if item is None:
+                    return {"status": "error", "action": "input", "index": index,
+                            "message": f"element {index}: the app has no Paste menu item: nothing was written. Use typewrite."}
+                pressed = []
+
+                def press():
+                    # The app turns its Paste item on about a second after the
+                    # text is on the clipboard (measured in TextEdit); pressed
+                    # while it reads off, it pastes nothing.
+                    if _menu_item_on(item, _MENU_REFRESH):
+                        pressed.append(AXUIElementPerformAction(item, "AXPress") == 0)
+                try:
+                    self._paste_text(value, press, field=focused)
+                except _ClipboardUnavailable as e:
+                    return {"status": "error", "action": "input", "index": index,
+                            "message": f"the clipboard is not available ({e}): nothing was written. Use typewrite."}
+                if not any(pressed):
+                    return {"status": "error", "action": "input", "index": index,
+                            "message": f"element {index}: the app's Paste menu item stayed off: nothing was pasted. Use typewrite."}
+            else:
+                _agent_screen_press(pid, _KEY_DELETE, "\x7f")
+                time.sleep(0.22)
+        finally:
+            screen.mouse_up()        # after a failure or a Stop too, or the arrow stays down
         logger.info(f"Agent screen: input of {len(value)} characters into element {index}, pasted")
         return {"status": "success", "action": "input", "index": index, "value": value,
                 "element_name": element_info.get('name', 'Unknown'),
@@ -1715,8 +1779,11 @@ class ControllerService:
         turn, can have moved it (Gmail's To turns an address into a chip, its
         row grows, and Subject moves down). Its Accessibility frame, which is
         what the scan's rect was made of, is read again, and the visible rect
-        moves with it. An element with no Accessibility handle (an OCR line),
-        or one that no longer gives a frame, keeps the scan's rects."""
+        moves with it. Of a frame that changed only the part in view counts
+        (_in_view): a text box grows with its text, and the middle of one
+        longer than its window lies outside the window. An element with no
+        Accessibility handle (an OCR line), or one that no longer gives a
+        frame, keeps the scan's rects."""
         rect = element_info['rect']
         visible = element_info.get('visible_rect') or rect
         ax_el = element_info.get('ax_element')
@@ -1726,6 +1793,8 @@ class ControllerService:
         now = Rect(int(frame["x"]), int(frame["y"]),
                    int(frame["x"] + frame["width"]), int(frame["y"] + frame["height"]))
         dx, dy = now.left - rect.left, now.top - rect.top
+        if now != rect:
+            now = _in_view(ax_el, now)
         moved = Rect(max(now.left, visible.left + dx), max(now.top, visible.top + dy),
                      min(now.right, visible.right + dx), min(now.bottom, visible.bottom + dy))
         if moved.right <= moved.left or moved.bottom <= moved.top:
@@ -1841,7 +1910,7 @@ class ControllerService:
             logger.error(f"Error clicking element {index}: {str(e)}")
             return {"status": "error", "action": "click", "index": index, "message": str(e)}
 
-    def _paste_text(self, text, press=None):
+    def _paste_text(self, text, press=None, field=None):
         """Insert `text` verbatim at the focused caret via the clipboard (Cmd+V).
 
         The paste way of _write_text (input, and typewrite into a text field),
@@ -1869,12 +1938,15 @@ class ControllerService:
         The old clipboard goes back 0.8 s after Cmd+V (longer for long text).
         An app reads the pasteboard only when it gets round to handling the
         paste, and a busy web page or Office can take longer than a fraction
-        of a second, which would paste the OLD clipboard. If something else
-        writes the clipboard in that window, it is left alone.
+        of a second, which would paste the OLD clipboard. With `field`, the
+        text field pasted into (input), it goes back as soon as the field
+        shows the text (_shows). If something else writes the clipboard in
+        that window, it is left alone.
 
         Raises _ClipboardUnavailable, before any key is sent, if the value
         can't be put on the pasteboard; the user's clipboard is put back first.
         """
+        before = _ax_text(field)
         with objc.autorelease_pool():
             pb = NSPasteboard.generalPasteboard()
             saved, cleared = None, False
@@ -1900,7 +1972,7 @@ class ControllerService:
                 pyautogui.hotkey('command', 'v')
             else:
                 press()
-            time.sleep(max(0.8, len(text) * 0.005))
+            _shows(field, before, text, max(0.8, len(text) * 0.005))
 
             # Put the user's clipboard back, unless something else wrote to it
             # meanwhile (the user copied something during the paste).
@@ -2043,9 +2115,9 @@ class ControllerService:
                 return self._input_on_agent_screen(index, element_info, value)
 
             click_x, click_y = self._get_click_coords_for_element(element_info)
-            self._warp_move_click(click_x, click_y, click_count=1)
+            self._warp_move_click(click_x, click_y, click_count=1, at_once=True)
             self._note_click(index, click_x, click_y)
-            time.sleep(0.1)
+            time.sleep(0.1)          # a page may open another box on the click, and the cursor goes there
 
             # One way only: all the field's text is selected and the value
             # pasted over it through the clipboard, once. Nothing is read back
@@ -2059,10 +2131,11 @@ class ControllerService:
             if self.stop_event and self.stop_event.is_set():
                 return {"status": "stopped", "action": "input", "message": "Stopped by user"}
             focused = _focused()
-            self._select_all(focused if _holds(focused, click_x, click_y) else None, None)
+            field = focused if _holds(focused, click_x, click_y) else None
+            self._select_all(field, None)
             if value:
                 try:
-                    self._paste_text(value)
+                    self._paste_text(value, field=field)
                 except _ClipboardUnavailable as e:
                     return {"status": "error", "action": "input", "index": index,
                             "message": f"the clipboard is not available ({e}): nothing was written. Use typewrite."}

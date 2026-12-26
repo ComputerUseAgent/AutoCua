@@ -4,7 +4,7 @@
 //! shapes are the iOS ones, which the agent loop keys on:
 //!
 //!     done        -> {"action": "done", "summary": ...}        ends the loop
-//!     wait        -> {"tool": "wait", "duration": N}           sets the inter-step delay
+//!     wait        -> {"tool": "wait", "duration": N}           last in a step: no pause before the scan
 //!     web         -> {"tool": "web", "result": ...}            a success goes to the digest step
 //!     todo_list   -> {"action": "todo_created"}
 //!     update_todo -> {"action": "todo_updated"}

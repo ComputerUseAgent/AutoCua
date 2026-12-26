@@ -2,7 +2,8 @@
   "anthropic": {
     "claude-opus-5.6": ["low", "medium", "high", "xhigh", "max"],
     "claude-sonnet-5.6": ["low", "medium", "high", "xhigh", "max"],
-    "claude-haiku-5.5": ["off", "low", "medium", "high", "xhigh", "max"]
+    "claude-haiku-5.5": ["off", "low", "medium", "high", "xhigh", "max"],
+    "claude-opus-5.5-fast": ["low", "medium", "high", "xhigh", "max"]
   },
   "aws": {
     "kimi-k3": ["off", "low", "medium", "high", "xhigh", "max"],
