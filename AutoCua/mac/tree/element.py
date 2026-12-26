@@ -159,6 +159,14 @@ AX_TREE_QUICK_INTERVAL = 0.02
 # one (Safari's new tab / Start Page, settings windows) are not web content,
 # so waiting the full load budget on them is pure stall.
 BROWSER_WEB_AREA_GRACE = 1.5
+# A page inside another app (Spotify) can be switched off while the app's
+# switch still reads on (see _wake_dark_page). The most a scan waits for such
+# a page once it is switched on (Spotify builds it in 50 to 61 ms), the step
+# between two looks while it waits, and how long a page that did not come on
+# is left alone before the next try.
+DARK_PAGE_WAIT = 0.3
+DARK_PAGE_STEP = 0.005
+DARK_PAGE_RETRY = 30
 
 
 # ========== ELEMENT CONFIG (macOS AX roles) ==========
@@ -564,6 +572,64 @@ def _wait_for_ax_web_content(app_ax, window, timeout=AX_TREE_READY_TIMEOUT):
 
     print("  Timeout waiting for web content AX tree — scanning anyway.")
     return False
+
+
+_dark_page_misses = {}   # pid -> when a switch last woke no page there
+
+
+def _wake_dark_page(app_ax, pid, frame, ctx):
+    """Switch a switched-off page of the app in front on again.
+
+    An app that shows a Chromium page in its window (Spotify) builds the
+    page's elements when AXEnhancedUserInterface is set while the app is in
+    front, and drops them each time its window was hidden and shown again.
+    The switch still reads on then, so prepare_scan does not send it, and the
+    scan read the window buttons and OCR lines only (Spotify: 4 elements, 78
+    with the page on). A switched-off page is an AXScrollArea with nothing
+    inside at the window's middle. The switch is sent again and the page is
+    left in ctx; _await_dark_page waits for it before the window is read.
+
+    Runs on a thread beside the screenshot, so a scan pays nothing for the
+    look, and the 50 to 61 ms Spotify needs go by while the picture is
+    taken. No pixel changes."""
+    try:
+        err, box = AXUIElementCopyElementAtPosition(
+            app_ax, frame["x"] + frame["width"] / 2,
+            frame["y"] + frame["height"] * 0.6, None)
+        dark = False
+        if (err == kAXErrorSuccess and box is not None
+                and str(ax_attr(box, "AXRole")) == "AXScrollArea"):
+            inside = ax_attrs(box, ("AXChildren", "AXContents"))
+            dark = not inside["AXChildren"] and not inside["AXContents"]
+        if not dark:
+            _dark_page_misses.pop(pid, None)
+        elif time.time() - _dark_page_misses.get(pid, 0) >= DARK_PAGE_RETRY:
+            AXUIElementSetAttributeValue(app_ax, "AXEnhancedUserInterface", True)
+            ctx["dark_page"] = box
+    except Exception:
+        pass
+
+
+def _await_dark_page(ctx):
+    """Wait until the page _wake_dark_page switched on has its elements.
+
+    A read started at that moment is complete (Spotify, 6 of 6). A page that
+    stays empty (an empty scroll area of an ordinary app, or an app that is
+    not in front) costs DARK_PAGE_WAIT once and is then left alone for
+    DARK_PAGE_RETRY seconds."""
+    probe = ctx.get("page_probe")
+    if probe is None:
+        return
+    probe.join()
+    box = ctx.get("dark_page")
+    if box is None:
+        return
+    deadline = time.time() + DARK_PAGE_WAIT
+    while time.time() < deadline:
+        if ax_attr(box, "AXChildren"):
+            return
+        time.sleep(DARK_PAGE_STEP)
+    _dark_page_misses[ctx["top"]["pid"]] = time.time()
 
 
 # ========== LABEL BUILDER ==========
@@ -1549,6 +1615,14 @@ def prepare_scan(screen):
                 # one beat to finish compositing before the capture.
                 time.sleep(0.2)
 
+    if not ctx["is_browser"]:
+        # A switched-off page in the window is switched on beside the
+        # screenshot; collect_elements waits for it before it reads the window.
+        ctx["page_probe"] = threading.Thread(
+            target=_wake_dark_page, daemon=True,
+            args=(app_ax, top["pid"], top["frame"], ctx))
+        ctx["page_probe"].start()
+
     return ctx
 
 
@@ -1578,6 +1652,7 @@ def collect_elements(screen, ctx):
         is_browser = ctx["is_browser"]
         windows = ctx["windows"]
         matched_windows = ctx["matched_windows"]
+        _await_dark_page(ctx)
 
         if windows:
             if matched_windows:
