@@ -89,6 +89,22 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("coder_effort", Text("medium")),
         ("tool_choice", Text("auto")),
     ]),
+    // Opus 5.5 in fast mode: the same model, writing its answer up to 2.5
+    // times as fast, at twice the price ($8 / $40 a million tokens). `speed`
+    // goes into the request as it stands here (service.rs). Opus 5.6 has no
+    // fast mode on Anthropic's own API. The other settings are those of the
+    // three above: thinking cannot be turned off and a forced call is a 400.
+    ("claude-opus-5.5-fast", &[
+        ("api_name", Text("claude-opus-5-5")),
+        ("vision", Flag(true)),
+        ("display_name", Text("Claude Opus 5.5 Fast")),
+        ("max_tokens", Number(128000)),
+        ("sampling", Flag(false)),
+        ("effort", Text("low")),
+        ("coder_effort", Text("medium")),
+        ("tool_choice", Text("auto")),
+        ("speed", Text("fast")),
+    ]),
 ];
 
 /// MODEL_MAPPINGS as the dict view.py made: one dict per model, keys in the
