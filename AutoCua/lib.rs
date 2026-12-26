@@ -736,9 +736,10 @@ pub mod computer {
         /// Windows has one; the Mac's scanner never reports it.
         pub uac_prompt: &'static str,
         /// Seconds the loop waits before the next scan when a step ended with
-        /// input (0.3 after the other tools). The Mac's input answers as soon
-        /// as the field shows the text, and a page may still load its list of
-        /// suggestions then. The other two rest in the tool after the text.
+        /// input (0.3 after the other tools). The Mac's input and Windows'
+        /// answer as soon as the field shows the text, and a page may still
+        /// load its list of suggestions then. Linux rests in the tool after
+        /// the text.
         pub input_wait: f64,
     }
 
@@ -763,7 +764,7 @@ pub mod computer {
         training_data: false,
         desktop_sandbox: false,
         uac_prompt: "A Windows UAC prompt",
-        input_wait: 0.3,
+        input_wait: 1.0,
     };
 
     /// Linux: android_agent is its only phone (its controller has no
