@@ -151,6 +151,10 @@ BROWSER_BUNDLES = {
 BROWSER_LOAD_TIMEOUT = 15
 AX_TREE_READY_TIMEOUT = 5
 AX_TREE_READY_INTERVAL = 0.25
+# Step between looks while a page loads or its tree is built, so the scan goes
+# on within this long of the page being ready. Measured with the 0.25 s step:
+# the check came back 38 ms and 178 ms after Chrome reported the page loaded.
+AX_TREE_QUICK_INTERVAL = 0.02
 # Grace window for an AXWebArea to appear at all. Windows that never expose
 # one (Safari's new tab / Start Page, settings windows) are not web content,
 # so waiting the full load budget on them is pure stall.
@@ -470,6 +474,33 @@ def _find_ax_web_area(element, depth=0, max_depth=8):
     return None
 
 
+def _wake_web_content(app_ax, window):
+    """Ask a browser for its page's accessibility tree, at once. Reads only.
+
+    Chromium builds that tree only when a client asks for it. Setting
+    AXEnhancedUserInterface (prepare_scan) is one way to ask, but Chrome acts
+    on it 2.0 s later (its own debounce; measured 2.03 s on Chrome 159), which
+    is longer than BROWSER_WEB_AREA_GRACE: the scan gave up after 1.5 s and
+    read the window without the page (measured: 0 of 3 page links). Two reads
+    make Chrome build the tree right away. Which of them works depends on the
+    Chrome setup, so both are made: the application's role, and the role of
+    what lies at a point in the page (the web content's container, which is
+    not among the window's children while the tree is off). Measured on a
+    fresh Chrome: the page tree is there 2 ms and 6 ms after the read, and
+    prepare_scan takes 0.04 s where it took 1.80 s."""
+    ax_attr(app_ax, "AXRole")
+    wf = get_frame(window)
+    if not wf:
+        return
+    try:
+        err, at = AXUIElementCopyElementAtPosition(
+            app_ax, wf["x"] + wf["width"] / 2, wf["y"] + wf["height"] * 0.6, None)
+    except Exception:
+        return
+    if err == kAXErrorSuccess and at is not None:
+        ax_attr(at, "AXRole")
+
+
 def _wait_for_ax_web_content(app_ax, window, timeout=AX_TREE_READY_TIMEOUT):
     """Wait until the browser window's web content is loaded and walkable.
 
@@ -492,8 +523,14 @@ def _wait_for_ax_web_content(app_ax, window, timeout=AX_TREE_READY_TIMEOUT):
     grace_deadline = time.time() + BROWSER_WEB_AREA_GRACE
 
     web_area = _find_ax_web_area(window)
+    if not web_area:
+        # The page tree is off (a browser nobody asked yet): ask for it now.
+        _wake_web_content(app_ax, window)
+    looks = 0
     while not web_area and time.time() < grace_deadline:
-        time.sleep(AX_TREE_READY_INTERVAL)
+        # A woken tree is there within a few ms, so the first looks are quick.
+        time.sleep(AX_TREE_QUICK_INTERVAL if looks < 10 else AX_TREE_READY_INTERVAL)
+        looks += 1
         web_area = _find_ax_web_area(window)
 
     if not web_area:
@@ -501,15 +538,19 @@ def _wait_for_ax_web_content(app_ax, window, timeout=AX_TREE_READY_TIMEOUT):
         return True
 
     if ax_attr(web_area, "AXLoaded") is not None:
+        next_note = 0.0
         while time.time() < load_deadline:
             loaded = ax_attr(web_area, "AXLoaded")
             if loaded is None or loaded:
                 print("  Page loaded.")
                 break
-            progress = ax_attr(web_area, "AXLoadingProgress")
-            if progress is not None:
-                print(f"  Still loading... {int(float(progress) * 100)}%")
-            time.sleep(AX_TREE_READY_INTERVAL)
+            if time.time() >= next_note:
+                # The progress line keeps its old pace, one each 0.25 s.
+                next_note = time.time() + AX_TREE_READY_INTERVAL
+                progress = ax_attr(web_area, "AXLoadingProgress")
+                if progress is not None:
+                    print(f"  Still loading... {int(float(progress) * 100)}%")
+            time.sleep(AX_TREE_QUICK_INTERVAL)
         else:
             print("  Page load timeout — scanning anyway.")
 
@@ -519,7 +560,7 @@ def _wait_for_ax_web_content(app_ax, window, timeout=AX_TREE_READY_TIMEOUT):
         if children and len(children) > 0:
             print("  Web content AX tree ready.")
             return True
-        time.sleep(AX_TREE_READY_INTERVAL)
+        time.sleep(AX_TREE_QUICK_INTERVAL)
 
     print("  Timeout waiting for web content AX tree — scanning anyway.")
     return False
