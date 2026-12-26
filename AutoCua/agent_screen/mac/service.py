@@ -373,20 +373,23 @@ class DoneBar:
     mac/controller/view.py): a small white button at the bottom middle of the
     screen `point` is on, above the Dock and every window. It is done_bar.rs
     beside this file, a program of its own, started here and ended by
-    `close`. `on_click` is called once, on a thread of this object's, when
-    the person clicks it; the program has ended by then. `point` is counted as
-    the window list counts (from the main screen's top left, y downwards).
+    `close`. Its first line says that `app`, the app's name, is on their
+    screen; then "Click when done" and lines of the agent's take turns.
+    `on_click` is called once, on a thread of this object's, when the person
+    clicks it; the program has ended by then. `point` is counted as the window
+    list counts (from the main screen's top left, y downwards).
     AgentScreenError when the program is not there and cannot be built, or
     does not start."""
 
-    def __init__(self, point, on_click):
+    def __init__(self, point, app, on_click):
         if not prepare_done_bar():
             raise AgentScreenError("the Done button is not built and could not be built")
         try:
             # A session of its own: Ctrl+C in a terminal run reaches the agent alone, which then
             # closes it. --parent makes it leave by itself when this process dies without that.
             self._program = subprocess.Popen(
-                [str(_BAR_PROGRAM), "--parent", str(os.getpid()), "--at", f"{float(point[0])},{float(point[1])}"],
+                [str(_BAR_PROGRAM), "--parent", str(os.getpid()), "--at", f"{float(point[0])},{float(point[1])}",
+                 "--app", app],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 start_new_session=True)
         except OSError as error:

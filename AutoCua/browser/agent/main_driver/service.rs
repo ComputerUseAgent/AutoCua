@@ -937,12 +937,13 @@ impl AgentService {
         }
 
         // The second agent, which turns each step's screenshot into text
-        // (image_to_text): in fast mode only, quality mode's own `memory` keeps
-        // what a page showed (owner, 2026-12-24). A run goes on without it when
-        // it cannot be built.
+        // (image_to_text): in fast mode, and in quality mode on a Claude model
+        // (owner, 2026-12-26). On any other model quality mode's own `memory`
+        // keeps what a page showed (owner, 2026-12-24). A run goes on without
+        // it when it cannot be built.
         let main = llm_manager.get();
         let key = main.runtime_api_key.clone();
-        let images = if speed_final == "fast" {
+        let images = if speed_final == "fast" || main.claude {
             ImageToText::beside(py, Shows::Page, &main.provider, &main.model_short_name, key)
         } else {
             None

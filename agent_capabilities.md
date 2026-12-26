@@ -1344,7 +1344,7 @@ What every agent can do, how it works, what it needs, and its limits.
 sit and watch. AutoCua is made to work beside you: it keeps out of your way, asks you before a
 step that needs you, and stops the moment you press Stop.
 
-**A dedicated Agent screen.** The agent gets a screen of its own, on Windows and macOS (beta). It
+**A dedicated Agent screen.** The agent gets a screen of its own, on Windows and macOS. It
 opens apps, clicks and types there, while your mouse, keyboard and screen stay yours. You watch it
 live in the app. [Turn it on](#the-agent-screen).
 
@@ -1372,7 +1372,7 @@ and a coding agent in a real terminal, all from `pip install AutoCua`.
 | | Windows | Linux | macOS |
 |:--|:--:|:--:|:--:|
 | **Computer use** on your own screen: any desktop app, with real mouse and keyboard input | ✓ | ✓ | ✓ |
-| **Agent screen**: computer use on a screen of the agent's own (beta) | ✓ | Coming soon | ✓ |
+| **Agent screen**: computer use on a screen of the agent's own | ✓ | Coming soon | ✓ |
 | **AI Browser**: your own Chrome as an app, with AutoCua in its side panel | ✓ | ✓ | ✓ |
 | **Browser agent**: your own Chrome, through the AutoCua extension | ✓ | ✓ | ✓ |
 | **Browser skills**: Chrome, Firefox, Edge, Brave and Opera | ✓ | ✓ | ✓ |
@@ -1383,11 +1383,12 @@ and a coding agent in a real terminal, all from `pip install AutoCua`.
 ## The Agent screen
 
 A screen of the agent's own. The agent opens apps, clicks and types there, while your mouse,
-keyboard and screen stay yours, so you can keep working while it works. It is in beta on Windows
+keyboard and screen stay yours, so you can keep working while it works. It is there on Windows
 and macOS, and coming soon on Linux.
 
-**Turn it on.** In the desktop app, pick **Computer use**, then **Agent screen** in the strip just
-above the chat box. **Full control**, the default, is your own screen. From a script, add
+**Turn it on.** In the desktop app, on Windows and macOS, it is on from the start: with
+**Computer use** picked, the strip just above the chat box says **Agent screen**. Click it to pick
+**Full control**, your own screen, instead. From a script, your own screen is the default: add
 `control="agent_screen"`:
 
 ```python

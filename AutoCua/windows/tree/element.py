@@ -526,6 +526,100 @@ def get_topmost_layers():
     return result
 
 
+def _ocr_lines_of_front_app(lines, layer):
+    """The OCR lines that lie on the app in front.
+
+    The OCR reads the whole screen: every window that shows beside or behind
+    the one in front, and the desktop. Elements come only from the window in
+    front, so the words outside it are not offered either (as in
+    mac/tree/element.py). A line whose middle is inside that window's box
+    stays. Outside it, a line goes when the window a click at its middle would
+    reach is behind that window and is not one of its own (the main window
+    behind its own dialog stays). What is ahead of it in the z-order (a menu,
+    a dialog, the Start menu) and the taskbar keep their words as before.
+    `layer` is the app window the scan reads: the second layer's while an
+    overlay, the tray overflow or a popup is on top. With no app in front (the
+    desktop is read), or when the windows cannot be listed, every line stays."""
+    hwnd = (layer or {}).get("hwnd")
+    if not lines or not hwnd or layer.get("class") in ("Progman", "WorkerW"):
+        return lines
+    try:
+        # EnumWindows lists top-level windows in z-order, topmost first:
+        # everything after the app's window is behind it.
+        order = []
+        win32gui.EnumWindows(lambda h, _: order.append(h) or True, None)
+        behind = set(order[order.index(hwnd) + 1:])
+        app = win32gui.GetAncestor(hwnd, win32con.GA_ROOTOWNER)
+        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+    except Exception:
+        return lines
+    kept, outside = [], {}
+    for line in lines:
+        x, y = (line["left"] + line["right"]) // 2, (line["top"] + line["bottom"]) // 2
+        if not (left <= x < right and top <= y < bottom):
+            try:
+                # WindowFromPoint answers as a click there would: it looks
+                # through click-through and see-through windows (the agent's
+                # glow, an idle overlay).
+                at = win32gui.GetAncestor(win32gui.WindowFromPoint((x, y)), win32con.GA_ROOT)
+                if at not in outside:
+                    outside[at] = (at in behind and
+                                   win32gui.GetAncestor(at, win32con.GA_ROOTOWNER) != app and
+                                   win32gui.GetClassName(at) != "Shell_TrayWnd")
+                if outside[at]:
+                    continue
+            except Exception:
+                pass  # no answer for this point: the line stays
+        kept.append(line)
+    return kept
+
+
+# Web pages that were not ready within the wait of _wait_for_web_pages: they
+# are not waited for a second time.
+_web_pages_not_ready = set()
+
+
+def _wait_for_web_pages(hwnd, limit=2.0):
+    """Wait until the web pages that show in a window have their elements.
+
+    Chrome and what is built on it (Edge, Brave, Electron apps, WebView2) make
+    a page's elements only once a program asks for them, and in the
+    background. The read right after that first ask got the browser's own
+    buttons and an empty page: the page's words came as OCR lines, its buttons
+    and links not at all, and only the next scan had them. Each page that
+    shows has a child window of its own (Chrome_RenderWidgetHostHWND). It is
+    asked here, and until its elements are there the root under it has an
+    empty box: 0.02 to 0.7 s after the ask (measured; the longest on a page of
+    33,000 elements). A page with nothing on it gets its box too. At most
+    `limit` seconds for the window. A window without a web page costs one
+    list of its child windows, a page that is ready about 3 ms."""
+    pages = []
+    try:
+        win32gui.EnumChildWindows(
+            hwnd, lambda h, _: (win32gui.GetClassName(h) == "Chrome_RenderWidgetHostHWND" and
+                                win32gui.IsWindowVisible(h) and
+                                h not in _web_pages_not_ready and pages.append(h)) or True, None)
+    except Exception:
+        return
+    deadline = time.time() + limit
+    for page in pages:
+        while True:
+            try:
+                root = _uia.RawViewWalker.GetFirstChildElement(_uia.ElementFromHandle(page))
+                # The ask: Chrome starts when a property of the root is read.
+                # Reading the box alone does not start it (measured).
+                root.CurrentControlType
+                box = root.CurrentBoundingRectangle
+            except Exception:
+                break  # this page gives no answer: the scan goes on as before
+            if box.right > box.left and box.bottom > box.top:
+                break
+            if time.time() >= deadline:
+                _web_pages_not_ready.add(page)
+                break
+            time.sleep(0.05)
+
+
 # ========== TASKBAR VISIBILITY ==========
 # Shell_TrayWnd stays IsWindowVisible, uncloaked and fully UIA-walkable while a
 # full-screen window paints over it (the shell only drops the taskbar's
@@ -1072,6 +1166,10 @@ class UIElementScanner:
                             time.sleep(0.1)
                         except:
                             pass
+
+                    # A web page's elements are made only when first asked
+                    # for: wait for them, so this scan's read has the page.
+                    _wait_for_web_pages(hwnd)
 
                     # Start parallel scans only for top layer
                     if is_top_layer:
@@ -1785,6 +1883,8 @@ class UIElementScanner:
             self.ocr_words = self.ocr_scanner.get_lines()
         
         # Filter OCR results against UIA elements, merge survivors into tree
+        self.ocr_words = _ocr_lines_of_front_app(
+            self.ocr_words, self.second_layer_info or self.top_layer_info)
         self._filter_and_merge_ocr()
         
         # Re-index entire tree in document order for continuous numbering

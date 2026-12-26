@@ -404,9 +404,10 @@ pub struct AgentService {
     /// not here). Scratchpad/todo are still wiped on start; continuity comes
     /// ONLY from this memory, not files.
     prior_history: Option<Py<PyAny>>,
-    /// Fast mode: turns each step's screenshot into text, beside the run
-    /// (image_to_text). None in quality mode, and when it could not be built:
-    /// the run then goes on as one without it.
+    /// Turns each step's screenshot into text, beside the run (image_to_text):
+    /// in fast mode, and in quality mode on a Claude model. None in quality
+    /// mode on any other model, and when it could not be built: the run then
+    /// goes on as one without it.
     images: Option<Py<ImageToText>>,
     /// The sandbox workspace on the Desktop, made on start.
     sandbox_root: PathBuf,
@@ -799,10 +800,14 @@ impl AgentService {
         };
         assert!(registry::NOTE_TOOLS.contains(&notes_tool));
 
-        // Fast mode: the second agent, which turns each step's screenshot into
-        // text beside the run (image_to_text).
-        let images =
-            if fast { ImageToText::beside(py, Shows::Phone, &provider, &model, api_key_str.clone()) } else { None };
+        // The second agent, which turns each step's screenshot into text beside
+        // the run (image_to_text): in fast mode, and in quality mode on a Claude
+        // model (owner, 2026-12-26).
+        let images = if fast || claude {
+            ImageToText::beside(py, Shows::Phone, &provider, &model, api_key_str.clone())
+        } else {
+            None
+        };
 
         // Initialize UI Element Scanner with optional frontend callback for image streaming
         let scanner = UIElementScanner::new(py, frontend_callback)?;
@@ -2087,24 +2092,25 @@ impl AgentService {
                 *web_memory_index = Some(tr.len() - 1);
             }
 
-            // Wait before next scan (default 1 second, unless wait action was used)
-            let mut wait_time = 1.0f64;
-            if action_result.get("tool").and_then(Value::as_str) == Some("wait") {
-                // If wait was explicitly called, use that duration
-                wait_time = action_result.get("duration").and_then(Value::as_f64).unwrap_or(1.0);
-            } else if action_result.get("action").and_then(Value::as_str) == Some("multiple") {
-                // Check if wait was in multiple actions
+            // Wait before next scan (0.3 second). Not after a wait action: it
+            // already paused in the controller, for as long as it was asked to.
+            let mut wait_time = 0.3f64;
+            let mut last = &action_result;
+            if action_result.get("action").and_then(Value::as_str) == Some("multiple") {
+                // Several actions: the last one of them
                 if let Some(Value::Array(results)) = action_result.get("results") {
-                    for result in results {
-                        if result.get("tool").and_then(Value::as_str) == Some("wait") {
-                            wait_time = result.get("duration").and_then(Value::as_f64).unwrap_or(1.0);
-                            break;
-                        }
+                    if let Some(result) = results.last() {
+                        last = result;
                     }
                 }
             }
+            if last.get("tool").and_then(Value::as_str) == Some("wait") {
+                wait_time = 0.0;
+            }
 
-            println!("⏳ Waiting {wait_time:?}s before next scan...");
+            if wait_time > 0.0 {
+                println!("⏳ Waiting {wait_time:?}s before next scan...");
+            }
             let mut elapsed = 0.0f64;
             while elapsed < wait_time {
                 if self.stop_set(py)? {

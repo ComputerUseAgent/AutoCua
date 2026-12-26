@@ -80,6 +80,12 @@ const PICK_MARK = (
         <svg className="pick-tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12l5 5L20 7" /></svg>
     </span>
 );
+// Computer use's two rows, from the top. The first is the one that is on when
+// the app opens: Agent screen on a Mac and on Windows, Full control on Linux,
+// whose Agent screen is still being joined to the agent: its row says (Coming
+// soon), and can be picked all the same (strip_picker.js starts with the same).
+const LINUX = document.documentElement.dataset.host === 'linux';
+const PICK_CONTROL = LINUX ? ['full', 'agent_screen'] : ['agent_screen', 'full'];
 
 // A phone pairing, by Daisy chain (agent_mode/daisy_session.js) or by Mobile
 // use's iPhone or Android (ios_session.js, android_session.js): each says
@@ -392,12 +398,15 @@ export function ChatInput() {
                 While the agent asks the user (its user_choice tool, or app_exchange
                 on the Agent screen), the strip slides up and holds the pop-up in place
                 of its row, then slides back down once it is answered (popup/popup.tsx). */}
-            <div className="agent-response-strip" id="agentResponseStrip" data-group="control" data-control="full">
+            <div className="agent-response-strip" id="agentResponseStrip" data-group="control" data-control={PICK_CONTROL[0]}>
                 <Popup />
                 <div className="pick-row">
                     <div className="pick-options" id="pickMenu" role="menu">
-                        <button className="pick-option selected" data-group="control" data-value="full" role="menuitemradio" aria-checked="true" type="button">{PICK_PC}<span>Full control</span>{PICK_MARK}</button>
-                        <button className="pick-option" data-group="control" data-value="agent_screen" role="menuitemradio" aria-checked="false" type="button">{PICK_BOX}<span>Agent screen</span><span className="pick-beta">(Beta)</span>{PICK_MARK}</button>
+                        {PICK_CONTROL.map((value, at) => (
+                            <button key={value} className={at ? 'pick-option' : 'pick-option selected'} data-group="control" data-value={value} role="menuitemradio" aria-checked={!at} type="button">
+                                {value === 'full' ? <>{PICK_PC}<span>Full control</span></> : <>{PICK_BOX}<span>Agent screen</span>{LINUX && <span className="pick-soon">(Coming soon)</span>}</>}{PICK_MARK}
+                            </button>
+                        ))}
                         <button className="pick-option selected" data-group="browser" data-value="headful" role="menuitemradio" aria-checked="true" type="button">{PICK_WINDOW}<span>Headful</span>{PICK_MARK}</button>
                         <button className="pick-option" data-group="browser" data-value="headless" role="menuitemradio" aria-checked="false" type="button">{PICK_NO_WINDOW}<span>Headless</span>{PICK_MARK}</button>
                         <button className="pick-option selected" data-group="phone" data-value="hardware" role="menuitemradio" aria-checked="true" type="button">{PICK_PHONE}<span>Real device</span>{PICK_MARK}</button>

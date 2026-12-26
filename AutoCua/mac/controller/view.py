@@ -554,7 +554,7 @@ class ControllerView:
                            "Nothing was done by the user.")
         logger.info("app_exchange send: '%s' is on the user's screen, in front, until Done", name)
         answer, back, problem = None, 0, ""
-        cue = self._exchange_cue_on(pid)
+        cue = self._exchange_cue_on(pid, name)
         try:
             answer = self.ask("app_exchange", question, ["Done"], done=self.exchange_done)
         finally:
@@ -590,9 +590,9 @@ class ControllerView:
                 f"The user did it and pressed Done. '{name}' is back on the Agent screen, where it was. "
                 "Look at the screen again before going on."}
 
-    def _exchange_cue_on(self, pid):
-        """app_exchange send: what shows on the person's screen while the app is
-        with them. The edges glow, as in a run on their own screen
+    def _exchange_cue_on(self, pid, name):
+        """app_exchange send: what shows on the person's screen while the app
+        (`name`) is with them. The edges glow, as in a run on their own screen
         (utils/agent_glow.py), and a button, "Click when done", stands at the
         bottom middle of the screen the app is on, above the Dock and every
         window (agent_screen/mac/done_bar.rs, a program of its own, started by
@@ -615,7 +615,7 @@ class ControllerView:
                 if owner == pid and box[3] - box[1] > 60 and not on_agent_screen:
                     point = middle                  # the screen its window in front is on
                     break
-            bar = DoneBar(point, self.exchange_done.set)
+            bar = DoneBar(point, name, self.exchange_done.set)
         except Exception as error:
             logger.warning("app_exchange: the Done button could not be shown: %s", error)
         try:
