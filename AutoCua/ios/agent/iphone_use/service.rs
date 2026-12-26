@@ -2483,23 +2483,24 @@ fn act<'py>(me: &Obj<'py>, run: &mut Run<'py>, actions: &Obj<'py>) -> PyResult<F
             run.web_memory_index = int(py, run.tool_responses.len()? as i64 - 1)?;
         }
 
-        // Wait before next scan (default 1 second, unless wait action was used)
-        let mut wait_time = float(py, 1.0);
-        if action_result.call_method1("get", ("tool",))?.eq("wait")? {
-            // If wait was explicitly called, use that duration
-            wait_time = action_result.call_method1("get", ("duration", 1.0))?;
-        } else if action_result.call_method1("get", ("action",))?.eq("multiple")? {
-            // Check if wait was in multiple actions
-            for result in action_result.call_method1("get", ("results", PyList::empty(py)))?.try_iter()? {
-                let result = result?;
-                if result.call_method1("get", ("tool",))?.eq("wait")? {
-                    wait_time = result.call_method1("get", ("duration", 1.0))?;
-                    break;
-                }
+        // Wait before next scan (0.3 second). Not after a wait action: it
+        // already paused in the controller, for as long as it was asked to.
+        let mut wait_time = float(py, 0.3);
+        let mut last = action_result.clone();
+        if action_result.call_method1("get", ("action",))?.eq("multiple")? {
+            // Several actions: the last one of them
+            let results = action_result.call_method1("get", ("results", PyList::empty(py)))?;
+            if results.is_truthy()? {
+                last = results.get_item(-1)?;
             }
         }
+        if last.call_method1("get", ("tool",))?.eq("wait")? {
+            wait_time = float(py, 0.0);
+        }
 
-        say(py, &fstr(py, &[L("⏳ Waiting "), V(&wait_time), L("s before next scan...")])?)?;
+        if wait_time.is_truthy()? {
+            say(py, &fstr(py, &[L("⏳ Waiting "), V(&wait_time), L("s before next scan...")])?)?;
+        }
         let mut elapsed = 0.0_f64;
         while float(py, elapsed).lt(&wait_time)? {
             if stop_requested(me)? {

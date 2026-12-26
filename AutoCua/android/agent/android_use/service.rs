@@ -2087,24 +2087,25 @@ impl AgentService {
                 *web_memory_index = Some(tr.len() - 1);
             }
 
-            // Wait before next scan (default 1 second, unless wait action was used)
-            let mut wait_time = 1.0f64;
-            if action_result.get("tool").and_then(Value::as_str) == Some("wait") {
-                // If wait was explicitly called, use that duration
-                wait_time = action_result.get("duration").and_then(Value::as_f64).unwrap_or(1.0);
-            } else if action_result.get("action").and_then(Value::as_str) == Some("multiple") {
-                // Check if wait was in multiple actions
+            // Wait before next scan (0.3 second). Not after a wait action: it
+            // already paused in the controller, for as long as it was asked to.
+            let mut wait_time = 0.3f64;
+            let mut last = &action_result;
+            if action_result.get("action").and_then(Value::as_str) == Some("multiple") {
+                // Several actions: the last one of them
                 if let Some(Value::Array(results)) = action_result.get("results") {
-                    for result in results {
-                        if result.get("tool").and_then(Value::as_str) == Some("wait") {
-                            wait_time = result.get("duration").and_then(Value::as_f64).unwrap_or(1.0);
-                            break;
-                        }
+                    if let Some(result) = results.last() {
+                        last = result;
                     }
                 }
             }
+            if last.get("tool").and_then(Value::as_str) == Some("wait") {
+                wait_time = 0.0;
+            }
 
-            println!("⏳ Waiting {wait_time:?}s before next scan...");
+            if wait_time > 0.0 {
+                println!("⏳ Waiting {wait_time:?}s before next scan...");
+            }
             let mut elapsed = 0.0f64;
             while elapsed < wait_time {
                 if self.stop_set(py)? {
