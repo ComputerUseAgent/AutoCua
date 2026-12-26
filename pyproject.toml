@@ -7,7 +7,7 @@
 #   pip install maturin
 #   maturin build --release -o dist            # -> dist/autocua-*.whl
 #
-# note/pypi-release.md has the per-machine commands. A checkout keeps working
+# note/release.md has the per-machine commands. A checkout keeps working
 # exactly as before (python autocua.py, the setup scripts, cargo building the
 # agents on first import).
 
@@ -17,7 +17,7 @@ build-backend = "maturin"
 
 [project]
 name = "AutoCua"
-version = "4.1.0"
+version = "4.2.0"
 description = "AutoCua: an AI agent that operates your computer, shell, browser and iPhone"
 readme = "README.md"
 requires-python = ">=3.10"

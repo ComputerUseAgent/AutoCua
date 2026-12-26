@@ -151,6 +151,10 @@ BROWSER_BUNDLES = {
 BROWSER_LOAD_TIMEOUT = 15
 AX_TREE_READY_TIMEOUT = 5
 AX_TREE_READY_INTERVAL = 0.25
+# Step between looks while a page loads or its tree is built, so the scan goes
+# on within this long of the page being ready. Measured with the 0.25 s step:
+# the check came back 38 ms and 178 ms after Chrome reported the page loaded.
+AX_TREE_QUICK_INTERVAL = 0.02
 # Grace window for an AXWebArea to appear at all. Windows that never expose
 # one (Safari's new tab / Start Page, settings windows) are not web content,
 # so waiting the full load budget on them is pure stall.
@@ -470,6 +474,33 @@ def _find_ax_web_area(element, depth=0, max_depth=8):
     return None
 
 
+def _wake_web_content(app_ax, window):
+    """Ask a browser for its page's accessibility tree, at once. Reads only.
+
+    Chromium builds that tree only when a client asks for it. Setting
+    AXEnhancedUserInterface (prepare_scan) is one way to ask, but Chrome acts
+    on it 2.0 s later (its own debounce; measured 2.03 s on Chrome 159), which
+    is longer than BROWSER_WEB_AREA_GRACE: the scan gave up after 1.5 s and
+    read the window without the page (measured: 0 of 3 page links). Two reads
+    make Chrome build the tree right away. Which of them works depends on the
+    Chrome setup, so both are made: the application's role, and the role of
+    what lies at a point in the page (the web content's container, which is
+    not among the window's children while the tree is off). Measured on a
+    fresh Chrome: the page tree is there 2 ms and 6 ms after the read, and
+    prepare_scan takes 0.04 s where it took 1.80 s."""
+    ax_attr(app_ax, "AXRole")
+    wf = get_frame(window)
+    if not wf:
+        return
+    try:
+        err, at = AXUIElementCopyElementAtPosition(
+            app_ax, wf["x"] + wf["width"] / 2, wf["y"] + wf["height"] * 0.6, None)
+    except Exception:
+        return
+    if err == kAXErrorSuccess and at is not None:
+        ax_attr(at, "AXRole")
+
+
 def _wait_for_ax_web_content(app_ax, window, timeout=AX_TREE_READY_TIMEOUT):
     """Wait until the browser window's web content is loaded and walkable.
 
@@ -492,8 +523,14 @@ def _wait_for_ax_web_content(app_ax, window, timeout=AX_TREE_READY_TIMEOUT):
     grace_deadline = time.time() + BROWSER_WEB_AREA_GRACE
 
     web_area = _find_ax_web_area(window)
+    if not web_area:
+        # The page tree is off (a browser nobody asked yet): ask for it now.
+        _wake_web_content(app_ax, window)
+    looks = 0
     while not web_area and time.time() < grace_deadline:
-        time.sleep(AX_TREE_READY_INTERVAL)
+        # A woken tree is there within a few ms, so the first looks are quick.
+        time.sleep(AX_TREE_QUICK_INTERVAL if looks < 10 else AX_TREE_READY_INTERVAL)
+        looks += 1
         web_area = _find_ax_web_area(window)
 
     if not web_area:
@@ -501,15 +538,19 @@ def _wait_for_ax_web_content(app_ax, window, timeout=AX_TREE_READY_TIMEOUT):
         return True
 
     if ax_attr(web_area, "AXLoaded") is not None:
+        next_note = 0.0
         while time.time() < load_deadline:
             loaded = ax_attr(web_area, "AXLoaded")
             if loaded is None or loaded:
                 print("  Page loaded.")
                 break
-            progress = ax_attr(web_area, "AXLoadingProgress")
-            if progress is not None:
-                print(f"  Still loading... {int(float(progress) * 100)}%")
-            time.sleep(AX_TREE_READY_INTERVAL)
+            if time.time() >= next_note:
+                # The progress line keeps its old pace, one each 0.25 s.
+                next_note = time.time() + AX_TREE_READY_INTERVAL
+                progress = ax_attr(web_area, "AXLoadingProgress")
+                if progress is not None:
+                    print(f"  Still loading... {int(float(progress) * 100)}%")
+            time.sleep(AX_TREE_QUICK_INTERVAL)
         else:
             print("  Page load timeout — scanning anyway.")
 
@@ -519,7 +560,7 @@ def _wait_for_ax_web_content(app_ax, window, timeout=AX_TREE_READY_TIMEOUT):
         if children and len(children) > 0:
             print("  Web content AX tree ready.")
             return True
-        time.sleep(AX_TREE_READY_INTERVAL)
+        time.sleep(AX_TREE_QUICK_INTERVAL)
 
     print("  Timeout waiting for web content AX tree — scanning anyway.")
     return False
@@ -647,8 +688,48 @@ def _point_in_rect(px, py, rect):
             and rect["y"] <= py <= rect["y"] + rect["height"])
 
 
+def _named_at_its_middle(element, rect, pid):
+    """False when the app names ANOTHER element at the middle of `rect`, the
+    part of `element` that should show: the element is not shown there. True
+    when the app names the element, something inside it or one of its
+    parents, and when it gives no answer.
+
+    Asked only for an element the fixed/sticky safety net kept outside web
+    content (walk). A row scrolled out of a group that is no scroll area lies
+    fully outside its parents too: Maps' "Recents" rows of the third column
+    were listed as fully visible, and Maps names the map at their middle
+    (measured: 4 such rows, of the 32 other elements none goes). One ask is
+    0.5 ms, with the parents 1.2 ms."""
+    if not pid:
+        return True
+    try:
+        err, hit = AXUIElementCopyElementAtPosition(
+            AXUIElementCreateApplication(pid),
+            rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2, None)
+    except Exception:
+        return True
+    if err != kAXErrorSuccess or hit is None:
+        return True
+    node = hit                              # the element, or something inside it
+    for _ in range(8):
+        if node == element:
+            return True
+        node = ax_attr(node, "AXParent")
+        if node is None:
+            break
+    node = ax_attr(element, "AXParent")     # one of its parents: a coarse answer
+    for _ in range(MAX_DEPTH):
+        if node is None:
+            break
+        if node == hit:
+            return True
+        node = ax_attr(node, "AXParent")
+    # An app that finds nothing at the point names its menu bar: no answer.
+    return str(ax_attr(hit, "AXRole") or "") in ("AXMenuBar", "AXApplication", "")
+
+
 def _ancestor_clipped_visibility(frame, ancestors, screen, window_clip=None,
-                                 scroll_clip=None):
+                                 scroll_clip=None, outside=None):
     """Bottom-up visibility check — mirrors Windows _get_clipping_ancestors.
     Returns (visibility_str, visible_rect_dict_or_None).
 
@@ -659,6 +740,10 @@ def _ancestor_clipped_visibility(frame, ancestors, screen, window_clip=None,
     `scroll_clip`, when provided, is the innermost scrollable container's
     viewport rect. Elements outside it are scroll-clipped — strictly hidden,
     no safety-net.
+
+    `outside`, when a list is given, gets the frame of every parent the
+    element lies fully outside of and was kept by the safety net all the
+    same, so the caller can ask the app whether it shows there.
     """
     visible = dict(frame)
 
@@ -695,6 +780,8 @@ def _ancestor_clipped_visibility(frame, ancestors, screen, window_clip=None,
                 if (window_clip
                         and _rect_intersect(frame, window_clip)
                         and _rect_intersect(frame, screen)):
+                    if outside is not None:
+                        outside.append(anc_frame)
                     continue
                 return "hidden", None
             continue
@@ -771,9 +858,18 @@ def walk(element, results, depth, screen, clip=None, parent_frame=None,
             if frame and frame["width"] > 0 and frame["height"] > 0:
                 label = build_label(element, cfg, pre)
                 if label:
+                    outside = []
                     vis_str, vis_rect = _ancestor_clipped_visibility(
                         frame, ancestors, screen, window_clip,
-                        scroll_clip=clip)
+                        scroll_clip=clip, outside=outside)
+                    # Kept though it lies fully outside a parent. On a web
+                    # page that is a fixed header; anywhere else the app is
+                    # asked whether the element shows there.
+                    if (outside and vis_str != "hidden"
+                            and not any(isinstance(a, tuple) and a[1] == "AXWebArea"
+                                        for a in ancestors)
+                            and not _named_at_its_middle(element, vis_rect or frame, pid)):
+                        vis_str = "hidden"
 
                     if vis_str != "hidden":
                         # Capture the element's value (URL for the omnibox, typed
@@ -1681,7 +1777,9 @@ def collect_elements(screen, ctx):
     # Recompute each element's visibility against every window that paints
     # on top of its owning window. Drop fully-covered elements so the agent
     # never receives a click index for a coordinate it can't actually hit.
-    results = _apply_window_occlusion(results, screen)
+    # The window list is kept: the OCR lines are sorted by it too.
+    ctx["stack"] = _build_full_occluder_stack(screen)
+    results = _apply_window_occlusion(results, screen, ctx["stack"])
 
     # Deduplicate
     seen = set()
@@ -1699,6 +1797,37 @@ def collect_elements(screen, ctx):
         e.pop("_pid", None)
 
     return app_info, menu_items, results
+
+
+def _ocr_lines_of_front_app(lines, ctx):
+    """The OCR lines that lie on the app in front.
+
+    The OCR reads the whole picture: the menu bar, the Dock and every app
+    whose window shows beside or behind the one in front. Elements come only
+    from the app in front, so the words outside it are not offered either
+    (measured, Maps in front of an editor: 68 of the scan's 146 entries were
+    such lines). A line stays when the window on top at its middle is one of
+    the app's, or one that floats over the app (Spotlight, a system dialog:
+    its words stay as before). With no app in front (the desktop is read)
+    every line stays."""
+    top, stack = ctx["top"], ctx.get("stack")
+    if not top or not stack:
+        return lines
+    # The app's front window in the list (front to back): what comes before
+    # it floats over the app.
+    front = next((i for i, w in enumerate(stack)
+                  if w["pid"] == top["pid"] and w["layer"] == 0), None)
+    if front is None:
+        return lines
+    kept = []
+    for line in lines:
+        cx = (line["left"] + line["right"]) / 2
+        cy = (line["top"] + line["bottom"]) / 2
+        at = next((i for i, w in enumerate(stack)
+                   if _point_in_rect(cx, cy, w["frame"])), None)
+        if at is not None and (at < front or stack[at]["pid"] == top["pid"]):
+            kept.append(line)
+    return kept
 
 
 def extract_all(screen):
@@ -2079,6 +2208,7 @@ class UIElementScanner:
         # Nest any text the AX tree missed (canvas / label-less controls) as
         # OCR_TEXT nodes that don't overlap an already-detected element.
         drawn = len(self.elements_to_draw)
+        self.ocr_words = _ocr_lines_of_front_app(self.ocr_words, ctx)
         self._filter_and_merge_ocr()
 
         # ----- Finish the annotated screenshot -----
@@ -2212,7 +2342,9 @@ class UIElementScanner:
 
                 if SCREENSHOT:
                     self.elements_to_draw.append({
-                        "rect": n["rect"],
+                        # The box of a partly hidden element: only the part
+                        # that shows, where a click on it lands too.
+                        "rect": n["visible_rect"],
                         "index": self.element_index,
                         "depth": n.get("_depth", 0),
                         "visibility": n["visibility"],
