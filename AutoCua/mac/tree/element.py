@@ -688,8 +688,48 @@ def _point_in_rect(px, py, rect):
             and rect["y"] <= py <= rect["y"] + rect["height"])
 
 
+def _named_at_its_middle(element, rect, pid):
+    """False when the app names ANOTHER element at the middle of `rect`, the
+    part of `element` that should show: the element is not shown there. True
+    when the app names the element, something inside it or one of its
+    parents, and when it gives no answer.
+
+    Asked only for an element the fixed/sticky safety net kept outside web
+    content (walk). A row scrolled out of a group that is no scroll area lies
+    fully outside its parents too: Maps' "Recents" rows of the third column
+    were listed as fully visible, and Maps names the map at their middle
+    (measured: 4 such rows, of the 32 other elements none goes). One ask is
+    0.5 ms, with the parents 1.2 ms."""
+    if not pid:
+        return True
+    try:
+        err, hit = AXUIElementCopyElementAtPosition(
+            AXUIElementCreateApplication(pid),
+            rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2, None)
+    except Exception:
+        return True
+    if err != kAXErrorSuccess or hit is None:
+        return True
+    node = hit                              # the element, or something inside it
+    for _ in range(8):
+        if node == element:
+            return True
+        node = ax_attr(node, "AXParent")
+        if node is None:
+            break
+    node = ax_attr(element, "AXParent")     # one of its parents: a coarse answer
+    for _ in range(MAX_DEPTH):
+        if node is None:
+            break
+        if node == hit:
+            return True
+        node = ax_attr(node, "AXParent")
+    # An app that finds nothing at the point names its menu bar: no answer.
+    return str(ax_attr(hit, "AXRole") or "") in ("AXMenuBar", "AXApplication", "")
+
+
 def _ancestor_clipped_visibility(frame, ancestors, screen, window_clip=None,
-                                 scroll_clip=None):
+                                 scroll_clip=None, outside=None):
     """Bottom-up visibility check — mirrors Windows _get_clipping_ancestors.
     Returns (visibility_str, visible_rect_dict_or_None).
 
@@ -700,6 +740,10 @@ def _ancestor_clipped_visibility(frame, ancestors, screen, window_clip=None,
     `scroll_clip`, when provided, is the innermost scrollable container's
     viewport rect. Elements outside it are scroll-clipped — strictly hidden,
     no safety-net.
+
+    `outside`, when a list is given, gets the frame of every parent the
+    element lies fully outside of and was kept by the safety net all the
+    same, so the caller can ask the app whether it shows there.
     """
     visible = dict(frame)
 
@@ -736,6 +780,8 @@ def _ancestor_clipped_visibility(frame, ancestors, screen, window_clip=None,
                 if (window_clip
                         and _rect_intersect(frame, window_clip)
                         and _rect_intersect(frame, screen)):
+                    if outside is not None:
+                        outside.append(anc_frame)
                     continue
                 return "hidden", None
             continue
@@ -812,9 +858,18 @@ def walk(element, results, depth, screen, clip=None, parent_frame=None,
             if frame and frame["width"] > 0 and frame["height"] > 0:
                 label = build_label(element, cfg, pre)
                 if label:
+                    outside = []
                     vis_str, vis_rect = _ancestor_clipped_visibility(
                         frame, ancestors, screen, window_clip,
-                        scroll_clip=clip)
+                        scroll_clip=clip, outside=outside)
+                    # Kept though it lies fully outside a parent. On a web
+                    # page that is a fixed header; anywhere else the app is
+                    # asked whether the element shows there.
+                    if (outside and vis_str != "hidden"
+                            and not any(isinstance(a, tuple) and a[1] == "AXWebArea"
+                                        for a in ancestors)
+                            and not _named_at_its_middle(element, vis_rect or frame, pid)):
+                        vis_str = "hidden"
 
                     if vis_str != "hidden":
                         # Capture the element's value (URL for the omnibox, typed
@@ -2287,7 +2342,9 @@ class UIElementScanner:
 
                 if SCREENSHOT:
                     self.elements_to_draw.append({
-                        "rect": n["rect"],
+                        # The box of a partly hidden element: only the part
+                        # that shows, where a click on it lands too.
+                        "rect": n["visible_rect"],
                         "index": self.element_index,
                         "depth": n.get("_depth", 0),
                         "visibility": n["visibility"],
