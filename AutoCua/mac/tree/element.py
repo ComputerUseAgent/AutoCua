@@ -754,6 +754,36 @@ def _point_in_rect(px, py, rect):
             and rect["y"] <= py <= rect["y"] + rect["height"])
 
 
+# Roles a person types into (see _off_view_strip).
+_TEXT_ENTRY_ROLES = frozenset({"AXTextField", "AXTextArea", "AXComboBox"})
+
+
+def _off_view_strip(frame, role, ancestors):
+    """True for a web element that lies outside the part of its page that
+    shows.
+
+    Chromium (Chrome, Brave, the apps built on Electron) does not give the
+    real place of such an element. It gives a strip 1 point thick on the
+    nearest edge of what cuts the element off, 1 x 1 in a corner. The strip
+    lies inside the window and inside its parents, so every rule below calls
+    it fully visible. Measured: the links of YouTube's collapsed side bar,
+    each 1 x 40 on the page's left edge and listed as "full"; in an Electron
+    editor 2,615 of 2,866 listed elements, chat messages scrolled out of
+    view, each 1 point high on the chat's top edge. No listed element outside
+    web content was that thin, so only web content is looked at.
+
+    A text field that is only narrow stays, to be safe: the own input of a
+    web code editor (Monaco) is a very small box at its cursor, and the
+    browser scanner keeps text fields for that editor. Not measured here with
+    such a cursor in view. The children of a strip are still walked: a fixed
+    element inside a parent that is scrolled out can show."""
+    if frame["width"] >= 2 and frame["height"] >= 2:
+        return False
+    if role in _TEXT_ENTRY_ROLES and frame["height"] >= 2:
+        return False
+    return any(isinstance(a, tuple) and a[1] == "AXWebArea" for a in ancestors)
+
+
 def _named_at_its_middle(element, rect, pid):
     """False when the app names ANOTHER element at the middle of `rect`, the
     part of `element` that should show: the element is not shown there. True
@@ -907,7 +937,8 @@ def walk(element, results, depth, screen, clip=None, parent_frame=None,
             child_clip = my_frame
 
     cfg = ELEMENT_CONFIG.get(role_str)
-    if cfg and cfg.get("track") and not (skip_roles and role_str in skip_roles):
+    if (cfg and cfg.get("track") and not (skip_roles and role_str in skip_roles)
+            and not (my_frame and _off_view_strip(my_frame, role_str, ancestors))):
         use_focus = is_browser and not cfg.get("is_enabled_flag", True)
         if use_focus:
             pre = ax_attrs(element, _PHASE2_ATTRS_FOCUS[role_str])
