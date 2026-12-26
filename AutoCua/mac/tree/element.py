@@ -1722,7 +1722,9 @@ def collect_elements(screen, ctx):
     # Recompute each element's visibility against every window that paints
     # on top of its owning window. Drop fully-covered elements so the agent
     # never receives a click index for a coordinate it can't actually hit.
-    results = _apply_window_occlusion(results, screen)
+    # The window list is kept: the OCR lines are sorted by it too.
+    ctx["stack"] = _build_full_occluder_stack(screen)
+    results = _apply_window_occlusion(results, screen, ctx["stack"])
 
     # Deduplicate
     seen = set()
@@ -1740,6 +1742,37 @@ def collect_elements(screen, ctx):
         e.pop("_pid", None)
 
     return app_info, menu_items, results
+
+
+def _ocr_lines_of_front_app(lines, ctx):
+    """The OCR lines that lie on the app in front.
+
+    The OCR reads the whole picture: the menu bar, the Dock and every app
+    whose window shows beside or behind the one in front. Elements come only
+    from the app in front, so the words outside it are not offered either
+    (measured, Maps in front of an editor: 68 of the scan's 146 entries were
+    such lines). A line stays when the window on top at its middle is one of
+    the app's, or one that floats over the app (Spotlight, a system dialog:
+    its words stay as before). With no app in front (the desktop is read)
+    every line stays."""
+    top, stack = ctx["top"], ctx.get("stack")
+    if not top or not stack:
+        return lines
+    # The app's front window in the list (front to back): what comes before
+    # it floats over the app.
+    front = next((i for i, w in enumerate(stack)
+                  if w["pid"] == top["pid"] and w["layer"] == 0), None)
+    if front is None:
+        return lines
+    kept = []
+    for line in lines:
+        cx = (line["left"] + line["right"]) / 2
+        cy = (line["top"] + line["bottom"]) / 2
+        at = next((i for i, w in enumerate(stack)
+                   if _point_in_rect(cx, cy, w["frame"])), None)
+        if at is not None and (at < front or stack[at]["pid"] == top["pid"]):
+            kept.append(line)
+    return kept
 
 
 def extract_all(screen):
@@ -2120,6 +2153,7 @@ class UIElementScanner:
         # Nest any text the AX tree missed (canvas / label-less controls) as
         # OCR_TEXT nodes that don't overlap an already-detected element.
         drawn = len(self.elements_to_draw)
+        self.ocr_words = _ocr_lines_of_front_app(self.ocr_words, ctx)
         self._filter_and_merge_ocr()
 
         # ----- Finish the annotated screenshot -----
