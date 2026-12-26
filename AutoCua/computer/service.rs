@@ -3101,6 +3101,7 @@ fn act<'py>(
 
         // Wait before next scan (0.3 second). Not after a wait action: it
         // already paused in the controller, for as long as it was asked to.
+        // After an input that worked it is the system's own time.
         let mut wait_time = float(py, 0.3);
         let mut last = action_result.clone();
         if action_result.call_method1("get", ("action",))?.eq("multiple")? {
@@ -3112,6 +3113,10 @@ fn act<'py>(
         }
         if last.call_method1("get", ("tool",))?.eq("wait")? {
             wait_time = float(py, 0.0);
+        } else if last.call_method1("get", ("action",))?.eq("input")?
+            && last.call_method1("get", ("status",))?.eq("success")?
+        {
+            wait_time = float(py, platform().input_wait);
         }
         // Scan off: no scan follows, so nothing to settle for (an explicit
         // wait already paused in the controller).

@@ -735,6 +735,11 @@ pub mod computer {
         /// How the message of a step that a UAC prompt blocks names it. Only
         /// Windows has one; the Mac's scanner never reports it.
         pub uac_prompt: &'static str,
+        /// Seconds the loop waits before the next scan when a step ended with
+        /// input (0.3 after the other tools). The Mac's input answers as soon
+        /// as the field shows the text, and a page may still load its list of
+        /// suggestions then. The other two rest in the tool after the text.
+        pub input_wait: f64,
     }
 
     /// macOS.
@@ -745,6 +750,7 @@ pub mod computer {
         training_data: true,
         desktop_sandbox: true,
         uac_prompt: "A UAC prompt",
+        input_wait: 1.0,
     };
 
     /// Windows: android_agent is its only phone (its controller has no
@@ -757,6 +763,7 @@ pub mod computer {
         training_data: false,
         desktop_sandbox: false,
         uac_prompt: "A Windows UAC prompt",
+        input_wait: 0.3,
     };
 
     /// Linux: android_agent is its only phone (its controller has no
@@ -770,6 +777,7 @@ pub mod computer {
         training_data: false,
         desktop_sandbox: true,
         uac_prompt: "A UAC prompt",
+        input_wait: 0.3,
     };
 
     /// The row of the system this agent runs on, chosen once: the host's
