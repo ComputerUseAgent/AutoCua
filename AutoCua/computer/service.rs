@@ -659,10 +659,11 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
         }
     }
 
-    // Fast mode: the second agent, which turns each step's screenshot into
-    // text beside the run (image_to_text). A run goes on without it when it
-    // cannot be built.
-    let images = if fast {
+    // The second agent, which turns each step's screenshot into text beside
+    // the run (image_to_text): in fast mode, and in quality mode on a Claude
+    // model (owner, 2026-12-26). A run goes on without it when it cannot be
+    // built.
+    let images = if fast || me.getattr("_claude")?.is_truthy()? {
         let (provider, model): (String, String) = (args.provider.extract()?, args.model.extract()?);
         ImageToText::beside(py, Shows::Computer, &provider, &model, args.api_key.extract().unwrap_or(None))
     } else {
@@ -1586,7 +1587,8 @@ struct Reply<'py> {
 }
 
 /// The agent that turns each step's screenshot into text (image_to_text). None
-/// in quality mode, and when it could not be built.
+/// in quality mode on a model that is not Claude, and when it could not be
+/// built.
 fn images<'py>(me: &Obj<'py>) -> PyResult<Option<Bound<'py, ImageToText>>> {
     Ok(me.getattr("images")?.cast_into().ok())
 }

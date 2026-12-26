@@ -404,9 +404,10 @@ pub struct AgentService {
     /// not here). Scratchpad/todo are still wiped on start; continuity comes
     /// ONLY from this memory, not files.
     prior_history: Option<Py<PyAny>>,
-    /// Fast mode: turns each step's screenshot into text, beside the run
-    /// (image_to_text). None in quality mode, and when it could not be built:
-    /// the run then goes on as one without it.
+    /// Turns each step's screenshot into text, beside the run (image_to_text):
+    /// in fast mode, and in quality mode on a Claude model. None in quality
+    /// mode on any other model, and when it could not be built: the run then
+    /// goes on as one without it.
     images: Option<Py<ImageToText>>,
     /// The sandbox workspace on the Desktop, made on start.
     sandbox_root: PathBuf,
@@ -799,10 +800,14 @@ impl AgentService {
         };
         assert!(registry::NOTE_TOOLS.contains(&notes_tool));
 
-        // Fast mode: the second agent, which turns each step's screenshot into
-        // text beside the run (image_to_text).
-        let images =
-            if fast { ImageToText::beside(py, Shows::Phone, &provider, &model, api_key_str.clone()) } else { None };
+        // The second agent, which turns each step's screenshot into text beside
+        // the run (image_to_text): in fast mode, and in quality mode on a Claude
+        // model (owner, 2026-12-26).
+        let images = if fast || claude {
+            ImageToText::beside(py, Shows::Phone, &provider, &model, api_key_str.clone())
+        } else {
+            None
+        };
 
         // Initialize UI Element Scanner with optional frontend callback for image streaming
         let scanner = UIElementScanner::new(py, frontend_callback)?;

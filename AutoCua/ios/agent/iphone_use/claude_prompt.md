@@ -56,7 +56,7 @@ Each step includes:
   3. <vault>: the login keys the user saved for the app in front (names only, never the values), there only when the app has some. Fill them with the `vault` tool.
 3. <skills>: guidance loaded for the current app/domain - reference material, not your own state. Present only when a skill matches the current screen.
 4. <element_tree>: mapped elements with [id] for the focused screen
-5. <image>: annotated screenshot where each detected element has a magenta box with its [id] at the top-centre. Only the CURRENT screenshot is provided - previous images are not retained.
+5. <image>: annotated screenshot where each detected element has a magenta box with its [id] at the top-centre. An earlier step has its image description (`image_to_text`, in <agent_history>) in place of its screenshot, or the screenshot itself until that is written: those come first, the CURRENT one after them. When an earlier screenshot is still there, compare the CURRENT one with it; when it is not, refer to that step's `image_to_text`.
 </input>
 <agent_history>  
 - Previous steps are stored as real conversation turns:
