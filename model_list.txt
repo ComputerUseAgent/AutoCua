@@ -155,6 +155,19 @@ deepseek-v4.1-flash-1017  none      none      yes
 
 
 --------------------------------------------------------------
+provider="xindu"
+--------------------------------------------------------------
+model name                thinking  coder     vision
+--------------------------------------------------------------
+gpt-6.3-astra             default   default   yes
+claude-opus-5-6           default   default   no
+gemini-4-argon            default   default   yes
+gemini-4-neon             default   default   no
+gemini-4-carbon           default   default   no
+gemini-4-hydrogen         default   default   no
+
+
+--------------------------------------------------------------
 provider="aws"
 --------------------------------------------------------------
 model name                thinking  coder     vision
@@ -189,5 +202,5 @@ ornith-1.5:35b            none      medium    yes
 
 
 --------------------------------------------------------------
-66 models across 12 providers.
+89 model entries across 13 providers.
 --------------------------------------------------------------

@@ -190,8 +190,13 @@ Pick one in the app, or name it in `autocua.py`:
 | OpenAI | `"openai"` | `"gpt-6.3-astra"` |
 | Anthropic | `"anthropic"` | `"claude-opus-5.6"` |
 
-Also Perplexity, AWS Bedrock, Requesty, Together AI, Cerebras, Groq and H Company, or a model on your
+Also Perplexity, AWS Bedrock, Requesty, Xindu, Together AI, Cerebras, Groq and H Company, or a model on your
 own computer with Ollama. Every name: **[model_list.txt](https://github.com/ComputerUseAgent/AutoCua/blob/main/model_list.txt)**.
+
+To use Xindu, [get an API key](https://xindu.xyz), save it in **Settings → API Keys** or set
+`XINDU_API_KEY`, then select `xindu` and a model such as `gpt-6.3-astra`. This sends the conversation,
+tool results and any supported image inputs to a third-party gateway. Review
+[Xindu’s data archive policy](https://xindu.xyz/legal/data-archive) before using it with sensitive data.
 
 ---
 

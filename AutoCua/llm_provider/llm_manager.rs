@@ -90,7 +90,7 @@ const TOOL_LISTS: [&str; 7] = [
 ];
 
 /// _PROVIDER_CLASSES: each provider and the class its service.py holds.
-const PROVIDER_CLASSES: [(&str, &str); 12] = [
+const PROVIDER_CLASSES: [(&str, &str); 13] = [
     ("openrouter", "OpenRouterProvider"),
     ("groq", "GroqProvider"),
     ("openai", "OpenAIProvider"),
@@ -100,6 +100,7 @@ const PROVIDER_CLASSES: [(&str, &str); 12] = [
     ("together", "TogetherProvider"),
     ("cerebras", "CerebrasProvider"),
     ("requesty", "RequestyProvider"),
+    ("xindu", "XinduProvider"),
     ("aws", "AWSProvider"),
     ("hcompany", "HCompanyProvider"),
     ("ollama", "OllamaProvider"),
@@ -1404,6 +1405,10 @@ fn build_provider<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, Py
     if is("requesty")? {
         let missing = "Requesty API key not provided, not in .env, and not saved in the app's Settings";
         return keyed(py, "requesty", &model_short_name, "REQUESTY_API_KEY", missing, &api_key, positional);
+    }
+    if is("xindu")? {
+        let missing = "Xindu API key not provided, not in .env, and not saved in the app's Settings";
+        return keyed(py, "xindu", &model_short_name, "XINDU_API_KEY", missing, &api_key, positional);
     }
     if is("aws")? {
         let missing = "AWS API key not provided, not in .env, and not saved in the app's Settings";

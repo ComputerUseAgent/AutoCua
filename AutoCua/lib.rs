@@ -2096,7 +2096,7 @@ pub mod vault {
 /// tool-call parser; the Responses endpoint the providers share
 /// (AutoCua/llm_provider/responses.rs); and the providers anthropic, aws
 /// (Amazon Bedrock), cerebras, google, groq, hcompany, ollama, openai,
-/// openrouter, perplexity, requesty and together, each in its own folder
+/// openrouter, perplexity, requesty, together and xindu, each in its own folder
 /// (AutoCua/llm_provider/<provider>: view.rs, service.rs). The other
 /// providers stay Python. llm_provider/__init__.py
 /// is the loader of the first two, and each provider's own __init__.py of
@@ -2185,6 +2185,10 @@ pub mod llm_provider {
         pub mod service;
         pub mod view;
     }
+    pub mod xindu {
+        pub mod service;
+        pub mod view;
+    }
 
     /// This part's name in sys.modules (AutoCua.agent_native.llm_provider.llm_manager).
     pub const NATIVE: &str = "AutoCua.agent_native.llm_provider";
@@ -2196,7 +2200,7 @@ pub mod llm_provider {
     /// AutoCua.llm_provider.responses and
     /// AutoCua.llm_provider.<provider>.view / .service for anthropic, aws,
     /// cerebras, google, groq, hcompany, ollama, openai, openrouter,
-    /// perplexity, requesty and together.
+    /// perplexity, requesty, together and xindu.
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         let py = m.py();
         let manager = crate::system_part::python_module(py, "llm_provider", "llm_manager", llm_manager::register)?;
@@ -2314,6 +2318,15 @@ pub mod llm_provider {
         modules.set_item(format!("{NATIVE}.together"), &package)?;
         modules.set_item(format!("{NATIVE}.together.view"), &view)?;
         modules.set_item(format!("{NATIVE}.together.service"), &service)?;
+        let view = crate::system_part::python_module(py, "llm_provider", "xindu.view", xindu::view::register)?;
+        let service = crate::system_part::python_module(py, "llm_provider", "xindu.service", xindu::service::register)?;
+        let package = PyModule::new(py, &format!("{NATIVE}.xindu"))?;
+        package.add("view", &view)?;
+        package.add("service", &service)?;
+        m.add("xindu", &package)?;
+        modules.set_item(format!("{NATIVE}.xindu"), &package)?;
+        modules.set_item(format!("{NATIVE}.xindu.view"), &view)?;
+        modules.set_item(format!("{NATIVE}.xindu.service"), &service)?;
         Ok(())
     }
 }

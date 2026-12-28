@@ -70,3 +70,25 @@ class ProviderSetupTest(unittest.TestCase):
                     built = llm_manager.build_provider(provider, model, {})
                     self.assertIs(built, provider_class.return_value.return_value)
                     probe.assert_called_with(provider, model)
+
+    def test_whitespace_credentials_do_not_probe_or_create_a_session(self):
+        blank = " \t "
+        saved = {"XINDU_API_KEY": blank}
+        for source, explicit, env, settings in (
+            ("runtime", blank, {}, {}),
+            ("environment", None, saved, {}),
+            ("settings", None, {}, saved),
+        ):
+            with (
+                self.subTest(source=source),
+                patch.dict(os.environ, env, clear=True),
+                patch("AutoCua.read_env", return_value=settings),
+                patch.object(llm_manager, "_ensure_tls_works") as probe,
+                patch("requests.Session") as session,
+            ):
+                with self.assertRaisesRegex(ValueError, "Xindu API key not provided"):
+                    llm_manager.build_provider(
+                        "xindu", "gpt-6.3-astra", {}, api_key=explicit
+                    )
+                probe.assert_not_called()
+                session.assert_not_called()
