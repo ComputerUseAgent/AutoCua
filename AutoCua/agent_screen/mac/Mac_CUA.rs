@@ -527,6 +527,9 @@ type PidOfSerial = unsafe extern "C" fn(*const Serial, *mut i32) -> i32;
 type KeyFocusProcess = unsafe extern "C" fn(*mut Serial, *mut u32) -> i32;
 /// OSStatus _SLPSGetFrontProcess(ProcessSerialNumber *)
 type FrontProcess = unsafe extern "C" fn(*mut Serial) -> i32;
+/// OSStatus _SLPSSetFrontProcessWithOptions(const ProcessSerialNumber *, CGWindowID, uint32_t). With
+/// 0x200 (kCPSUserGenerated) and no window the app comes in front, and none of its windows is raised.
+type SetFrontProcess = unsafe extern "C" fn(*const Serial, u32, u32) -> i32;
 /// pid_t responsibility_get_pid_responsible_for_pid(pid_t): the app macOS holds responsible for a process.
 type ResponsibleFor = unsafe extern "C" fn(i32) -> i32;
 /// AXError _AXUIElementGetWindow(AXUIElementRef, CGWindowID *): the window server's id of a window Accessibility gave.
@@ -1044,7 +1047,8 @@ const APP_FOLDERS: [&str; 5] = ["/System/Applications", "/System/Applications/Ut
 const WINDOW_WAIT: f64 = 10.0; // seconds a started app gets to make its first window
 const MENU_BAR: f64 = 40.0; // the room a window is left at the top of the display, for its menu bar
 const WATCH_EVERY: f64 = 0.1; // seconds between two rounds of the watcher
-const INSISTS: f64 = 2.0; // an app that comes in front again this many seconds after it was shown again stays hidden
+const INSISTS: f64 = 0.5; // an app that is in front again this many seconds after it was sent back does it by itself
+const SENT_BACK: u32 = 3; // times in a row it is only sent back: from then on it is hidden for a while
 
 /// One process for good: its id and the moment it was born. macOS gives the
 /// id of an ended process to a later one, so a signal is only sent after the
@@ -1229,11 +1233,9 @@ enum Stage {
     Hidden,
     /// Its windows are on the display.
     Shown,
-    /// It came in front of your apps and was hidden again: it is shown
-    /// again, behind your apps, once your app has the front back.
+    /// It came in front of your apps and was hidden: it is shown again,
+    /// behind your apps, once your app has the front back (`look`).
     Returning,
-    /// It came in front of your apps again right after that: it stays hidden.
-    Withdrawn,
     /// It is with you, on your screen, until the order `back` (`send_away`):
     /// in front there and with your keyboard it is where it should be.
     WithYou,
@@ -1245,8 +1247,10 @@ struct App {
     process: Process,
     name: String,
     stage: Stage,
-    /// When it was last shown again after it came in front of your apps.
+    /// When it last came in front of your apps, or was shown again after that.
     back: Option<Instant>,
+    /// How many times in a row it came in front again right after that.
+    again: u32,
 }
 
 /// The apps this program started, in the order they were started.
@@ -1574,8 +1578,8 @@ unsafe fn show_app(pid: i32) {
 }
 
 /// Hide an app again, as it was when it started: for one that came in front
-/// of your apps. Seen with Brave, which comes in front by itself when it
-/// starts: your app had the front back 0.09 seconds after Brave took it.
+/// of your apps before its windows are on the display. Seen with Brave, which
+/// comes in front by itself when it starts.
 unsafe fn hide_app(pid: i32) {
     let app = msg!(Id; class("NSRunningApplication"), "runningApplicationWithProcessIdentifier:", pid => i32);
     if !app.is_null() {
@@ -1757,7 +1761,7 @@ unsafe fn start_hidden(display: u32, path: &Path, name: &str, files: &[PathBuf],
         process = launch_new(path, files, links, &words, name)?;
     }
     let pid = process.pid;
-    APPS.lock().unwrap().push(App { process, name: name.to_string(), stage: Stage::Starting, back: None });
+    APPS.lock().unwrap().push(App { process, name: name.to_string(), stage: Stage::Starting, back: None, again: 0 });
 
     // Its own first windows: moved while it is hidden, then it is shown.
     let (element, deadline) = (ax_app(pid), Instant::now() + Duration::from_secs_f64(WINDOW_WAIT));
@@ -1768,8 +1772,8 @@ unsafe fn start_hidden(display: u32, path: &Path, name: &str, files: &[PathBuf],
             return Err(format!("{name} ended right after it started"));
         }
         // A browser comes in front of your apps by itself when it shows its first
-        // window, though it was started hidden (seen with Brave). The watcher hides it
-        // again (see `look`), and macOS gives your app the front back. It looks every
+        // window, though it was started hidden (seen with Brave). The watcher gives your
+        // app the front back and hides this one again (see `look`). It looks every
         // 10 ms for as long as the start lasts, so that this is as short as it can be.
         expect_window();
         if answers.is_none() && ax_text(element.0, "AXRole").is_some() {
@@ -2120,7 +2124,7 @@ unsafe fn adopt(windows: &[Window]) {
         }
         let name = app_name(pid);
         eprintln!("{name} (process {pid}) was started by a command of the agent's shell: it is the agent's now, and its windows go to the Agent screen");
-        APPS.lock().unwrap().push(App { process, name, stage: Stage::Hidden, back: None });
+        APPS.lock().unwrap().push(App { process, name, stage: Stage::Hidden, back: None, again: 0 });
     }
 }
 
@@ -2170,7 +2174,7 @@ static STRAYS: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
 /// (AutoCua/mac/controller/view.py) put a window of theirs on the Agent
 /// screen. Their windows there stay there (`send_home` leaves them)
 /// until a later `lend` finds none of theirs there or `give_back` ends the
-/// loan. Never in APPS: an app in APPS is hidden when it comes in front of
+/// loan. Never in APPS: an app in APPS is sent back when it comes in front of
 /// your apps and ended with the Agent screen.
 static LENT: Mutex<Vec<Process>> = Mutex::new(Vec::new());
 
@@ -2914,46 +2918,70 @@ fn saw(what: String) {
 /// One round of the watcher: is a started app the front app, or has one
 /// your keyboard. Neither should ever be, and what is seen is remembered for
 /// the report, as the keeper remembers a window on your screen. What lasts
-/// less than the time between two rounds can be missed. An app that is in
-/// front of yours is hidden again at once, and shown again behind your apps
-/// in a later round, when your app has the front back: a browser comes in
-/// front by itself when it shows a window (seen with Brave, at its start),
-/// and would be lost to the agent if it stayed hidden. One that comes in
-/// front again within INSISTS seconds of that stays hidden. Seen: an app
-/// that came in front while `start` was busy with it. Not run yet: one that
-/// comes in front later, and so the way back.
+/// less than the time between two rounds can be missed.
+///
+/// Your app, the last one that was in front, gets the front back at once
+/// (`give_front`), and the agent's app stays on show where it is, so the agent
+/// works on in it. Seen: Brave comes in front by itself after a drop, and for
+/// each link it is handed. An app whose windows are not on the display yet is
+/// hidden as well.
+///
+/// So is one that puts itself in front again and again, each time right after
+/// it was sent back: it would have your keyboard every other round. It is
+/// shown again after 2 seconds, then after 4, and so on up to 64: no app stays
+/// hidden for good.
 unsafe fn look() {
-    let (front, keyboard) = (front_process(), keyboard_process());
-    for app in started_apps() {
+    static YOURS: Mutex<Option<Serial>> = Mutex::new(None);
+    let (front, keyboard) = (front_serial(), keyboard_process());
+    let front_pid = front.and_then(|serial| pid_of(&serial));
+    let apps = started_apps();
+    let mut yours = YOURS.lock().unwrap();
+    if front_pid.is_some() && !apps.iter().any(|app| front_pid == Some(app.process.pid) && app.stage != Stage::WithYou) {
+        *yours = front;
+    }
+    for app in apps {
         let pid = app.process.pid;
         if !alive(&app.process) || app.stage == Stage::WithYou {
             continue; // with you (`send_away`), in front is where it should be
         }
-        if front == Some(pid) {
+        let since = app.back.map_or(f64::MAX, |at| at.elapsed().as_secs_f64());
+        if front_pid == Some(pid) {
             saw(format!("{} was the front app", app.name));
-            match app.stage {
-                Stage::Returning | Stage::Withdrawn => {}
+            if app.stage != Stage::Shown {
                 // `start` is still busy with it, and shows it when its windows are on the display.
                 // One that is hidden until it has a window is shown by the keeper, with its
                 // windows on the display: shown from here it would come up where they are now.
-                Stage::Starting | Stage::Hidden => hide_app(pid),
-                _ => {
+                // Before the front is given: from then on `start` shows it, and this would come after.
+                hide_app(pid);
+            }
+            // Not to an app you just hid (Cmd+H): macOS gave the front on to the next app, and yours would come back.
+            let given = yours.is_some_and(|yours| !is_hidden(&yours) && give_front(&yours, pid));
+            if app.stage == Stage::Shown {
+                let again = if since < INSISTS { app.again + 1 } else { 0 };
+                let stays = given && again < SENT_BACK;
+                if !stays {
                     hide_app(pid);
-                    let insists = app.back.is_some_and(|at| at.elapsed().as_secs_f64() < INSISTS);
-                    set_stage(pid, if insists { Stage::Withdrawn } else { Stage::Returning });
-                    let then = if insists { "it stays hidden" } else { "it is shown again behind them" };
-                    eprintln!("{} (process {pid}) came in front of your apps: it was hidden, and {then}", app.name);
                 }
+                sent_back(pid, if stays { Stage::Shown } else { Stage::Returning }, again);
+                let then = if stays { "your app has the front back" } else { "it is hidden for a while" };
+                eprintln!("{} (process {pid}) came in front of your apps: {then}", app.name);
             }
-        } else if app.stage == Stage::Returning {
+        } else if app.stage == Stage::Returning
+            && (app.again < SENT_BACK || since >= (2u32 << (app.again - SENT_BACK).min(5)) as f64)
+        {
             show_app(pid);
-            if let Some(known) = APPS.lock().unwrap().iter_mut().rev().find(|known| known.process.pid == pid) {
-                (known.stage, known.back) = (Stage::Shown, Some(Instant::now()));
-            }
+            sent_back(pid, Stage::Shown, app.again);
         }
         if keyboard == Some(pid) {
             saw(format!("{} had your keyboard", app.name));
         }
+    }
+}
+
+/// Note that an app was sent back from the front now, or shown again.
+fn sent_back(pid: i32, stage: Stage, again: u32) {
+    if let Some(app) = APPS.lock().unwrap().iter_mut().rev().find(|app| app.process.pid == pid) {
+        (app.stage, app.back, app.again) = (stage, Some(Instant::now()), again);
     }
 }
 
@@ -3027,7 +3055,6 @@ unsafe fn process_state(app: &App) -> String {
         (false, _) => "exited".to_string(),
         (true, Stage::Shown) => "still running".to_string(),
         (true, Stage::Returning) => "still running, hidden for a moment: it came in front of your apps".to_string(),
-        (true, Stage::Withdrawn) => "still running, hidden: it came in front of your apps".to_string(),
         (true, Stage::WithYou) => "still running, on your screen: it was sent to you".to_string(),
         (true, _) => "still running, hidden: it has made no window".to_string(),
     }
@@ -3183,9 +3210,40 @@ unsafe fn pid_of(serial: &Serial) -> Option<i32> {
 /// NSWorkspace hears of a change only when this program's run loop runs, so
 /// it can be late. None when this macOS does not say.
 unsafe fn front_process() -> Option<i32> {
+    front_serial().and_then(|serial| pid_of(&serial))
+}
+
+/// The same app by its serial number, as the window server wants it named.
+unsafe fn front_serial() -> Option<Serial> {
     let ask = std::mem::transmute::<*mut c_void, FrontProcess>(private_function("_SLPSGetFrontProcess")?);
     let mut serial = Serial::default();
-    if ask(&mut serial) != 0 { None } else { pid_of(&serial) }
+    if ask(&mut serial) != 0 { None } else { Some(serial) }
+}
+
+/// Whether an app is hidden (Cmd+H). False when this macOS does not say.
+unsafe fn is_hidden(serial: &Serial) -> bool {
+    let Some(ask) = private_function("IsProcessVisible") else { return false };
+    let ask = std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const Serial) -> u8>(ask);
+    ask(serial) == 0
+}
+
+/// Put your app in front again, in place of the agent's app `pid`: by the
+/// window server, which waits for neither of the two. True when `pid` is no
+/// longer the front app.
+unsafe fn give_front(yours: &Serial, pid: i32) -> bool {
+    let Some(set) = private_function("_SLPSSetFrontProcessWithOptions") else { return false };
+    let set = std::mem::transmute::<*mut c_void, SetFrontProcess>(set);
+    if set(yours, 0, 0x200) != 0 {
+        return false;
+    }
+    let patience = Instant::now() + Duration::from_millis(50);
+    while front_process() == Some(pid) {
+        if Instant::now() >= patience {
+            return false;
+        }
+        sleep(0.002);
+    }
+    true
 }
 
 /// The app your keyboard goes to, as the window server itself has it.
@@ -3484,7 +3542,7 @@ unsafe fn app_on_top(display: u32, windows: &[Window]) -> Option<App> {
         .find_map(|window| apps.iter().find(|app| app.process.pid == window.pid).cloned().or_else(|| {
             // an app of yours lent to the agent (`lend`)
             lent.iter().find(|process| process.pid == window.pid)
-                .map(|process| App { process: *process, name: app_name(process.pid), stage: Stage::Shown, back: None })
+                .map(|process| App { process: *process, name: app_name(process.pid), stage: Stage::Shown, back: None, again: 0 })
         }))
 }
 

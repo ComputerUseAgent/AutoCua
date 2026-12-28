@@ -3,7 +3,8 @@
 #   - kCGEventSourceStatePrivate (not CombinedSessionState)
 #   - CGWarpMouseCursorPosition for cursor placement
 #   - CGEventSetLocation on all down/up events
-# Keyboard/scroll still use pyautogui (works fine on macOS)
+# Scroll, Cmd+A and Cmd+V still use pyautogui (works fine on macOS); typed
+# text goes as key events of its own (_type_keys): pyautogui rests 20 ms a letter
 
 import ctypes
 import logging
@@ -32,13 +33,16 @@ from Quartz import (
     kCGMouseEventClickState,
     kCGHIDEventTap, kCGEventSourceStatePrivate,
     CGEventCreateScrollWheelEvent, kCGScrollEventUnitLine,
-    CGWindowLevelForKey, kCGDesktopIconWindowLevelKey,
+    CGWindowLevelForKey, kCGDesktopIconWindowLevelKey, kCGPopUpMenuWindowLevelKey,
 )
 from ApplicationServices import (AXIsProcessTrusted, AXUIElementPerformAction, AXUIElementCopyActionNames,
-                                 AXUIElementCreateApplication, AXUIElementCreateSystemWide,
+                                 AXUIElementCopyAttributeNames, AXUIElementCopyAttributeValue,
+                                 AXUIElementCopyElementAtPosition,
+                                 AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementGetPid,
                                  AXUIElementSetMessagingTimeout, AXUIElementSetAttributeValue,
-                                 AXValueCreate, AXValueGetValue, kAXValueCFRangeType, kAXValueCGPointType)
-from Cocoa import (NSWorkspace, NSApplicationActivateIgnoringOtherApps, NSData,
+                                 AXValueCreate, AXValueGetValue, kAXErrorCannotComplete, kAXValueCFRangeType,
+                                 kAXValueCGPointType)
+from Cocoa import (NSApplicationActivateIgnoringOtherApps, NSData,
                    NSPasteboard, NSPasteboardItem, NSPasteboardTypeString)
 from ..tree.element import get_screen, _find_topmost_app_on_screen, _apps_front_to_back, find_app, ax_attr, ax_attrs, get_frame, Rect, MAX_DEPTH
 
@@ -89,9 +93,11 @@ def _restore_pasteboard(pb, saved):
 # (ControllerService.input, _input_on_agent_screen). The text goes in by the
 # first of three ways the field takes, each checked by reading the field back
 # through Accessibility (_took):
-#   1. inserted through Accessibility: no clipboard and no key at all;
-#   2. pasted (_paste_text): your clipboard is saved, holds the text for about
-#      a second and is put back (on the Agent screen about two: the app turns
+#   1. inserted through Accessibility: no clipboard and no key at all. Not
+#      tried in a web page, where it does nothing (_in_page);
+#   2. pasted (_paste_text): your clipboard is saved, holds the text until the
+#      field shows it (0.8 s when that can not be seen) and is put back (on
+#      the Agent screen a second more in some apps: the app turns
 #      its Paste item on a second after the text is there, and it is pressed
 #      only then). A Mac has one clipboard that Paste reads, for
 #      every app on both screens, so there is no clipboard of the agent's own
@@ -130,9 +136,22 @@ def _ax_select_all(element):
     return AXUIElementSetAttributeValue(element, "AXSelectedTextRange", whole) == 0
 
 
+_NO_LINE = 2 ** 63 - 1      # NSNotFound
+
+
+def _has_cursor(element):
+    """True when `element` has text, and says that a selection or the cursor is
+    in it. An empty document of TextEdit does not say so."""
+    span = _ax_selection(element) if _ax_text(element) is not None else None
+    return span is not None and (span[1] > 0 or ax_attr(element, "AXInsertionPointLineNumber") != _NO_LINE)
+
+
 def _text_field(element):
-    """True when `element` is a text field: it has text and a cursor."""
-    return _ax_text(element) is not None and _ax_selection(element) is not None
+    """True when `element`, which has the focus, is a text field. Text and a
+    selection are not enough: Chrome, Brave and Electron apps give both for a
+    button or a link that has the focus too (measured in Brave)."""
+    return (_ax_text(element) is not None and _ax_selection(element) is not None
+            and (ax_attr(element, "AXRole") in ("AXTextArea", "AXTextField") or _has_cursor(element)))
 
 
 def _spliced(element, before, text):
@@ -165,19 +184,35 @@ def _took(element, before, expected, wait):
         time.sleep(0.02)
 
 
+_DOT = chr(0x2022)      # what a password field shows for each letter
+
+
 def _shows(element, before, text, wait):
     """Wait until the field `element` shows the pasted `text`, for up to
     `wait` seconds: the app has then read the clipboard. Spaces and line ends
-    do not count, as a rich field changes them. The whole `wait` when that
-    can not be told: a field that is not known or gives no text, or one that
-    had the text in it `before`."""
+    do not count, as a rich field changes them. It shows once it is in the
+    field more often than `before`, so a word typed again into a text that
+    has it already counts too. A password field shows a dot a letter: it
+    has the text once it has that many. The whole `wait` when that can not
+    be told: a field that is not known or gives no text, or the same text
+    pasted over."""
     bare = lambda s: "".join(s.split())
     end, sign = time.monotonic() + wait, bare(text)
-    known = before is not None and sign and sign not in bare(before)
+    had = bare(before).count(sign) if before is not None and sign else None
     while time.monotonic() < end:
-        if known and sign in bare(_ax_text(element) or ""):
-            return
-        time.sleep(0.02)
+        if had is not None:
+            now = _ax_text(element) or ""
+            if bare(now).count(sign) > had or (set(now) == {_DOT} and now != before and len(now) >= len(text)):
+                return
+        time.sleep(0.01)
+
+
+def _in_page(element):
+    """True for a field of a web page: only a page's parts have an id of the
+    page (AXDOMIdentifier). Such a field answers ok to a text set through
+    Accessibility and takes nothing (measured in WebKit and in Brave)."""
+    error, names = AXUIElementCopyAttributeNames(element, None)
+    return error == 0 and "AXDOMIdentifier" in (names or ())
 
 
 def _focused(pid=None):
@@ -195,6 +230,102 @@ def _holds(element, x, y):
     frame = get_frame(element) if element is not None else None
     return bool(frame and frame["x"] <= x <= frame["x"] + frame["width"]
                 and frame["y"] <= y <= frame["y"] + frame["height"])
+
+
+def frame_now(element, patience=1.0):
+    """The frame of `element` now, as a Rect. None when it gives none, or its
+    app does not answer within `patience` seconds: it is asked one thing
+    first, as get_frame asks an app that hangs four."""
+    if element is None:
+        return None
+    AXUIElementSetMessagingTimeout(element, patience)
+    error, _ = AXUIElementCopyAttributeValue(element, "AXRole", None)
+    frame = get_frame(element) if error != kAXErrorCannotComplete else None
+    AXUIElementSetMessagingTimeout(element, 0)
+    if not frame or frame["width"] <= 0 or frame["height"] <= 0:
+        return None
+    return Rect(int(frame["x"]), int(frame["y"]),
+                int(frame["x"] + frame["width"]), int(frame["y"] + frame["height"]))
+
+
+def _named_at(element, x, y, patience):
+    """What the app of `element` names as the thing at the point (x, y), or
+    None. Being asked, Chrome, Brave and Electron apps also bring the places
+    they tell up to date, within a frame (16 ms): else they tell a move up to
+    0.4 s late (measured in Brave)."""
+    error, pid = AXUIElementGetPid(element, None)
+    if error != 0:
+        return None
+    app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, patience)
+    error, named = AXUIElementCopyElementAtPosition(app, x, y, None)
+    return named if error == 0 else None
+
+
+def _cursor_at(focused, x, y):
+    """What has the cursor at the point (x, y) clicked, or None: `focused`, the
+    element with the keyboard focus, when it holds the point. A suggestion box
+    with its list open says the suggestion marked there has the focus (Google
+    Flights): then the text field at the point, when it says the cursor is in
+    it. Asked twice: the first answer can be the one from before."""
+    if focused is None or _holds(focused, x, y):
+        return focused
+    for rest in (0.03, 0.0):
+        named = _named_at(focused, x, y, 1.0)
+        if _has_cursor(named):
+            return named
+        time.sleep(rest)
+    return None
+
+
+_SMALL = 100    # points high at most: a row, a label or a button, not a page or a window, which hold what covers it too
+
+
+def is_at(element, x, y):
+    """Whether its app names `element`, or a part of it, as what is at the
+    point (x, y). What shares a row or a label with it counts too: a page
+    names the text of a checkbox, or the button of a text."""
+    first = named = _named_at(element, x, y, 1.0)
+    holder = ax_attr(element, "AXParent") if named is not None else None
+    frame = get_frame(holder) if holder is not None else None
+    row = frame is not None and frame["height"] <= _SMALL
+    for _ in range(MAX_DEPTH):
+        if named is None:
+            break
+        if named == element or (row and named == holder):
+            return True
+        named = ax_attr(named, "AXParent")
+    frame = get_frame(first) if first is not None else None
+    if not frame or frame["height"] > _SMALL:
+        return False
+    for _ in range(MAX_DEPTH):           # a small thing that holds it: the button of a text deep in it
+        if holder is None or holder == first:
+            break
+        holder = ax_attr(holder, "AXParent")
+    return holder is not None and holder == first
+
+
+def what_takes(element, x, y):
+    """What takes a press at (x, y), the click point of `element`, for the
+    watchdog to look for there later: the element, when its app names it, else
+    what it names in its place: a link laid over it, a list that is open there,
+    the page. None when it names nothing."""
+    return element if is_at(element, x, y) else _named_at(element, x, y, 0.1)
+
+
+def _let_go(element, seen, x, y, held):
+    """Holds a press for `held` seconds. Gives the point to let go at: (x, y),
+    moved as far as `element` moved since `seen`, its frame as the button went
+    down. The press itself can move it: the field the cursor leaves shows an
+    error line, and the button below it goes down. Let go beside the button,
+    it is no click. An app that hangs is asked for 0.05 s, twice: the button
+    is not held for it."""
+    time.sleep(held - 0.02)
+    if seen is not None:
+        _named_at(element, x, y, 0.05)
+    time.sleep(0.02)
+    now = frame_now(element, 0.05) if seen is not None else None
+    return (x, y) if now is None else (x + now.left - seen.left, y + now.top - seen.top)
 
 
 def _in_view(element, rect):
@@ -603,6 +734,15 @@ def _agent_screen_popups(pid):
             if int(about.get(kCGWindowOwnerPID, -1)) == pid and int(about.get(kCGWindowLayer, 0)) > 0}
 
 
+def _open_menus(pids=None):
+    """The menus that are open now, of the processes `pids` (None: of any
+    app): the ids of their windows."""
+    listed = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID) or []
+    return {int(about[kCGWindowNumber]) for about in listed
+            if int(about.get(kCGWindowLayer, 0)) == CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey)
+            and (pids is None or int(about.get(kCGWindowOwnerPID, -1)) in pids)}
+
+
 # ---- Agent screen: a window an app of yours lent to the agent opens. The
 # Agent screen program keeps the windows of the agent's own apps on the Agent
 # screen, a new one too (`keep` in Mac_CUA.rs). An app of yours lent to the
@@ -775,7 +915,7 @@ def _agent_screen_follow_lent(pid, before, place):
 # carries its character (CGEventKeyboardSetUnicodeString): a key event made on
 # another thread than the main one carries none of its own.
 
-_KEY_RETURN, _KEY_TAB, _KEY_DELETE, _KEY_A = 36, 48, 51, 0
+_KEY_RETURN, _KEY_TAB, _KEY_DELETE, _KEY_A, _KEY_SHIFT = 36, 48, 51, 0, 56
 _SHIFT = 1 << 17      # kCGEventFlagMaskShift
 
 
@@ -801,9 +941,13 @@ def _agent_screen_front(place, pids):
     return None
 
 
+_last_key = {}      # the app's process id: when it was handed its last key
+
+
 def _agent_screen_press(pid, code, text, flags=0):
     """One key, down and up, handed to the app `pid` alone: the key `code`,
     typing `text`, with the modifier keys `flags` held and no other."""
+    _last_key[pid] = time.monotonic()
     source = CGEventSourceCreate(kCGEventSourceStatePrivate)
     for down in (True, False):
         event = CGEventCreateKeyboardEvent(source, code, down)
@@ -812,6 +956,14 @@ def _agent_screen_press(pid, code, text, flags=0):
         CGEventKeyboardSetUnicodeString(event, len(text.encode("utf-16-le")) // 2, text)
         CGEventSetFlags(event, flags)
         CGEventPostToPid(pid, event)
+
+
+def _after_keys(pid):
+    """Before the app `pid` is told something through Accessibility: until 0.1 s
+    after its last key. A key takes another road, and an app can answer before
+    it is there (seen in TextEdit: Cmd+S saved before the Backspace that came
+    first)."""
+    time.sleep(max(0.0, _last_key.get(pid, 0.0) + 0.1 - time.monotonic()))
 
 
 def _still_runs(pid):
@@ -997,6 +1149,11 @@ class ControllerService:
         window as an activation click rather than an element click, so we must
         bring the target app back to front before posting Quartz events.
         Mirrors the force_focus_main() step from element/click.py.
+
+        Nothing is done when it is in front already. Else the window server
+        puts it there (_give_front_back), in a few ms. AppKit's activate took
+        longer than half a second, and a click on a web page before it was
+        done was lost (measured 2026-12-28).
         """
         try:
             screen = get_screen()
@@ -1008,43 +1165,29 @@ class ControllerService:
                 if finder:
                     target_pid = finder.processIdentifier()
 
-            if target_pid is None:
-                return
-
-            ws = NSWorkspace.sharedWorkspace()
-            for app in ws.runningApplications():
-                if app.processIdentifier() == target_pid:
-                    app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
-                    time.sleep(0.5)
-                    return
+            if _give_front_back(target_pid):
+                late = time.monotonic() + 0.5
+                while _front_pid() != target_pid and time.monotonic() < late:
+                    time.sleep(0.01)
         except Exception as e:
             logger.warning(f"force_focus_target_app failed: {e}")
 
-    def _target_app_in_front(self):
-        """True when the app a click is for (_force_focus_target_app) is the
-        front app already."""
-        top, _ = _find_topmost_app_on_screen(get_screen())
-        return top is not None and top["pid"] == _front_pid()
-
-    def _warp_move_click(self, x, y, click_count=1, at_once=False):
+    def _warp_move_click(self, x, y, click_count=1, element=None):
         """
         Full click sequence with ONE event source (proven working approach):
         force-focus target app → warp cursor → move event → click down/up.
+        One right after the other: an app takes them in the order they come.
+        The button is let go on `element` when the press moved it (_let_go).
+        Gives that point.
 
         In an Agent screen run the click is made on the Agent screen instead
-        (_click_on_agent_screen): the same point and count, the agent's mouse
-        there first. It never falls through to the real pointer.
-
-        `at_once` (input): the press comes with none of the rests in front of
-        it. An app that is not in front is still brought there first, and
-        waited for.
+        (_click_on_agent_screen): the same point and count. It never falls
+        through to the real pointer.
         """
         if self.agent_screen:
-            self._click_on_agent_screen(x, y, click_count)
-            return
+            return self._click_on_agent_screen(x, y, click_count, element=element)
 
-        if not (at_once and self._target_app_in_front()):
-            self._force_focus_target_app()
+        self._force_focus_target_app()
 
         point = CGPointMake(float(x), float(y))
         source = self._quartz_source()
@@ -1052,8 +1195,6 @@ class ControllerService:
         # Warp cursor physically
         CGWarpMouseCursorPosition(point)
         CGAssociateMouseAndMouseCursorPosition(True)
-        if not at_once:
-            time.sleep(0.5)
 
         # Move event (same source)
         move = CGEventCreateMouseEvent(
@@ -1061,10 +1202,8 @@ class ControllerService:
         )
         if move is None:
             logger.error("Quartz: failed to create move event")
-            return
+            return x, y
         CGEventPost(kCGHIDEventTap, move)
-        if not at_once:
-            time.sleep(0.3)
 
         # Click down/up (same source)
         for i in range(1, click_count + 1):
@@ -1076,26 +1215,29 @@ class ControllerService:
             )
             if down is None or up is None:
                 logger.error(f"Quartz: failed to create click events (pass {i})")
-                return
+                return x, y
 
             CGEventSetIntegerValueField(down, kCGMouseEventClickState, i)
             CGEventSetIntegerValueField(up, kCGMouseEventClickState, i)
             CGEventSetLocation(down, point)
-            CGEventSetLocation(up, point)
 
+            seen = frame_now(element, 0.1)
             CGEventPost(kCGHIDEventTap, down)
-            time.sleep(0.08)
+            x, y = _let_go(element, seen, x, y, 0.08)
+            point = CGPointMake(float(x), float(y))
+            CGEventSetLocation(up, point)
             CGEventPost(kCGHIDEventTap, up)
             if i < click_count:
                 time.sleep(0.06)
+        return x, y
 
     def _warp_move_right_click(self, x, y):
         """
         Full right-click sequence with ONE event source.
 
         In an Agent screen run the right click is made on the Agent screen
-        instead (_click_on_agent_screen), the agent's mouse there first. It
-        never falls through to the real pointer.
+        instead (_click_on_agent_screen). It never falls through to the real
+        pointer.
         """
         if self.agent_screen:
             self._click_on_agent_screen(x, y, right=True)
@@ -1108,7 +1250,6 @@ class ControllerService:
 
         CGWarpMouseCursorPosition(point)
         CGAssociateMouseAndMouseCursorPosition(True)
-        time.sleep(0.5)
 
         move = CGEventCreateMouseEvent(
             source, kCGEventMouseMoved, point, kCGMouseButtonLeft
@@ -1117,7 +1258,6 @@ class ControllerService:
             logger.error("Quartz: failed to create move event")
             return
         CGEventPost(kCGHIDEventTap, move)
-        time.sleep(0.3)
 
         down = CGEventCreateMouseEvent(
             source, kCGEventRightMouseDown, point, kCGMouseButtonRight
@@ -1148,14 +1288,12 @@ class ControllerService:
 
         CGWarpMouseCursorPosition(point)
         CGAssociateMouseAndMouseCursorPosition(True)
-        time.sleep(0.5)
 
         move = CGEventCreateMouseEvent(
             source, kCGEventMouseMoved, point, kCGMouseButtonLeft
         )
         if move:
             CGEventPost(kCGHIDEventTap, move)
-        time.sleep(0.3)
 
         return source
 
@@ -1189,34 +1327,28 @@ class ControllerService:
     # The Agent screen itself (agent_screen/mac/service.py) only makes the display
     # and draws the agent's mouse in the app's live views.
 
-    def _click_on_agent_screen(self, x, y, clicks=1, right=False, at_once=False):
+    def _click_on_agent_screen(self, x, y, clicks=1, right=False, element=None):
         """An Agent screen run: `clicks` clicks of the left button at a point of
         the Agent screen (2 is a double click, 3 a triple click), or a right
         click, in the points all screens share, as the scan's boxes are.
 
-        First the agent's mouse in the app's live views travels to the point
-        and presses there (agent_screen().mouse_to: half a second), and the
-        click goes out while it is down; then it comes up again, as on
-        Windows. A Stop meanwhile sends nothing. The click goes to the window
+        The agent's mouse in the app's live views travels to the point and
+        presses there (agent_screen().mouse_to), but it is only drawn, and the
+        click does not wait for it. After a Stop nothing is sent. The click
+        goes to the window
         of the agent's apps at the point (_agent_screen_window_at), as events
         handed to its app: your pointer does not move and nothing comes in
         front. A menu the click opens does not get your keyboard (the part
-        "the keyboard stays with you" above the class). Raised, with the
-        reason, when it was not made.
-
-        `at_once` (input): the click goes out while the mouse still travels
-        there, and the caller lets the mouse come up (mouse_up)."""
+        "the keyboard stays with you" above the class). The button is let go
+        on `element` when the press moved it (_let_go). Gives that point.
+        Raised, with the reason, when it was not made."""
         from ...agent_screen.mac.service import agent_screen
+        if self.stop_event and self.stop_event.is_set():
+            raise RuntimeError("Stopped by user")
         screen = agent_screen()
-        pressed = time.monotonic() + screen.mouse_to(x, y)
-        held = []
+        screen.mouse_to(x, y)
+        held, made = [], False
         try:
-            while True:
-                if self.stop_event and self.stop_event.is_set():
-                    raise RuntimeError("Stopped by user")
-                if at_once or time.monotonic() >= pressed:
-                    break
-                time.sleep(0.02)
             pids = screen.pids()
             found = _agent_screen_window_at(screen.place, pids, x, y)
             if found is None:
@@ -1230,13 +1362,23 @@ class ControllerService:
                 _agent_screen_make_key(pid, window)
                 self._agent_screen_keys[pid] = window
             where = _agent_screen_calls()[0]
-            source, point = self._quartz_source(), CGPointMake(float(x), float(y))
+            source = self._quartz_source()
             down, up, button = ((kCGEventRightMouseDown, kCGEventRightMouseUp, kCGMouseButtonRight) if right
                                 else (kCGEventLeftMouseDown, kCGEventLeftMouseUp, kCGMouseButtonLeft))
             count = 1 if right else clicks
+            # An item of an open menu is pressed through Accessibility: the menu follows your real pointer, and
+            # while your hand moved it a click chose nothing (0 of 5; pressed, 5 of 5: measured 2026-12-28). Only in
+            # a menu of macOS: one an app draws itself (Qt) does what was chosen and stays open, but for a click.
+            if (layer > 0 and not right and element is not None and ax_attr(element, "AXRole") == "AXMenuItem"
+                    and ax_attr(ax_attr(element, "AXParent"), "AXRole") == "AXMenu"
+                    and not ax_attr(element, "AXChildren")):
+                AXUIElementSetMessagingTimeout(element, 1.0)     # one that opens a dialog answers late
+                if AXUIElementPerformAction(element, "AXPress") in (0, kAXErrorCannotComplete):
+                    count = 0
             for click in range(1, count + 1):
+                seen = None if right else frame_now(element, 0.1)
                 for kind in (down, up):
-                    event = CGEventCreateMouseEvent(source, kind, point, button)
+                    event = CGEventCreateMouseEvent(source, kind, CGPointMake(float(x), float(y)), button)
                     if event is None:
                         raise RuntimeError("macOS made no mouse event")
                     CGEventSetIntegerValueField(event, kCGMouseEventClickState, click)
@@ -1246,9 +1388,10 @@ class ControllerService:
                     CGEventSetFlags(event, 0)                                # no modifier key held
                     CGEventPostToPid(pid, event)
                     if kind == down:
-                        time.sleep(0.03)                     # a real click has one
+                        x, y = _let_go(element, seen, x, y, 0.03)            # a real click is held a moment
                 if click < count:
                     time.sleep(0.08)                         # well inside the double click time
+            made = True
             # The keyboard is held until the app has taken the click: it has
             # answered a question put after it, and a right click's menu shows.
             waited = time.monotonic() + _KEYBOARD_WAIT
@@ -1261,31 +1404,29 @@ class ControllerService:
             try:
                 _agent_screen_keyboard_free(held)
             finally:
-                if not at_once:
-                    screen.mouse_up()    # after a failure or a Stop too, or the arrow stays down
+                screen.mouse_up(made)    # after a failure too, or the arrow stays down
+        return x, y
 
     def _drag_on_agent_screen(self, x, y, to_x, to_y):
         """drag_drop on the Agent screen: the left button is pressed at
         (x, y), moved to (to_x, to_y) and let go there, as on your screen
         (drag). The events go to the window at (x, y), as a click's do: a
         window of the agent's apps, else the desktop there, whose icons are
-        Finder's (_agent_screen_desktop_at). The agent's mouse travels to the
-        first point and presses, as for a click, then travels on pressed to
-        the second, and the events go out along its way. A drag that starts a
+        Finder's (_agent_screen_desktop_at). The press does not wait for the
+        agent's mouse, which is only drawn, as for a click: the mouse goes on
+        to the second point while the events go there. A drag that starts a
         drag and drop, as a folder dragged onto another, ends where the events
         say, not where your pointer is (measured). Your pointer does not move
         and your keyboard stays yours (the part "the keyboard stays with you").
         A Stop before the press sends nothing. Raised, with the reason, when it
         was not made."""
         from ...agent_screen.mac.service import agent_screen, _eased
+        if self.stop_event and self.stop_event.is_set():
+            raise RuntimeError("Stopped by user")
         screen = agent_screen()
-        pressed = time.monotonic() + screen.mouse_to(x, y)
-        held = []
+        screen.mouse_to(x, y)
+        held, made = [], False
         try:
-            while time.monotonic() < pressed:
-                if self.stop_event and self.stop_event.is_set():
-                    raise RuntimeError("Stopped by user")
-                time.sleep(0.02)
             pids = screen.pids()
             found = _agent_screen_window_at(screen.place, pids, x, y) or _agent_screen_desktop_at(screen.place, x, y)
             if found is None:
@@ -1320,12 +1461,13 @@ class ControllerService:
                 part = _eased(step / steps)
                 post(kCGEventLeftMouseDragged, x + (to_x - x) * part, y + (to_y - y) * part)
             post(kCGEventLeftMouseUp, to_x, to_y)
+            made = True
             _agent_screen_read(pid, _KEYBOARD_WAIT)
         finally:
             try:
                 _agent_screen_keyboard_free(held)
             finally:
-                screen.mouse_up()    # after a failure or a Stop too, or the arrow stays down
+                screen.mouse_up(made)    # after a failure too, or the arrow stays down
         logger.info(f"Agent screen: dragged from ({x}, {y}) to ({to_x}, {to_y})")
         return {"status": "success", "action": "drag", "start": (x, y), "end": (to_x, to_y)}
 
@@ -1333,24 +1475,20 @@ class ControllerService:
         """scroll on the Agent screen, as on your screen: three scrolls of
         five lines at the middle of the element, a twentieth of a second
         apart. They go as events to the window of the agent's apps there
-        (_agent_screen_window_at), once the agent's mouse is there; it does
-        not press. Your pointer does not move and nothing comes in front. A
-        Stop before it is there sends nothing."""
+        (_agent_screen_window_at), and do not wait for the agent's mouse,
+        which is only drawn; it does not press. Your pointer does not move and
+        nothing comes in front. After a Stop nothing is sent."""
         from ...agent_screen.mac.service import agent_screen
         # A positive sideways value scrolls left, as a positive one up or down scrolls up (measured in TextEdit).
         lines = {"up": (5, 0), "down": (-5, 0), "left": (0, 5), "right": (0, -5)}.get(str(direction).lower())
         if lines is None:
             return {"status": "error", "action": "scroll", "index": index,
                     "message": f"Invalid scroll direction: {direction}. Use 'up', 'down', 'left', or 'right'"}
-        rect = element_info.get('visible_rect') or element_info['rect']
-        x = rect.left + (rect.right - rect.left) // 2
-        y = rect.top + (rect.bottom - rect.top) // 2
+        x, y = self._scroll_point(element_info)
+        if self.stop_event and self.stop_event.is_set():
+            return {"status": "stopped", "action": "scroll", "index": index, "message": "Stopped by user"}
         screen = agent_screen()
-        there = time.monotonic() + screen.mouse_to(x, y, press=False)
-        while time.monotonic() < there:
-            if self.stop_event and self.stop_event.is_set():
-                return {"status": "stopped", "action": "scroll", "index": index, "message": "Stopped by user"}
-            time.sleep(0.02)
+        screen.mouse_to(x, y, press=False)
         found = _agent_screen_window_at(screen.place, screen.pids(), x, y)
         if found is None:
             return {"status": "error", "action": "scroll", "index": index,
@@ -1370,7 +1508,6 @@ class ControllerService:
         _agent_screen_read(pid, 3.0)
         self._note_click(index, x, y)
         logger.info(f"Agent screen: scrolled element {index} {direction} at ({x}, {y})")
-        time.sleep(0.5)
         return {"status": "success", "action": "scroll", "index": index,
                 "direction": direction, "element_name": element_info.get('name', 'Unknown')}
 
@@ -1500,16 +1637,28 @@ class ControllerService:
             AXUIElementSetAttributeValue(window, "AXMinimized", False)
         AXUIElementPerformAction(window, "AXRaise")
         place = {"x": x, "y": y, "width": wide, "height": high}
-        late = time.monotonic() + 1.0
+        begun, over = time.monotonic(), None
         while True:
             front = _apps_front_to_back(place, screen.pids())    # the agent's apps there, front to back
             if front and front[0][0] == pid:
                 break
-            if time.monotonic() > late:
+            if time.monotonic() > begun + 1.0:
                 return {"status": "error", "action": "switch_app", "id": app_id, "app": name,
                         "message": f"'{name}' did not come on top."}
-            time.sleep(0.05)
-        time.sleep(0.5)            # it has drawn itself in front by the next look
+            if (over is None and front and front[0][0] not in lent and time.monotonic() > begun + 0.15
+                    and _agent_screen_read(front[0][0], 0.2)):
+                # While no window of yours is in front (all minimized), macOS keeps the agent's window that was
+                # in front last above the others. Its app is hidden for a moment, about 0.05 s, and lets this one by.
+                # Not one that hangs: hide waits for it.
+                over = NSRunningApplication.runningApplicationWithProcessIdentifier_(front[0][0])
+                if over is not None:
+                    over.hide()              # what it gives back says nothing
+                    while (front[0][0] in [other for other, *_ in _apps_front_to_back(place, screen.pids())]
+                           and time.monotonic() < begun + 0.65):
+                        time.sleep(0.01)
+                    AXUIElementPerformAction(window, "AXRaise")
+                    over.unhide()
+            time.sleep(0.02)
         logger.info(f"switch_app: [{app_id}] '{name}' is on top of the Agent screen")
         return {"status": "success", "action": "switch_app", "id": app_id, "app": name,
                 "message": f"'{name}' is on top now."}
@@ -1564,20 +1713,19 @@ class ControllerService:
             elif ord(char) >= 0x20 and char != "\x7f":
                 _agent_screen_press(pid, keyboardMapping.get(char, _KEY_A), char,
                                     _SHIFT if pyautogui.isShiftCharacter(char) else 0)
-                time.sleep(0.002)
+                time.sleep(0.001)
             done += 1
         _agent_screen_read(pid, 3.0)      # a busy app is waited for, up to 3 s, as on Windows
         return done, len(text)
 
-    def _input_on_agent_screen(self, index, element_info, value):
+    def _input_on_agent_screen(self, index, element_info, value, field=None):
         """input on the Agent screen, done as on your screen: the element is
         clicked (_click_on_agent_screen), all its text is selected through
         Accessibility, and the value is pasted over it once with the app's own
         Paste menu item (a Cmd+V would not reach an app that is not in front).
-        The click goes out while the agent's mouse travels there, and the text
-        goes in as the mouse arrives, 0.18 s after the app took the click at
-        the earliest: a page may open another box on the click, and the cursor
-        goes there (0.1 s was too early for one that took 0.15 s). Nothing is
+        The text goes in 0.18 s after the app took the click: a page may open
+        another box on the click, and the cursor goes there (0.1 s was too
+        early for one that took 0.15 s). Nothing is
         read back and written again another way (see ControllerService.input).
         An empty value deletes the selection with the Delete key handed to the
         app. Your mouse and keyboard are not used, and your clipboard only for
@@ -1585,60 +1733,63 @@ class ControllerService:
 
         Nothing is written unless the click put the cursor in the element:
         the app's focused element must hold the point clicked. Otherwise the
-        value would go to what had the cursor before."""
-        from ...agent_screen.mac.service import agent_screen, _MOUSE_TRAVEL
+        value would go to what had the cursor before. With `field` (see
+        input) nothing is clicked."""
+        from ...agent_screen.mac.service import agent_screen
         x, y = self._get_click_coords_for_element(element_info)
         value = "" if value is None else str(value)
         screen = agent_screen()
-        there = time.monotonic() + _MOUSE_TRAVEL
-        try:
+        ready = 0.0
+        if field is None:
             try:
-                self._click_on_agent_screen(x, y, at_once=True)
+                x, y = self._click_on_agent_screen(x, y, element=element_info.get('ax_element'))
             except RuntimeError as e:
                 status = "stopped" if str(e) == "Stopped by user" else "error"
                 return {"status": status, "action": "input", "index": index, "message": str(e)}
-            ready = max(there, time.monotonic() + 0.18) - 0.05     # _paste_text takes the 0.05 s itself
+            ready = time.monotonic() + 0.18 - 0.05     # _paste_text takes the 0.05 s itself
             self._note_click(index, x, y)
             found = _agent_screen_window_at(screen.place, screen.pids(), x, y)
-            pid = found[1] if found else None
-            item = _menu_item(pid, "V") if found and value else None
-            while time.monotonic() < ready and not (self.stop_event and self.stop_event.is_set()):
-                time.sleep(0.01)
-            focused = _focused(pid) if found else None
-            if not _holds(focused, x, y):
+        else:
+            found = _agent_screen_front(screen.place, screen.pids())
+        pid = found[1] if found else None
+        item = _menu_item(pid, "V") if found and value else None
+        while time.monotonic() < ready and not (self.stop_event and self.stop_event.is_set()):
+            time.sleep(0.01)
+        focused = (field or _cursor_at(_focused(pid), x, y)) if found else None
+        if focused is None:
+            return {"status": "error", "action": "input", "index": index,
+                    "message": f"the click did not put the cursor in element {index}: nothing was deleted or typed"}
+        try:
+            self._select_all(focused, pid)
+        except RuntimeError as e:
+            return {"status": "error", "action": "input", "index": index, "message": f"element {index}: {e}"}
+        if self.stop_event and self.stop_event.is_set():
+            return {"status": "stopped", "action": "input", "index": index, "message": "Stopped by user"}
+        if value:
+            if item is None:
                 return {"status": "error", "action": "input", "index": index,
-                        "message": f"the click did not put the cursor in element {index}: nothing was deleted or typed"}
-            try:
-                self._select_all(focused, pid)
-            except RuntimeError as e:
-                return {"status": "error", "action": "input", "index": index, "message": f"element {index}: {e}"}
-            if self.stop_event and self.stop_event.is_set():
-                return {"status": "stopped", "action": "input", "index": index, "message": "Stopped by user"}
-            if value:
-                if item is None:
-                    return {"status": "error", "action": "input", "index": index,
-                            "message": f"element {index}: the app has no Paste menu item: nothing was written. Use typewrite."}
-                pressed = []
+                        "message": f"element {index}: the app has no Paste menu item: nothing was written. Use typewrite."}
+            pressed = []
 
-                def press():
-                    # The app turns its Paste item on about a second after the
-                    # text is on the clipboard (measured in TextEdit); pressed
-                    # while it reads off, it pastes nothing.
-                    if _menu_item_on(item, _MENU_REFRESH):
-                        pressed.append(AXUIElementPerformAction(item, "AXPress") == 0)
-                try:
-                    self._paste_text(value, press, field=focused)
-                except _ClipboardUnavailable as e:
-                    return {"status": "error", "action": "input", "index": index,
-                            "message": f"the clipboard is not available ({e}): nothing was written. Use typewrite."}
-                if not any(pressed):
-                    return {"status": "error", "action": "input", "index": index,
-                            "message": f"element {index}: the app's Paste menu item stayed off: nothing was pasted. Use typewrite."}
-            else:
-                _agent_screen_press(pid, _KEY_DELETE, "\x7f")
-                time.sleep(0.22)
-        finally:
-            screen.mouse_up()        # after a failure or a Stop too, or the arrow stays down
+            def press():
+                # The app turns its Paste item on about a second after the
+                # text is on the clipboard (measured in TextEdit); pressed
+                # while it reads off, it pastes nothing.
+                if _menu_item_on(item, _MENU_REFRESH):
+                    pressed.append(AXUIElementPerformAction(item, "AXPress") == 0)
+            try:
+                self._paste_text(value, press, field=focused)
+            except _ClipboardUnavailable as e:
+                return {"status": "error", "action": "input", "index": index,
+                        "message": f"the clipboard is not available ({e}): nothing was written. Use typewrite."}
+            if not any(pressed):
+                return {"status": "error", "action": "input", "index": index,
+                        "message": f"element {index}: the app's Paste menu item stayed off: nothing was pasted. Use typewrite."}
+        else:
+            before = _ax_text(focused)
+            _agent_screen_press(pid, _KEY_DELETE, "\x7f")
+            if not before or not _took(focused, before, "", 1.0):      # the key is in before the next tool writes
+                _agent_screen_read(pid, 3.0)
         logger.info(f"Agent screen: input of {len(value)} characters into element {index}, pasted")
         return {"status": "success", "action": "input", "index": index, "value": value,
                 "element_name": element_info.get('name', 'Unknown'),
@@ -1672,7 +1823,6 @@ class ControllerService:
             return {"status": "error", "action": "typewrite", "text": text, "message": str(e)}
         if how == "stopped":
             return {"status": "stopped", "action": "typewrite", "message": "Stopped by user"}
-        time.sleep(0.22)       # the rest after typing, as below and on Windows
         logger.info(f"Agent screen: typewrite of {len(text)} characters, {how}")
         return {"status": "success", "action": "typewrite", "text": text, "message": "verify yourself using visual"}
 
@@ -1703,6 +1853,8 @@ class ControllerService:
             self._agent_screen_key_window(pid, window, pids)
             mods = (1 if "shift" in held else 0) | (2 if "option" in held else 0) | (4 if "control" in held else 0)
             item = _menu_item(pid, char, mods, code) if "cmd" in held else None
+            if item is not None:
+                _after_keys(pid)
             if item is not None and not _menu_item_on(item, _MENU_REFRESH):
                 return {"status": "error", "action": "hotkey", "shortcut": shortcut,
                         "message": f"'{wanted}' is the app's menu item '{ax_attr(item, 'AXTitle') or ''}', and it "
@@ -1723,7 +1875,6 @@ class ControllerService:
             return {"status": "error", "action": "hotkey", "shortcut": shortcut,
                     "message": f"the app was busy and has not read '{wanted}' yet: it may arrive late. "
                                "Look before going on."}
-        time.sleep(0.1)       # what the shortcut set off has begun when the tool answers, as on Windows
         logger.info(f"Agent screen: sent shortcut {shortcut}, "
                     f"{'its menu item ' + repr(str(ax_attr(item, 'AXTitle') or '')) if item is not None else 'as keys'}")
         return {"status": "success", "action": "hotkey", "shortcut": shortcut}
@@ -1787,11 +1938,9 @@ class ControllerService:
         rect = element_info['rect']
         visible = element_info.get('visible_rect') or rect
         ax_el = element_info.get('ax_element')
-        frame = get_frame(ax_el) if ax_el is not None else None
-        if not frame or frame["width"] <= 0 or frame["height"] <= 0:
+        now = frame_now(ax_el)
+        if now is None:
             return rect, visible
-        now = Rect(int(frame["x"]), int(frame["y"]),
-                   int(frame["x"] + frame["width"]), int(frame["y"] + frame["height"]))
         dx, dy = now.left - rect.left, now.top - rect.top
         if now != rect:
             now = _in_view(ax_el, now)
@@ -1802,6 +1951,16 @@ class ControllerService:
         if (dx, dy) != (0, 0):
             logger.info(f"Element '{element_info.get('name', '')}' moved by ({dx}, {dy}) since the scan")
         return now, moved
+
+    def _scroll_point(self, element_info):
+        """Where a scroll on the element goes: its middle, where it is now. A
+        scroll before this one can have taken it out of view. Then where the
+        scan had it: the list it was in is still there."""
+        element, (_, rect) = element_info.get('ax_element'), self._live_rects(element_info)
+        x, y = self._rect_center(rect)
+        if element is not None and not is_at(element, x, y):
+            x, y = self._rect_center(element_info.get('visible_rect') or element_info['rect'])
+        return x, y
 
     @staticmethod
     def _rect_center(rect):
@@ -1852,6 +2011,69 @@ class ControllerService:
         moved, and the point is where the mouse would have clicked."""
         self.clicks.append({"index": str(index), "point": [int(x), int(y)], "via": via})
 
+    def wait_for_menu(self):
+        """After a choice in a menu, or an Escape: waits until the menu is
+        gone, 0.6 s at most. True when one was open. It blinks and fades for
+        0.35 s, and takes every click and key that comes meanwhile (measured
+        in Brave)."""
+        pids = None
+        if self.agent_screen:
+            from ...agent_screen.mac.service import agent_screen
+            pids = agent_screen().pids()
+        late, opened = time.monotonic() + 0.6, bool(_open_menus(pids))
+        while (opened and _open_menus(pids) and time.monotonic() < late
+               and not (self.stop_event and self.stop_event.is_set())):
+            time.sleep(0.01)
+        return opened
+
+    def wait_for_context_menu(self, late):
+        """After a right click on your screen, before a key that is for its
+        menu: until the menu is open, till `late` at most (a page may open one
+        of its own, which is no window)."""
+        while (not _open_menus() and time.monotonic() < late
+               and not (self.stop_event and self.stop_event.is_set())):
+            time.sleep(0.01)
+
+    def cursor_field(self):
+        """The text field that has the cursor now, where typewrite writes, or
+        None."""
+        if not self.agent_screen:
+            field = _focused()
+        else:
+            from ...agent_screen.mac.service import agent_screen
+            screen = agent_screen()
+            front = _agent_screen_front(screen.place, screen.pids())
+            field = _focused(front[1]) if front else None
+        if self.clicks and not _text_field(field):
+            field = _cursor_at(field, *self.clicks[-1]["point"])
+        return field if _text_field(field) else None
+
+    def was_clicked(self, field):
+        """True when the last click went into the text field `field`."""
+        return bool(self.clicks) and _holds(field, *self.clicks[-1]["point"])
+
+    def nothing_new_over(self, element_info, x, y):
+        """True when the element stands where the scan had it, and what takes a
+        press on it there was on the screen at the scan too, or is not named:
+        no tool of this step covered it."""
+        element = element_info["ax_element"]
+        named = _named_at(element, x, y, 0.1) if frame_now(element) == element_info["rect"] else element
+        return named is None or any(named == other.get("ax_element") for i, other in self.elements_mapping.items()
+                                    if other is not element_info and other.get("ax_element") is not None)
+
+    def _menu_is_closed(self, element_info):
+        """True for an item of a menu that is not open any more. A click of the
+        person closes the agent's open menu, one on their own screen too (0.1 s
+        later, measured), and the agent's click would go to what is behind it."""
+        item = element_info.get('ax_element')
+        if item is None or not str(element_info.get('type')).startswith("MenuItem"):
+            return False
+        x, y = self._get_click_coords_for_element(element_info)
+        if is_at(item, x, y):
+            return False
+        time.sleep(0.05)             # a browser's first answer can be an old one
+        return not is_at(item, x, y)
+
     def click(self, index):
         """Click on element by index"""
         try:
@@ -1868,6 +2090,12 @@ class ControllerService:
                 clipped_by = element_info.get('clipped_by', 'unknown container')
                 return {"status": "error", "action": "click", "index": index,
                         "message": f"Element is hidden (clipped by '{clipped_by}'). Scroll to make it visible first."}
+
+            if self._menu_is_closed(element_info):
+                return {"status": "error", "action": "click", "index": index,
+                        "message": f"The menu of element {index} is closed by now: any click of the user closes it. "
+                                   "Nothing was clicked. Open it again. If it closes once more, open it and choose "
+                                   "with the arrow keys and Enter in the same step."}
 
             # On the Agent screen every click is the agent's mouse at the point
             # (_click_on_agent_screen), a partly shown element's too.
@@ -1886,7 +2114,6 @@ class ControllerService:
                                                      via="axpress")
                                 except Exception:
                                     pass
-                                time.sleep(1.0)
                                 logger.info(f"AXPress element {index} (partial)")
                                 return {"status": "success", "action": "click", "index": index,
                                         "element_name": element_info.get('name', 'Unknown')}
@@ -1898,9 +2125,8 @@ class ControllerService:
                         logger.warning(f"AXPress exception for element {index}: {e}, falling back to mouse click")
 
             click_x, click_y = self._get_click_coords_for_element(element_info)
-            self._warp_move_click(click_x, click_y, click_count=1)
+            self._warp_move_click(click_x, click_y, click_count=1, element=element_info.get('ax_element'))
             self._note_click(index, click_x, click_y)
-            time.sleep(1.0)
 
             logger.info(f"Clicked element {index} at ({click_x}, {click_y})")
             return {"status": "success", "action": "click", "index": index,
@@ -1935,13 +2161,14 @@ class ControllerService:
           * the text goes over as a string, so no locale can garble it and a
             value that happens to start with {\\rtf stays plain text.
 
-        The old clipboard goes back 0.8 s after Cmd+V (longer for long text).
-        An app reads the pasteboard only when it gets round to handling the
+        The old clipboard goes back 0.8 s after Cmd+V. An app reads the
+        pasteboard only when it gets round to handling the
         paste, and a busy web page or Office can take longer than a fraction
         of a second, which would paste the OLD clipboard. With `field`, the
-        text field pasted into (input), it goes back as soon as the field
-        shows the text (_shows). If something else writes the clipboard in
-        that window, it is left alone.
+        text field pasted into, it goes back as soon as the field
+        shows the text (_shows; 4,000 letters were in after 0.1 s), and a long
+        text has longer for it, 5 ms a letter. If something else writes the
+        clipboard in that window, it is left alone.
 
         Raises _ClipboardUnavailable, before any key is sent, if the value
         can't be put on the pasteboard; the user's clipboard is put back first.
@@ -1972,7 +2199,7 @@ class ControllerService:
                 pyautogui.hotkey('command', 'v')
             else:
                 press()
-            _shows(field, before, text, max(0.8, len(text) * 0.005))
+            _shows(field, before, text, 0.8 if before is None else max(0.8, len(text) * 0.005))
 
             # Put the user's clipboard back, unless something else wrote to it
             # meanwhile (the user copied something during the paste).
@@ -1997,13 +2224,14 @@ class ControllerService:
         RuntimeError, with nothing written, when the field's text can not be
         selected on the Agent screen."""
         stopped = lambda: bool(self.stop_event and self.stop_event.is_set())
+        _after_keys(pid)
         if whole:
             self._empty_field(element, pid)
         before = _ax_text(element)
         expected = text if whole else _spliced(element, before, text)
 
         def insert():
-            if before is None:
+            if before is None or _in_page(element):
                 return False
             if whole:
                 self._select_all(element, pid)
@@ -2011,6 +2239,10 @@ class ControllerService:
                     and _took(element, before, expected, 1.0))
 
         def paste():
+            # A short line on the Agent screen is typed: 0.1 s, while Paste can do nothing in a page whose
+            # field took the cursor by itself, which shows only 1.3 s later (measured in Brave).
+            if pid is not None and not whole and len(text) <= 100 and "\n" not in text:
+                return False
             item = _menu_item(pid, "V") if pid is not None and text else None
             if not text or stopped() or (pid is not None and item is None):
                 return False
@@ -2025,7 +2257,7 @@ class ControllerService:
                 if _menu_item_on(item, _MENU_REFRESH):
                     pressed.append(AXUIElementPerformAction(item, "AXPress") == 0)
             try:
-                self._paste_text(text, None if pid is None else press)
+                self._paste_text(text, None if pid is None else press, field=element)
             except _ClipboardUnavailable as e:
                 logger.info(f"clipboard unavailable ({e}); typing the text instead")
                 return False
@@ -2042,6 +2274,9 @@ class ControllerService:
 
         if stopped():
             return "stopped"
+        now = _focused(pid) if element is not None else None
+        if now is not None and now != element and _plain(text) in (_plain(_ax_text(now)) or ""):
+            return "pasted"    # a page opened another box meanwhile: the paste went there, with the cursor
         if whole:
             self._select_all(element, pid)    # what a field keeps when empty, as a mask, is typed over
         if pid is None:
@@ -2085,15 +2320,51 @@ class ControllerService:
         time.sleep(0.05)
 
     def _type_keys(self, text):
-        """Type `text` key by key on your screen, as before. False at a Stop."""
-        for char in text:
-            if self.stop_event and self.stop_event.is_set():
-                return False
-            pyautogui.write(char, interval=0.04)
+        """Type `text` on your screen, where the cursor is: the key presses a
+        person makes, Shift too, about a ms a letter (none was lost with no
+        rest at all, 2,000 letters into a page busy with each one). Each
+        carries its character, on its own key where a US keyboard has one,
+        else on the A key: the app gets the character itself, whatever
+        keyboard is set. A line end is the
+        Return key and a tab the Tab key; another control character is dropped,
+        as on the Agent screen (_type_on_agent_screen). False at a Stop."""
+        from pyautogui._pyautogui_osx import keyboardMapping
+        source, shift = self._quartz_source(), False
+
+        def post(code, down, flags, char=None):
+            event = CGEventCreateKeyboardEvent(source, code, down)
+            if event is None:
+                raise RuntimeError("macOS made no key event")
+            if char is not None:
+                CGEventKeyboardSetUnicodeString(event, len(char.encode("utf-16-le")) // 2, char)
+            CGEventSetFlags(event, flags)
+            CGEventPost(kCGHIDEventTap, event)
+
+        try:
+            for char in text.replace("\r\n", "\n").replace("\r", "\n"):
+                if self.stop_event and self.stop_event.is_set():
+                    return False
+                if char in "\n\t":
+                    code, char = (_KEY_RETURN, "\r") if char == "\n" else (_KEY_TAB, "\t")
+                elif ord(char) >= 0x20 and char != "\x7f":
+                    code = keyboardMapping.get(char, _KEY_A)
+                else:
+                    continue
+                if pyautogui.isShiftCharacter(char) != shift:
+                    shift = not shift
+                    post(_KEY_SHIFT, shift, _SHIFT if shift else 0)
+                for down in (True, False):
+                    post(code, down, _SHIFT if shift else 0, char)
+                time.sleep(0.001)
+        finally:
+            if shift:
+                post(_KEY_SHIFT, False, 0)
         return True
 
-    def input(self, index, value):
-        """Input text into element by index"""
+    def input(self, index, value, field=None):
+        """Input text into element by index. `field`: the text field that has
+        the cursor since the click on this element just before (_clicked_field
+        in view.py): the text goes in there, without another click."""
         try:
             index = str(index)
 
@@ -2112,12 +2383,13 @@ class ControllerService:
             # An Agent screen run: the same input there (_input_on_agent_screen).
             # It never falls through to the person's pointer and keyboard below.
             if self.agent_screen:
-                return self._input_on_agent_screen(index, element_info, value)
+                return self._input_on_agent_screen(index, element_info, value, field)
 
-            click_x, click_y = self._get_click_coords_for_element(element_info)
-            self._warp_move_click(click_x, click_y, click_count=1, at_once=True)
-            self._note_click(index, click_x, click_y)
-            time.sleep(0.1)          # a page may open another box on the click, and the cursor goes there
+            if field is None:
+                click_x, click_y = self._get_click_coords_for_element(element_info)
+                click_x, click_y = self._warp_move_click(click_x, click_y, element=element_info.get('ax_element'))
+                self._note_click(index, click_x, click_y)
+                time.sleep(0.1)      # a page may open another box on the click, and the cursor goes there
 
             # One way only: all the field's text is selected and the value
             # pasted over it through the clipboard, once. Nothing is read back
@@ -2130,8 +2402,7 @@ class ControllerService:
             value = "" if value is None else str(value)
             if self.stop_event and self.stop_event.is_set():
                 return {"status": "stopped", "action": "input", "message": "Stopped by user"}
-            focused = _focused()
-            field = focused if _holds(focused, click_x, click_y) else None
+            field = field or _cursor_at(_focused(), click_x, click_y)
             self._select_all(field, None)
             if value:
                 try:
@@ -2140,7 +2411,10 @@ class ControllerService:
                     return {"status": "error", "action": "input", "index": index,
                             "message": f"the clipboard is not available ({e}): nothing was written. Use typewrite."}
             else:
+                before = _ax_text(field)
                 pyautogui.press('backspace')
+                if not before or not _took(field, before, "", 1.0):
+                    time.sleep(0.1)  # the key is in before the next tool writes through Accessibility
 
             logger.info(f"Pasted '{value}' into element {index}")
 
@@ -2175,9 +2449,8 @@ class ControllerService:
                         "message": f"Element is hidden (clipped by '{clipped_by}'). Scroll to make it visible first."}
 
             click_x, click_y = self._get_click_coords_for_element(element_info)
-            self._warp_move_click(click_x, click_y, click_count=2)
+            self._warp_move_click(click_x, click_y, click_count=2, element=element_info.get('ax_element'))
             self._note_click(index, click_x, click_y)
-            time.sleep(1.0)
 
             logger.info(f"Double-clicked element {index} at ({click_x}, {click_y})")
             return {"status": "success", "action": "double_click", "index": index,
@@ -2205,9 +2478,8 @@ class ControllerService:
                         "message": f"Element is hidden (clipped by '{clipped_by}'). Scroll to make it visible first."}
 
             click_x, click_y = self._get_click_coords_for_element(element_info)
-            self._warp_move_click(click_x, click_y, click_count=3)
+            self._warp_move_click(click_x, click_y, click_count=3, element=element_info.get('ax_element'))
             self._note_click(index, click_x, click_y)
-            time.sleep(1.0)
 
             logger.info(f"Triple-clicked element {index} at ({click_x}, {click_y})")
             return {"status": "success", "action": "triple_click", "index": index,
@@ -2237,7 +2509,6 @@ class ControllerService:
             click_x, click_y = self._get_click_coords_for_element(element_info)
             self._warp_move_right_click(click_x, click_y)
             self._note_click(index, click_x, click_y)
-            time.sleep(1.0)
 
             logger.info(f"Right-clicked element {index} at ({click_x}, {click_y})")
             return {"status": "success", "action": "right_click", "index": index,
@@ -2263,10 +2534,7 @@ class ControllerService:
             if self.agent_screen:
                 return self._scroll_on_agent_screen(index, element_info, direction)
 
-            rect = element_info.get('visible_rect') or element_info['rect']
-
-            center_x = rect.left + (rect.right - rect.left) // 2
-            center_y = rect.top + (rect.bottom - rect.top) // 2
+            center_x, center_y = self._scroll_point(element_info)
 
             # Warp cursor to scroll target
             self._warp_cursor_only(center_x, center_y)
@@ -2303,7 +2571,6 @@ class ControllerService:
 
             self._note_click(index, center_x, center_y)
             logger.info(f"Scrolled element {index} {direction} at position ({center_x}, {center_y})")
-            time.sleep(0.5)
 
             return {"status": "success", "action": "scroll", "index": index,
                     "direction": direction, "element_name": element_info.get('name', 'Unknown')}
@@ -2339,7 +2606,6 @@ class ControllerService:
 
             # Mouse up at end (same source)
             self._quartz_mouse_up(source, end_x, end_y)
-            time.sleep(0.1)
 
             logger.info(f"Dragged from ({start_x}, {start_y}) to ({end_x}, {end_y})")
             return {"status": "success", "action": "drag",
@@ -2417,11 +2683,12 @@ class ControllerService:
             # selection by the first way it takes (_write_text): inserted,
             # else pasted, else typed. Else, as on a canvas: multi-line text
             # is pasted verbatim so auto-indenting editors don't compound the
-            # indentation (see _paste_text), and other text is typed.
+            # indentation (see _paste_text), a long one too, as a canvas is
+            # slower than the keys, and other text is typed.
             field = _focused()
             if _text_field(field):
                 how = self._write_text(field, text, whole=False)
-            elif '\n' in text:
+            elif '\n' in text or len(text) > 100:
                 self._paste_text(text)
                 how = "pasted"
             else:
@@ -2429,7 +2696,6 @@ class ControllerService:
             if how == "stopped":
                 logger.info("typewrite interrupted by stop_event")
                 return {"status": "stopped", "action": "typewrite", "message": "Stopped by user"}
-            time.sleep(0.22)
 
             logger.info(f"typewrite: {how} '{text}' ({len(text)} chars)")
             return {"status": "success", "action": "typewrite", "text": text,

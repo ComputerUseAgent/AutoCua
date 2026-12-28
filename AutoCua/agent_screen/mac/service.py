@@ -12,8 +12,8 @@ was asked for the Agent screen.
 What a tool does on the Agent screen is not here: as on Windows, each tool
 does it in its own file, under its check for an Agent screen run
 (mac/controller/service.py, and the scan in mac/tree/element.py). `mouse_to`
-and `mouse_up` are for the click: it sends the agent's mouse to its point
-first, as on Windows.
+and `mouse_up` are for the click: it sends the agent's mouse to its point,
+and does not wait for it.
 
 The program is built with rustc when it is missing or older than Mac_CUA.rs
 (about 2 seconds). It ends when this app ends, with every app it started on
@@ -78,10 +78,10 @@ _FILM_QUALITY = 72
 # browser agent's curve (`.AutoCua-cursor` in browser/connector/glow/glow.css,
 # cubic-bezier(0.22, 0.61, 0.36, 1): fast away, slow to land), then it presses:
 # it shrinks toward its tip in the steps a pointer takes when you press a button
-# (agent_glow.CLICK_STEPS). The click goes out _MOUSE_PRESS seconds after the
-# press began, while the arrow is down, and the arrow comes up again after it.
-# So a click on the Agent screen waits half a second, whether anybody watches
-# or not. While it moves the film makes a picture every _MOUSE_PACE seconds.
+# (agent_glow.CLICK_STEPS), and comes up again _MOUSE_PRESS seconds later. The
+# click itself does not wait for it (on Windows it does): it goes out at once,
+# and with several clicks in one step the arrow turns to the next point on its
+# way. While it moves the film makes a picture every _MOUSE_PACE seconds.
 _MOUSE_TRAVEL = 0.35
 _MOUSE_PRESS = 0.15
 _MOUSE_EASE = (0.22, 0.61, 0.36, 1.0)
@@ -555,12 +555,10 @@ class AgentScreen:
     def mouse_to(self, x, y, press=True):
         """Send the agent's mouse to a point of the display (the points all
         screens share, as a scan gives them) and press it there, for a click:
-        the film shows it travel there and go down. Gives the seconds
-        until the click may go out, for the click to wait: then the arrow is
-        down. It takes them whether anybody watches or not. Once the click is
-        done (or did not happen), mouse_up() lets the arrow come up again.
-        With `press` False it only travels there, for a scroll: the seconds
-        are until it is there, and it needs no mouse_up()."""
+        the film shows it travel there and go down. The click does not wait
+        for it. Once the click is done (or did not happen), mouse_up() lets
+        the arrow come up again. With `press` False it only travels there, for
+        a scroll, and needs no mouse_up()."""
         with self._came:
             at, _, _ = self._mouse()
             now = time.monotonic()
@@ -568,7 +566,6 @@ class AgentScreen:
             self._pointer = (float(x), float(y))
             self._down, self._up = (now + _MOUSE_TRAVEL if press else None), None
             self._came.notify_all()
-        return _MOUSE_TRAVEL + (_MOUSE_PRESS if press else 0.0)
 
     def mouse_drag_to(self, x, y):
         """Send the agent's mouse, pressed by mouse_to(), on to another point
@@ -577,19 +574,26 @@ class AgentScreen:
         again."""
         with self._came:
             at, _, _ = self._mouse()
-            self._travel = (at, time.monotonic()) if at is not None else None
+            now = time.monotonic()
+            self._travel = (at, now) if at is not None else None
             self._pointer = (float(x), float(y))
+            self._down = now                 # the button is down already, wherever the arrow is
             self._came.notify_all()
         return _MOUSE_TRAVEL
 
-    def mouse_up(self):
-        """The click is done, or did not happen: the agent's mouse comes up
-        again. If its press had not begun yet, it just does not press."""
+    def mouse_up(self, clicked):
+        """The agent's mouse comes up again. The click (`clicked`: it was made)
+        is done before the arrow is there: its press is still shown then, for
+        _MOUSE_PRESS seconds. When the click did not happen, a press that has
+        not begun yet is not shown."""
         with self._came:
             if self._down is not None:
                 now = time.monotonic()
-                self._up = now if now >= self._down else None
-                self._down = None
+                if clicked:
+                    self._up = max(now, self._down + _MOUSE_PRESS)
+                else:
+                    self._up = now if now >= self._down else None
+                    self._down = None
                 self._came.notify_all()
 
     def _mouse(self):
@@ -611,12 +615,14 @@ class AgentScreen:
                     at, moves = (x + (at[0] - x) * done, y + (at[1] - y) * done), True
                 else:
                     self._travel = None          # it has arrived
+            if self._down is not None and self._up is not None and now >= self._up:
+                self._down = None                # it was down for as long as a press is shown
             if self._down is not None:
                 if now < self._down:
                     moves = True                 # its press is still to come
                 else:
                     zoom, going = _pressed(now - self._down, True)
-                    moves = moves or going
+                    moves = moves or going or self._up is not None
             elif self._up is not None:
                 zoom, going = _pressed(now - self._up, False)
                 if going:
