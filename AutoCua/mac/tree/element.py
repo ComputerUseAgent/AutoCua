@@ -79,25 +79,18 @@ NUMBER_COLOR = (255, 0, 255) # Same magenta for numbers
 # ONCE, here; those exact bytes are the LLM payload and what DEBUG writes to
 # disk. Callers must NOT re-encode.
 #
-# One cap: the delivered image fits inside full HD (1080p). Orientation-
-# agnostic - long side <= 1920, short side <= 1080 - aspect preserved, never
-# upscaled: a capture already inside the box is sent as is.
+# One cap: the delivered image fits inside 720p. Orientation-agnostic - long
+# side <= 1280, short side <= 720 - aspect preserved, never upscaled: a capture
+# already inside the box is sent as is. It is shrunk on a thread of its own
+# while the elements are read (_prepare_annotate_base), so the scan does not
+# wait for it: 17 ms from the 2940x1912 of a 13" Retina display, 9 ms from the
+# Agent screen's 1470x956.
 #
-# Why 1080p (measured on a 13" Air, whose Retina capture is 2940x1912; the
-# previous caps delivered 2252x1464):
-#   - Tokens: Claude 4.7+ (Opus/Sonnet 5.x) and GPT-6 read an image this size
-#     natively and bill per patch, so the old payload cost ~4300 Claude tokens
-#     (~3900 GPT-6) per step; 1660x1080 costs ~2340 (~2100) - about 45% less.
-#     Gemini 3 bills a flat 1066 whatever the size; older Claude models
-#     downsize to <=1568 either way. Nothing gets cheaper above 1080p.
-#   - Bytes: the payload rides the never-cached live message, so it is
-#     uploaded in full on EVERY step; 1080p cuts an annotated step from
-#     ~1.0 MB to ~0.7 MB of JPEG (~1.4 M -> ~0.95 M base64 chars).
-#   - Legibility: 1080p on this display is ~1.1x logical points, so UI text
-#     stays larger than life size, and the labels are drawn AFTER the resize
-#     at a fixed pixel size, so they are untouched by it.
-LLM_IMAGE_LONG_EDGE = 1920
-LLM_IMAGE_SHORT_EDGE = 1080
+# Why 720p (the owner's order, 2026-12-28; it was 1080p before): the payload
+# rides the never-cached live message, so it is uploaded in full on EVERY step.
+# The same display gives 1107x720 instead of 1660x1080, about 40% fewer bytes.
+LLM_IMAGE_LONG_EDGE = 1280
+LLM_IMAGE_SHORT_EDGE = 720
 
 
 def llm_image_shrink(width, height):
