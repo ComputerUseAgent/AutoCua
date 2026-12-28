@@ -9,9 +9,9 @@
 # elements (the macOS scanner's AXPress rule) and the fallback when the
 # portal session is unavailable.
 #
-# In an Agent screen run, left_click, right_click and input (and hotkey, in
-# hotkey/service.py) act on the Agent screen instead, with its own pointer
-# and keyboard: see "Agent screen" below.
+# In an Agent screen run, left_click, right_click, input and scroll (and
+# hotkey, in hotkey/service.py) act on the Agent screen instead, with its own
+# pointer and keyboard: see "Agent screen" below.
 
 import logging
 import select
@@ -69,11 +69,11 @@ SLOW_TYPING_APPS = [
 # In an Agent screen run the agent works on a screen of its own
 # (agent_screen/linux/service.py): an X server (Xvfb) with a pointer, a
 # keyboard and a clipboard of its own. A click there is a real press of that
-# pointer's button, and typed text real presses of that keyboard's keys, made
-# through X's own test input (the XTEST extension): an app gets what it gets
-# from a person's hand. The person's pointer, keyboard and clipboard are
-# another server's, reached only through the portal (get_input), and nothing
-# here can touch them.
+# pointer's button, a scroll real notches of its wheel, and typed text real
+# presses of that keyboard's keys, made through X's own test input (the XTEST
+# extension): an app gets what it gets from a person's hand. The person's
+# pointer, keyboard and clipboard are another server's, reached only through
+# the portal (get_input), and nothing here can touch them.
 #
 # No window manager runs on the Agent screen, so nobody gives a window the
 # keyboard when it is clicked, or when it opens in front of the others. The
@@ -110,6 +110,8 @@ _X_KEY_PRESS, _X_KEY_RELEASE, _X_BUTTON_PRESS, _X_BUTTON_RELEASE, _X_MOTION = 2,
 _X_SELECTION_CLEAR, _X_SELECTION_REQUEST, _X_SELECTION_NOTIFY = 29, 30, 31
 _X_GENERIC_EVENT = 35                # the one event that is longer than 32 bytes
 _X_LEFT_BUTTON, _X_RIGHT_BUTTON = 1, 3
+# The wheel is four more buttons to X: one press and release of one is one notch.
+_X_WHEEL_UP, _X_WHEEL_DOWN, _X_WHEEL_LEFT, _X_WHEEL_RIGHT = 4, 5, 6, 7
 _X_ATOM = 4                          # X's own number for the type of a list of names
 _X_UNICODE = 0x01000000              # a character X has no older number for is this plus its Unicode number
 
@@ -145,7 +147,7 @@ def _x_keysym(character):
 
 class _AgentScreenInput:
     """The Agent screen's own pointer and keyboard, by the names PortalInput
-    has for the person's (click, chord, tap, type_text, paste_text): one
+    has for the person's (click, scroll, chord, tap, type_text, paste_text): one
     connection to its X server, open for one action (`with` closes it).
     RuntimeError, in words, when the Agent screen does not do it."""
 
@@ -396,6 +398,24 @@ class _AgentScreenInput:
                 time.sleep(CLICK_GAP)
         self.settle()
 
+    def scroll(self, x, y, notches, horizontal=False):
+        """Move to (x, y) of the Agent screen, in its pixels, and turn the
+        wheel there: `notches` notches down or right, up or left when the
+        number is negative, at the paces PortalInput.scroll has. The window
+        under the pointer gets them. No window gets the keyboard for it: it
+        stays where it is."""
+        self._fake(_X_MOTION, 0, x, y)
+        time.sleep(0.05)
+        if horizontal:
+            button = _X_WHEEL_RIGHT if notches > 0 else _X_WHEEL_LEFT
+        else:
+            button = _X_WHEEL_DOWN if notches > 0 else _X_WHEEL_UP
+        for _ in range(abs(int(notches))):
+            self._fake(_X_BUTTON_PRESS, button)
+            self._fake(_X_BUTTON_RELEASE, button)
+            time.sleep(0.03)
+        self.settle()
+
     # -- the keyboard
 
     def _read_keys(self):
@@ -611,14 +631,29 @@ def _agent_screen_click(x, y, count=1, right=False, stop=None):
         screen.mouse_up()
 
 
+def _agent_screen_scroll(x, y, notches, horizontal=False, stop=None):
+    """One scroll of the scroll tool on the Agent screen: the wheel of the
+    Agent screen's own pointer is turned at the point, `notches` notches. The
+    agent's mouse of the app's live views goes there too. It is only drawn
+    and does not press, and the wheel does not wait for it, as on the Mac.
+    False when the run was stopped first: nothing was sent then."""
+    if stop is not None and stop.is_set():
+        return False
+    from ...agent_screen.linux.service import agent_screen
+    agent_screen().mouse_to(x, y, press=False)
+    with _AgentScreenInput() as inp:
+        inp.scroll(x, y, notches, horizontal=horizontal)
+    return True
+
+
 class ControllerService:
     def __init__(self, stop_event=None):
         """Initialize the Controller Service"""
         self.elements_mapping = {}
         self.application_name = ""
         self.stop_event = stop_event
-        # An Agent screen run: left_click, right_click and input work on the
-        # Agent screen (agent_screen/linux/service.py), each by its Agent
+        # An Agent screen run: left_click, right_click, input and scroll work on
+        # the Agent screen (agent_screen/linux/service.py), each by its Agent
         # screen branch, with the Agent screen's own pointer and keyboard
         # (_AgentScreenInput above). Off by default: the person's own screen.
         # The controller view sets it from the run's `control`.
@@ -750,7 +785,7 @@ class ControllerService:
         return element_info, None
 
     # ------------------------------------------------------------------
-    # Agent screen: left_click, right_click and input on the agent's own display
+    # Agent screen: left_click, right_click, input and scroll on the agent's own display
     # ------------------------------------------------------------------
 
     def _click_on_agent_screen(self, index, element_info, count, action, right=False):
@@ -825,6 +860,25 @@ class ControllerService:
             "element_name": element_info.get('name', 'Unknown'),
             "message": "verify yourself using Raw Vision"
         }
+
+    def _scroll_on_agent_screen(self, index, element_info, direction, x, y, notches, horizontal):
+        """An Agent screen run: scroll there, as on the person's screen: the
+        wheel is turned `notches` notches at the middle of the element (x, y),
+        on the Agent screen's own pointer (_agent_screen_scroll), so what lies
+        under that point there scrolls. The person's pointer does not move.
+        After a Stop nothing is sent."""
+        try:
+            if not _agent_screen_scroll(int(x), int(y), notches, horizontal, self.stop_event):
+                return {"status": "stopped", "action": "scroll", "message": "Stopped by user"}
+        except RuntimeError as e:
+            logger.error(f"Agent screen: scroll failed for element {index}: {e}")
+            return {"status": "error", "action": "scroll", "index": index, "message": str(e)}
+
+        logger.info(f"Agent screen: scrolled element {index} {direction} at ({x}, {y})")
+        time.sleep(0.5)
+
+        return {"status": "success", "action": "scroll", "index": index,
+                "direction": direction, "element_name": element_info.get('name', 'Unknown')}
 
     # ------------------------------------------------------------------
     # Public API
@@ -956,6 +1010,14 @@ class ControllerService:
             # Discrete wheel notches at the element's centre: the pointer moves
             # there first so the widget under it receives the wheel.
             notches = SCROLL_NOTCHES if d in ("down", "right") else -SCROLL_NOTCHES
+
+            # An Agent screen run: the wheel is turned on the Agent screen
+            # (_scroll_on_agent_screen). It never falls through to the person's
+            # pointer below.
+            if self.agent_screen:
+                return self._scroll_on_agent_screen(index, element_info, direction, center_x, center_y,
+                                                    notches, d in ("left", "right"))
+
             try:
                 get_input().scroll(center_x, center_y, notches,
                                    horizontal=d in ("left", "right"))
