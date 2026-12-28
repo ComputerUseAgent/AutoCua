@@ -14,10 +14,9 @@ from pathlib import Path
 from .service import ControllerService
 from .task_tracker.service import TaskTrackerService
 from .scratchpad.service import ScratchpadService
-from .tool import ShellService, AgentScreenShell
+from .tool import ShellService, AgentScreenShell, ScreenshotService
 from .hotkey.service import HotkeyService
 from AutoCua.universal_tool.web import WebService
-from .tool.screenshot import ScreenshotService
 try:
     from app import debug_log, app_data_dir
 except ImportError:
@@ -151,12 +150,16 @@ class ControllerView:
         its own, agent_screen/linux/service.py) or 'full' (the person's own
         screen, the default). The main driver sets it. On the Agent screen the
         shell tool runs its commands through AgentScreenShell (tool/shell.rs),
-        so an app a command starts opens there."""
+        so an app a command starts opens there, and left_click, right_click,
+        input and hotkey do their work there, by the Agent screen branch in
+        the tool itself (ControllerService, HotkeyService)."""
         return self._control
 
     @control.setter
     def control(self, value):
         self._control = 'agent_screen' if value == 'agent_screen' else 'full'
+        self.controller_service.agent_screen = self._control == 'agent_screen'
+        self.hotkey_service.agent_screen = self._control == 'agent_screen'
         self.shell_service.sandbox = (AgentScreenShell(self._full_shell) if self._control == 'agent_screen'
                                       else self._full_shell)
 

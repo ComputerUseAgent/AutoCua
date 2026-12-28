@@ -2558,8 +2558,9 @@ def _start_agent_run(data, via=None, hooks=None):
         # a second desktop of its own (AutoCua/agent_screen/windows) or, on a
         # Mac, on a display of its own (AutoCua/agent_screen/mac), so the
         # user keeps their screen, mouse and keyboard. On Linux, on a display
-        # of its own too (AutoCua/agent_screen/linux), with the shell and the
-        # scan joined to it so far: see run_agent.
+        # of its own too (AutoCua/agent_screen/linux), with the shell, the
+        # scan, left_click, right_click, input and hotkey joined to it so far:
+        # see run_agent.
         agent_screen_asked = (data.get('control') or '').strip().lower() == 'agent_screen'
         agent_screen_run = agent_mode == 'computer' and agent_screen_asked
         # A saved push_screen or app_exchange question's Yes (an approval with no
@@ -2923,9 +2924,9 @@ def _start_agent_run(data, via=None, hooks=None):
 
                 # Linux's Agent screen (AutoCua/agent_screen/linux) is made here and
                 # its first picture shown in the page (the screen box, then LIVE).
-                # The shell and the scan are joined to it so far; the click,
-                # typing, scroll and hotkey tools are not yet, and still act on
-                # the user's own screen.
+                # The shell, the scan, left_click, right_click, input and hotkey
+                # are joined to it so far; scroll and typewrite are not yet, and
+                # still act on the user's own screen.
                 if agent_screen_run and IS_LINUX:
                     import base64
                     from AutoCua.agent_screen.linux.service import agent_screen

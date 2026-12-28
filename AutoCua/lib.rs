@@ -2024,8 +2024,8 @@ pub mod windows {
 }
 
 /// Linux's pieces that moved from Python (AutoCua/linux), its own files in
-/// its own folders: the controller's scratchpad, todo list and shell file,
-/// and the tool registry.
+/// its own folders: the controller's scratchpad, todo list and its mouse and
+/// keyboard, screenshot and shell files, and the tool registry.
 pub mod linux {
     use pyo3::prelude::*;
 
@@ -2042,6 +2042,14 @@ pub mod linux {
         /// Linux's own calls.
         #[cfg(target_os = "linux")]
         pub mod tool {
+            /// mouse_keyboard: Full control's mouse and keyboard on the
+            /// person's own screen, through the desktop's RemoteDesktop
+            /// portal (service.py, hotkey/service.py and the run recorder
+            /// use it).
+            pub mod mouse_keyboard;
+            /// screenshot: the `screenshot` tool, the picture of one element
+            /// saved as a PNG file (view.py uses it).
+            pub mod screenshot;
             /// shell: what the shell tool runs its commands through on the
             /// Agent screen, and the program of the gtk-launch, gtk4-launch,
             /// gio and xdg-open its commands get there (view.py uses it).
@@ -2058,8 +2066,9 @@ pub mod linux {
     pub const NATIVE: &str = "AutoCua.agent_native.linux";
 
     /// Fills the linux part: what every system has, then on Linux the
-    /// controller's shell file, also put in sys.modules under its full name
-    /// (view.py and the Agent screen's launchers import it from there).
+    /// controller's mouse and keyboard, screenshot and shell files, also put
+    /// in sys.modules under their full names (the tool folder's __init__.py
+    /// and the Agent screen's launchers import them from there).
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         crate::system_part::register(
             m,
@@ -2071,13 +2080,24 @@ pub mod linux {
         #[cfg(target_os = "linux")]
         {
             let py = m.py();
+            let mouse_keyboard = PyModule::new(py, &format!("{NATIVE}.controller.tool.mouse_keyboard"))?;
+            controller::tool::mouse_keyboard::register(&mouse_keyboard)?;
+            let screenshot = PyModule::new(py, &format!("{NATIVE}.controller.tool.screenshot"))?;
+            controller::tool::screenshot::register(&screenshot)?;
             let shell = PyModule::new(py, &format!("{NATIVE}.controller.tool.shell"))?;
             controller::tool::shell::register(&shell)?;
             let tool = PyModule::new(py, &format!("{NATIVE}.controller.tool"))?;
+            tool.add("mouse_keyboard", &mouse_keyboard)?;
+            tool.add("screenshot", &screenshot)?;
             tool.add("shell", &shell)?;
             m.getattr("controller")?.setattr("tool", &tool)?;
             let modules = py.import("sys")?.getattr("modules")?;
-            for (name, module) in [("tool", &tool), ("tool.shell", &shell)] {
+            for (name, module) in [
+                ("tool", &tool),
+                ("tool.mouse_keyboard", &mouse_keyboard),
+                ("tool.screenshot", &screenshot),
+                ("tool.shell", &shell),
+            ] {
                 modules.set_item(format!("{NATIVE}.controller.{name}"), module)?;
             }
         }

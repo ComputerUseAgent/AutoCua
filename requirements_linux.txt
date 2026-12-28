@@ -162,7 +162,7 @@ imageio-ffmpeg>=0.5
 #     app (GNOME Shell, Chrome, Electron editors) is a native Wayland client
 #     and never sees an XTEST event. The calls RETURN SUCCESS and do nothing,
 #     so an agent using them clicks into the void and cannot tell. Input on
-#     Linux goes through AutoCua/linux/controller/tool/input_portal.py.
+#     Linux goes through AutoCua/linux/controller/tool/mouse_keyboard.rs.
 #
 # pyobjc-framework-*, ocrmac
 #     macOS frameworks. The Linux equivalents are AT-SPI (tree), Gdk

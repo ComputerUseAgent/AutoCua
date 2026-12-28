@@ -1,16 +1,35 @@
 # AutoCua/linux/controller/hotkey/service.py
 # Linux version — keyboard shortcuts through the RemoteDesktop portal's
-# virtual keyboard (tool/input_portal.py), the only route to a native Wayland
+# virtual keyboard (tool/mouse_keyboard.rs), the only route to a native Wayland
 # window. Keys are sent as X keysyms, resolved by Gdk from the names the agent
 # writes ("ctrl+shift+s", "f2", "enter"); the compositor maps each keysym to
 # the keycode and level of the current keyboard layout — no hardcoded table.
+#
+# In an Agent screen run the same shortcut, read the same way, is pressed on
+# the Agent screen's own keyboard instead (_press_on_agent_screen).
 
 import logging
 
-from ..tool.input_portal import (get_input, keysym_for, PortalInputError,
-                                 MODIFIER_KEYSYMS)
+from ..tool.mouse_keyboard import (get_input, keysym_for, PortalInputError,
+                                   MODIFIER_KEYSYMS)
 
 logger = logging.getLogger(__name__)
+
+
+def _press_on_agent_screen(modifiers, final):
+    """The shortcut on the Agent screen: `modifiers` held and `final` tapped
+    (keysyms, as for the portal's chord) on the Agent screen's own keyboard
+    (_AgentScreenInput in ../service.py), never the person's. The keys go to
+    the window in front there, which gets the keyboard first when it does not
+    have it: no window manager runs there to give it to a window that opens.
+    They are pressed as written: a shortcut a desktop itself would read
+    (alt+f4, alt+tab, super) reaches the app as keys like any other.
+    RuntimeError, in words, when no window is open there."""
+    from ..service import _AgentScreenInput
+    with _AgentScreenInput() as inp:
+        if not inp.keyboard_to_front():
+            raise RuntimeError("no app has a window open on the Agent screen to press keys in: open one first")
+        inp.chord(modifiers, final)
 
 
 class HotkeyService:
@@ -18,6 +37,10 @@ class HotkeyService:
 
     def __init__(self, stop_event=None):
         self.stop_event = stop_event
+        # An Agent screen run: the shortcut is pressed on the Agent screen
+        # (_press_on_agent_screen). Off by default: the person's own screen.
+        # The controller view sets it from the run's `control`.
+        self.agent_screen = False
 
     def send(self, shortcut: str) -> dict:
         """
@@ -79,6 +102,16 @@ class HotkeyService:
             if final is None:
                 # Single modifier sent alone — treat last as the key
                 final = modifiers.pop()
+
+            # An Agent screen run: the same keys there. It never falls
+            # through to the person's keyboard below.
+            if self.agent_screen:
+                _press_on_agent_screen(modifiers, final)
+                logger.info(f"Agent screen: sent shortcut {shortcut}")
+                return {
+                    "status": "success", "action": "hotkey",
+                    "shortcut": shortcut
+                }
 
             # Press modifiers down, tap final key, release modifiers
             get_input().chord(modifiers, final)

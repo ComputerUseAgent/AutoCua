@@ -459,7 +459,7 @@ class _FfmpegWriter:
 
 class _PipeWireScreen:
     """screen.mp4 in Linux computer use. The agent's RemoteDesktop portal
-    session already runs a screencast of each monitor (input_portal.py), so
+    session already runs a screencast of each monitor (mouse_keyboard.rs), so
     the recorder reads that PipeWire stream through GStreamer instead of
     asking the desktop again. The recorder never opens the consent dialog
     (see PortalInput.pipewire_stream): until the session exists it asks again
@@ -496,7 +496,7 @@ class _PipeWireScreen:
         import gi
         gi.require_version("Gst", "1.0")
         from gi.repository import Gst
-        from AutoCua.linux.controller.tool.input_portal import get_input
+        from AutoCua.linux.controller.tool.mouse_keyboard import get_input
         Gst.init(None)
         stream = get_input().pipewire_stream()
         if not stream:
