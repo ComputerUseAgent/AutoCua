@@ -35,7 +35,7 @@ use crate::browser::agent::main_driver::view::py_str_of;
 /// translate it; for everyone else the key is stripped before the request is
 /// built (an unknown key there is a 400).
 pub const META_KEY: &str = "provider_meta";
-pub const META_PROVIDERS: [&str; 2] = ["openrouter", "google"];
+pub const META_PROVIDERS: [&str; 4] = ["openrouter", "google", "inco", "together"];
 
 // ---------------------------------------------------------------------------
 // The step's notes ride on a dedicated tool, called FIRST in every step,

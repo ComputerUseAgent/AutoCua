@@ -42,10 +42,10 @@ use crate::android::agent::android_use::view::{py_str_of, truthy};
 /// signatures, OpenRouter reasoning blocks), needed to echo the turn back
 /// exactly as the model produced it. Only these providers translate it; for
 /// everyone else the key is stripped before the request is built, because
-/// openai/groq/perplexity/together forward the message dicts to their API
+/// openai/groq/perplexity forward the message dicts to their API
 /// verbatim and an unknown key there is a 400.
 pub const META_KEY: &str = "provider_meta";
-pub const META_PROVIDERS: [&str; 2] = ["openrouter", "google"];
+pub const META_PROVIDERS: [&str; 4] = ["openrouter", "google", "inco", "together"];
 
 /// The dedicated notes tools: `reasoning` (quality mode), `agent_memory`
 /// (the same notes on Claude) and `memory` (fast mode). The parser and the

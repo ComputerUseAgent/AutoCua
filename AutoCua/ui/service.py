@@ -917,6 +917,10 @@ def get_llm_providers():
             hcompany_models = importlib.import_module(f"{base}.hcompany.view").MODEL_MAPPINGS
         except ModuleNotFoundError:
             hcompany_models = None
+        try:
+            inco_models = importlib.import_module(f"{base}.inco.view").MODEL_MAPPINGS
+        except ModuleNotFoundError:
+            inco_models = None
         # Ollama lists the models pulled on this machine (listed_models asks
         # it), so any failure there, not only a missing module, must drop
         # just this provider.
@@ -950,6 +954,8 @@ def get_llm_providers():
             providers.append({'id': 'aws', 'name': 'aws', 'models': format_models(aws_models)})
         if hcompany_models:
             providers.append({'id': 'hcompany', 'name': 'hcompany', 'models': format_models(hcompany_models)})
+        if inco_models:
+            providers.append({'id': 'inco', 'name': 'inco', 'models': format_models(inco_models)})
         if ollama_models:
             providers.append({'id': 'ollama', 'name': 'ollama', 'models': format_models(ollama_models)})
         # The Thinking button's levels for each model, lowest first
@@ -981,6 +987,7 @@ PROVIDER_KEY_MAP = {
     'requesty': 'REQUESTY_API_KEY',
     'aws': 'AWS_API_KEY',
     'hcompany': 'HCOMPANY_API_KEY',
+    'inco': 'INCO_API_KEY',
 }
 
 # Providers that run without a key (a model on this machine), so the app

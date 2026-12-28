@@ -2095,7 +2095,7 @@ pub mod vault {
 /// every agent sends its requests through, its provider builder and its
 /// tool-call parser; the Responses endpoint the providers share
 /// (AutoCua/llm_provider/responses.rs); and the providers anthropic, aws
-/// (Amazon Bedrock), cerebras, google, groq, hcompany, ollama, openai,
+/// (Amazon Bedrock), cerebras, google, groq, hcompany, inco, ollama, openai,
 /// openrouter, perplexity, requesty and together, each in its own folder
 /// (AutoCua/llm_provider/<provider>: view.rs, service.rs). The other
 /// providers stay Python. llm_provider/__init__.py
@@ -2148,6 +2148,12 @@ pub mod llm_provider {
         pub mod service;
         pub mod view;
     }
+    /// The Inco provider: its models' table (view.rs) and the provider class
+    /// that sends the requests (service.rs).
+    pub mod inco {
+        pub mod service;
+        pub mod view;
+    }
     /// The Ollama provider: its models' table (view.rs) and the provider
     /// class that sends the requests (service.rs).
     pub mod ollama {
@@ -2195,7 +2201,7 @@ pub mod llm_provider {
     /// Python has always known them by: AutoCua.llm_provider.llm_manager,
     /// AutoCua.llm_provider.responses and
     /// AutoCua.llm_provider.<provider>.view / .service for anthropic, aws,
-    /// cerebras, google, groq, hcompany, ollama, openai, openrouter,
+    /// cerebras, google, groq, hcompany, inco, ollama, openai, openrouter,
     /// perplexity, requesty and together.
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         let py = m.py();
@@ -2260,6 +2266,15 @@ pub mod llm_provider {
         modules.set_item(format!("{NATIVE}.hcompany"), &package)?;
         modules.set_item(format!("{NATIVE}.hcompany.view"), &view)?;
         modules.set_item(format!("{NATIVE}.hcompany.service"), &service)?;
+        let view = crate::system_part::python_module(py, "llm_provider", "inco.view", inco::view::register)?;
+        let service = crate::system_part::python_module(py, "llm_provider", "inco.service", inco::service::register)?;
+        let package = PyModule::new(py, &format!("{NATIVE}.inco"))?;
+        package.add("view", &view)?;
+        package.add("service", &service)?;
+        m.add("inco", &package)?;
+        modules.set_item(format!("{NATIVE}.inco"), &package)?;
+        modules.set_item(format!("{NATIVE}.inco.view"), &view)?;
+        modules.set_item(format!("{NATIVE}.inco.service"), &service)?;
         let view = crate::system_part::python_module(py, "llm_provider", "ollama.view", ollama::view::register)?;
         let service = crate::system_part::python_module(py, "llm_provider", "ollama.service", ollama::service::register)?;
         let package = PyModule::new(py, &format!("{NATIVE}.ollama"))?;

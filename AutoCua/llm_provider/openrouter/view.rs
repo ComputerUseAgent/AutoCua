@@ -94,24 +94,12 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
-    // The plain route, not `google/gemini-4-argon:batch`: the half-price
+    // Carbon and Hydrogen publish low/medium/high (no `minimal`), probed
+    // 2026-11-14. The plain routes, not the `:batch` ones: the half-price
     // `:batch` twins are refused on chat/completions and on Responses alike
     // (404 "cannot be used with the chat/completions endpoint", probed
     // 2026-11-04). OpenRouter runs them only as batch jobs, and a live step
     // cannot wait for one.
-    ("gemini-4-argon", &[
-        ("api_name", Text("google/gemini-4-argon")),
-        ("vision", Flag(true)),
-        ("display_name", Text("Gemini 4 Argon")),
-        ("max_tokens", Number(32768)),
-        // Probed 2026-11-04 with the real driver and coder prompts: `low`
-        // batches the notes call with the actions and reads its tool results
-        // on the next turn. About ten seconds a call.
-        ("effort", Text("low")),
-        ("coder_effort", Text("medium")),
-    ]),
-    // Carbon and Hydrogen publish low/medium/high (no `minimal`), probed
-    // 2026-11-14. Plain routes, not `:batch`, as for Argon.
     ("gemini-4-carbon", &[
         ("api_name", Text("google/gemini-4-carbon")),
         ("vision", Flag(true)),
@@ -196,7 +184,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
     ]),
     // GPT-6.1 Terra behaves like the GPT-6 entries (probed 2026-11-04): on
     // chat/completions it gave the notes call alone three turns in a row. The
-    // plain route: its `:batch` twin is refused (see gemini-4-argon).
+    // plain route: its `:batch` twin is refused (see gemini-4-carbon).
     ("gpt-6.1-terra", &[
         ("api_name", Text("openai/gpt-6.1-terra")),
         ("async_tools", Flag(true)),

@@ -37,7 +37,7 @@ run_agent(
 | Argument | What it is |
 |---|---|
 | `mode` | Which agent runs: `"computer use"` drives this desktop (Windows, macOS or Linux, detected automatically), `"computer use, daisy chain"` does the same and can also hand work to the phone sub-agents when a phone is connected (Android everywhere, iPhone on macOS; plain `"computer use"` lists them offline), `"coder"` runs the coding agent straight in your terminal, `"browser"` drives Chrome, `"mobile use, ios"` drives an iPhone/iPad or an iOS Simulator, `"mobile use, android"` an Android emulator or your Android phone. Case, underscores and commas don't matter; hyphens do: `"computer-use"` raises `ValueError`. |
-| `provider` | `"openrouter"`, `"groq"`, `"openai"`, `"anthropic"`, `"google"`, `"perplexity"`, `"together"`, `"cerebras"`, `"requesty"`, `"aws"`, `"hcompany"` or `"ollama"`. The key comes from `<PROVIDER>_API_KEY` in the environment or `.env` (e.g. `OPENROUTER_API_KEY`, or `AWS_API_KEY` for a Bedrock API key), or from `api_key=` (Part 9). Google's `-vertex` models take no key: they use `VERTEX_PROJECT_ID` / `VERTEX_LOCATION` and your Google Cloud credentials. `"ollama"` takes none either: it runs a model on this machine (Part 5). |
+| `provider` | `"openrouter"`, `"groq"`, `"openai"`, `"anthropic"`, `"google"`, `"perplexity"`, `"together"`, `"cerebras"`, `"requesty"`, `"aws"`, `"hcompany"`, `"inco"` or `"ollama"`. The key comes from `<PROVIDER>_API_KEY` in the environment or `.env` (e.g. `OPENROUTER_API_KEY`, or `AWS_API_KEY` for a Bedrock API key), or from `api_key=` (Part 9). Google's `-vertex` models take no key: they use `VERTEX_PROJECT_ID` / `VERTEX_LOCATION` and your Google Cloud credentials. `"ollama"` takes none either: it runs a model on this machine (Part 5). |
 | `model` | A model name from [model_list.txt](model_list.txt), copied exactly. It isn't checked up front: an unknown name is sent to the provider as-is and fails at the first request. |
 | `task` | What the agent should do. |
 
@@ -170,7 +170,7 @@ run_agent(
 ```
 
 Use it when something else already owns `9222`. Avoid `9333`: that is the
-headless browser behind the `web` tool on Together, Cerebras, Requesty, AWS, H Company and Ollama (Part 5). A
+headless browser behind the `web` tool on Together, Cerebras, Requesty, AWS, H Company, Inco and Ollama (Part 5). A
 parallel run (Part 2) launches its one shared Chrome on this port too.
 
 ## Chrome profile (`browser_profile`)
@@ -595,9 +595,9 @@ Settings → API Keys is used too, after `.env`.
 
 | `model=` | Together model id |
 |---|---|
-| `inkling` | `thinkingmachines/Inkling` |
+| `deepseek-v4.1-flash-1214` | `deepseek-ai/DeepSeek-V4.1-Flash-1214` |
+| `glm-5.3-flash` | `zai-org/GLM-5.3-Flash` |
 | `muse-glimmer-30b` | `meta-models/Muse-Glimmer-30B` |
-| `minimax-m3` | `MiniMaxAI/MiniMax-M3` |
 
 ## How the `web` tool works on Together
 
@@ -635,7 +635,7 @@ saved in the app's Settings → API Keys is used too, after `.env`.
 | `qwen-3.8-27b` | `qwen-3.8-27b` |
 
 Every request sends `temperature` 1, `top_p` 0.95, `seed` 42 and `max_completion_tokens` 32768 (10000 for the memory-compression handoff).
-`reasoning_effort` is `high` for the coder and its minions and `low` for every other agent.
+`reasoning_effort` is `low`, for the coder too, unless you pick another level (`off`, `medium` or `high`).
 
 ## Requesty (`provider="requesty"`)
 
@@ -651,11 +651,14 @@ after `.env`.
 | `claude-sonnet-5.6` | `anthropic/claude-sonnet-5-6` |
 | `claude-haiku-5.5` | `anthropic/claude-haiku-5-5` |
 | `gemini-3.6-flash` | `google/gemini-3.6-flash` |
-| `gemini-4-argon` | `vertex/gemini-4-argon` |
+| `gemini-4-carbon` | `vertex/gemini-4-carbon` |
+| `gemini-4-hydrogen` | `vertex/gemini-4-hydrogen` |
+| `gemini-4-neon` | `vertex/gemini-4-neon` |
+| `gemini-4-helium` | `vertex/gemini-helium` |
 | `gpt-6.3-astra` | `openai/gpt-6.3-astra` |
 | `grok-4.7` | `xai/grok-4.7` |
 | `particle-1` | `particle/particle-1` |
-| `minimax-m3.1-flash` | `minimaxi/minimax-m3.1-flash` |
+| `minimax-m3.1-flash` | `fireworks/minimax-m3.1-flash` |
 | `deepseek-v4.1-flash-1017` | `deepseek/deepseek-v4.1-flash-1017` |
 
 Any other id from https://router.requesty.ai/v1/models can be passed as `model=` and is sent as is.
@@ -725,6 +728,30 @@ example `45000`) in the environment makes compression start earlier for computer
 agents and most browser and coder steps. It does not reach the browser agent's scrape mode or the
 coder's sub-agents, which never compress: long scrapes and long coding tasks need a Holo4 model.
 
+## Inco (`provider="inco"`)
+
+[Inco](https://inco.ai) serves a few open models through an OpenAI-compatible endpoint
+(`https://api.inco.ai/v1`). AutoCua has the quick version of DeepSeek's newest model there, with
+native tool calling and image input on every platform. Inco has no web search of its own, so the
+`web` tool also goes to the headless browser agent described above. Set `INCO_API_KEY` in `.env`
+for a terminal run (keys at https://platform.inco.ai/keys); a key saved in the app's Settings →
+API Keys is used too, after `.env`.
+
+| `model=` | Inco model id | Account | Context |
+|---|---|---|---|
+| `deepseek-v4.1-flash:fast` | `deepseek-v4.1-flash:fast` | paid | 1,048,576 |
+
+Inco is prepaid. Per million tokens this model costs $0.60 in, $0.012 for input it has read before
+and $2.40 out (December 2026). With no credit left it answers `402 credit_balance_exhausted` until
+you add some at https://platform.inco.ai/billing.
+
+Thinking is `low` unless you pick another level (`off`, `low`, `high` or `max`). While the model
+thinks it decides by itself when to call a tool, because DeepSeek refuses a forced call then, and
+what it thought is sent back with every later step, as DeepSeek asks. With thinking off, every step
+has to be a tool call. Every request sends `max_tokens` 65536 (10000 for the memory-compression
+handoff) and no sampling parameter. Over Inco's rate limit the API answers `429` with the seconds
+to wait: the request waits that long, a minute at most, and is sent again, up to three times.
+
 ## Ollama (`provider="ollama"`)
 
 A model running on your own machine through [Ollama](https://ollama.com): no API key and nothing
@@ -734,11 +761,13 @@ billed per call. Start the Ollama app (or `ollama serve`), pull a model, and pas
 URL) to use an Ollama elsewhere, and `OLLAMA_API_KEY` only if that one sits behind a key. It has
 no native web search, so its `web` tool also goes to the headless browser agent described above.
 
-| `model=` | thinking | coder |
+| `model=` | thinking, for the coder too | levels you can pick |
 |---|---|---|
-| `qwen3.8:27b` | off (`none`) | `medium` |
-| `qwen3.6:35b-a3b-nvfp4` | off (`none`) | `medium` |
-| `ornith-1.5:35b` | off (`none`) | `medium` |
+| `qwen3.8:27b` | `low` | `off`, `low`, `medium`, `xhigh` |
+| `qwen3.6:35b-a3b-nvfp4` | `on` | `off`, `on` |
+| `ornith-1.5:35b` | `on` | `off`, `on` |
+| `qwen4:35b-a3b` | `low` | `off`, `low`, `high`, `xhigh` |
+| `qwen4:35b-a3b-dflash2-nvfp4` | `low` | `off`, `low`, `high`, `xhigh` |
 
 `qwen3.6:35b-a3b-nvfp4` and `ornith-1.5:35b` are mixtures of experts (about 3B of their 35-36B
 parameters active per token) and read a prompt about four times as fast as `qwen3.8:27b`: on an
@@ -2477,11 +2506,11 @@ Swap the model by editing two strings. Nothing else changes.
 ```python
 run_agent(..., provider="anthropic",  model="claude-sonnet-5.6")
 run_agent(..., provider="openrouter", model="gemini-3.8-flash")
-run_agent(..., provider="google",     model="gemini-4-argon")
+run_agent(..., provider="google",     model="gemini-4-helium")
 run_agent(..., provider="openai",     model="gpt-6.3-astra")
 ```
 
-Twelve providers, all supported on every surface.
+Thirteen providers, all supported on every surface.
 
 | Provider | Desktop, macOS | Desktop, Windows | Browser | iOS | Android |
 |---|:--:|:--:|:--:|:--:|:--:|
@@ -2491,6 +2520,7 @@ Twelve providers, all supported on every surface.
 | Google, including Vertex | yes | yes | yes | yes | yes |
 | Groq | yes | yes | yes | yes | yes |
 | H Company | yes | yes | yes | yes | yes |
+| Inco | yes | yes | yes | yes | yes |
 | Ollama, on your own machine | yes | yes | yes | yes | yes |
 | OpenAI | yes | yes | yes | yes | yes |
 | OpenRouter | yes | yes | yes | yes | yes |
@@ -2498,7 +2528,7 @@ Twelve providers, all supported on every surface.
 | Requesty | yes | yes | yes | yes | yes |
 | Together AI | yes | yes | yes | yes | yes |
 
-77 model names are listed in **[model_list.txt](https://github.com/ComputerUseAgent/AutoCua/blob/main/model_list.txt)**. Copy them exactly. A name
+98 model names are listed in **[model_list.txt](https://github.com/ComputerUseAgent/AutoCua/blob/main/model_list.txt)**. Copy them exactly. A name
 that is not on the list gets no validation. It is forwarded verbatim and comes back as a 404.
 
 Ollama runs the model on your own machine, with no key and nothing billed per call: start the
@@ -2519,7 +2549,7 @@ search tool, Gemini grounding, Groq's compound model, OpenRouter's Exa plugin ru
 chosen model, and Perplexity Sonar. It is one shared Rust tool, in `AutoCua/web`, used by every
 agent: computer use on macOS, Windows and Linux, the iPhone and Android agents, and the coder.
 
-> Together AI, Cerebras, Requesty, AWS Bedrock, H Company and Ollama have no native web search. Under any of them the `web` tool hands the query to the
+> Together AI, Cerebras, Requesty, AWS Bedrock, H Company, Inco and Ollama have no native web search. Under any of them the `web` tool hands the query to the
 > browser agent running headless on its own dedicated port and profile, capped at 15 minutes,
 > and returns its report. Expect that step to take minutes rather than seconds.
 > Set the key of a search service in `.env` or Settings to send those `web` calls there instead: [SpecStream](https://specstream.ai) (`SPECSTREAM_API_KEY`), [Sofya](https://sofya.co) (`SOFYA_API_KEY`) or [SearchApi](https://www.searchapi.io) (`SEARCHAPI_API_KEY`). With several keys set, the first one in this order is used.

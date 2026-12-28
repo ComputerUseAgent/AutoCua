@@ -186,12 +186,12 @@ Pick one in the app, or name it in `autocua.py`:
 | | `provider` | `model`, for example |
 |---|---|---|
 | OpenRouter | `"openrouter"` | `"gemini-3.8-flash"` |
-| Google | `"google"` | `"gemini-4-argon"` |
+| Google | `"google"` | `"gemini-4-helium"` |
 | OpenAI | `"openai"` | `"gpt-6.3-astra"` |
 | Anthropic | `"anthropic"` | `"claude-opus-5.6"` |
 
-Also Perplexity, AWS Bedrock, Requesty, Together AI, Cerebras, Groq and H Company, or a model on your
-own computer with Ollama. Every name: **[model_list.txt](https://github.com/ComputerUseAgent/AutoCua/blob/main/model_list.txt)**.
+Also Perplexity, AWS Bedrock, Requesty, Together AI, Cerebras, Groq, H Company and Inco, or a model on
+your own computer with Ollama. Every name: **[model_list.txt](https://github.com/ComputerUseAgent/AutoCua/blob/main/model_list.txt)**.
 
 ---
 
