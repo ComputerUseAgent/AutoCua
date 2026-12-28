@@ -2024,7 +2024,7 @@ impl AgentService {
         if actions_val.is_empty() && rejects.is_empty() {
             // REPAIR, not exit: a message with NO tool calls is always a
             // dropped-calls mistake. Keep the turn, answer it with a
-            // corrective result turn, and let the model continue.
+            // reminder, and let the model continue.
             *json_fail_count += 1;
             if !resp_text.is_empty() {
                 println!(
@@ -2044,10 +2044,9 @@ impl AgentService {
                 self.save_conversation_files(py, messages, &resp_text, image_sent, *step_number);
                 am.append(&normalized)?;
                 self.tie_image_text(am, &[])?;
-                tr.append(format!(
-                    "<tool_response>\n{}\n</tool_response>",
-                    view::dumps_pretty(&json!({"message": "no tool called"}))
-                ))?;
+                // No tool ran, so this is no tool result: a reminder to send
+                // the text again in the right tool.
+                tr.append(crate::no_tool_reminder("done"))?;
                 *is_first_iteration = false;
                 return Ok(Flow::Continue);
             }

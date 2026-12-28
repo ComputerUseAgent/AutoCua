@@ -1799,8 +1799,8 @@ impl AgentService {
             // so a message with NO tool calls is always a dropped-calls
             // mistake - the model narrated its move instead of making it.
             // Keep the turn so the reasoning isn't lost, answer it with a
-            // corrective result turn, and let the model continue. The strike
-            // counter still bounds a model that keeps talking without acting.
+            // reminder, and let the model continue. The strike counter still
+            // bounds a model that keeps talking without acting.
             *json_fail_count += 1;
             if !resp_text.is_empty() {
                 println!("message had no tool calls - asking the model to act ({}/3)", json_fail_count);
@@ -1814,13 +1814,9 @@ impl AgentService {
                 self.save_conversation_files(py, messages, &resp_text, image_sent, *step_number);
                 am.append(&normalized)?;
                 self.tie_image_text(am, &[])?;
-                // Feedback in the SAME envelope every real result uses: the
-                // environment reporting "nothing ran", not an instruction
-                // breaking the loop's rhythm.
-                tr.append(format!(
-                    "<tool_response>\n{}\n</tool_response>",
-                    view::dumps_pretty(&json!({"message": "no tool called"}))
-                ))?;
+                // No tool ran, so this is no tool result: a reminder to send
+                // the text again in the right tool.
+                tr.append(crate::no_tool_reminder("done"))?;
                 *is_first_iteration = false;
                 return Ok(Flow::Continue);
             }

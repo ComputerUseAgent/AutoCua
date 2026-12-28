@@ -1030,8 +1030,8 @@ impl OllamaProvider {
             // turn is never a valid step. Canonical rationale: see
             // openrouter/service.py. Ollama takes the field but does not
             // enforce it: a model can still answer in text, which the
-            // agents' loops answer with a "no tool called" nudge (and stop
-            // after three in a row).
+            // agents' loops answer with a reminder (and stop after three
+            // in a row).
             // data["tool_choice"] = entry_value(self.model_info, "tool_choice", self.cli_agent) or "required"
             let entry_value = g(py, "entry_value")?;
             let picked = entry_value.call1((attr(me, "model_info")?, "tool_choice", attr(me, "cli_agent")?))?;

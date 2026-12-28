@@ -18,7 +18,7 @@
 //! (every probe turn). The action tools carry only their own fields. tool_choice is
 //! forced (required / {"type": "any"} / mode="ANY") except for a Claude model
 //! that thinks, which runs on auto (a forced call skips its thinking); a
-//! text-only step from it gets the "no tool called" nudge.
+//! text-only step from it gets a reminder to call the right tool.
 //!
 //! One prompt and one tool list for every model: there is no Claude variant.
 //!

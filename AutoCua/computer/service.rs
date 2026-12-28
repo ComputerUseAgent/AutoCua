@@ -2771,9 +2771,9 @@ fn ask<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>
         // REPAIR, not exit: `done` is an explicit dedicated final call, so a
         // message with NO tool calls is always a dropped-calls mistake: the
         // model narrated its move instead of making it. Keep the turn so the
-        // reasoning isn't lost, answer it with a corrective result turn, and
-        // let the model continue. The strike counter still bounds a model
-        // that keeps talking without acting.
+        // reasoning isn't lost, answer it with a reminder, and let the model
+        // continue. The strike counter still bounds a model that keeps
+        // talking without acting.
         run.json_fail_count += 1;
         if reply.resp_text.is_truthy()? {
             say_text(
@@ -2791,12 +2791,9 @@ fn ask<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>
             save_conversation(me, &step.messages, &reply.resp_text, &image_sent, &step_number)?;
             run.assistant_messages.call_method1("append", (&run.normalized,))?;
             tie_image_text(me, run, PyList::empty(py).as_any())?;
-            // Feedback in the SAME envelope every real result uses: the
-            // environment reporting "nothing ran", not an instruction
-            // breaking the loop's rhythm.
-            let append = run.tool_responses.getattr("append")?;
-            let nothing = dumps_pretty(py, || dict_of(py, &[("message", &txt(py, "no tool called"))]))?;
-            append.call1((txt(py, "<tool_response>\n").add(nothing)?.add("\n</tool_response>")?,))?;
+            // No tool ran, so this is no tool result: a reminder to send the
+            // text again in the right tool.
+            run.tool_responses.call_method1("append", (crate::no_tool_reminder("done"),))?;
             run.is_first_iteration = false;
             return Ok(Flow::Next);
         }

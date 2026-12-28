@@ -459,8 +459,8 @@ impl TogetherProvider {
             {
                 // Retry once with "auto". Remember it ONLY if that works — an
                 // unrelated 400 falls through and raises with its own body.
-                // The agent loop repairs the odd text-only turn ("no tool
-                // called"), so "auto" degrades gracefully.
+                // The agent loop answers the odd text-only turn with a
+                // reminder, so "auto" degrades gracefully.
                 data.set_item("tool_choice", "auto")?;
                 let retry = post()?;
                 if retry.getattr("ok")?.is_truthy()? {

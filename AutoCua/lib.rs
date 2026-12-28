@@ -41,6 +41,22 @@ pub fn native_dir(py: Python<'_>) -> PyResult<&'static PathBuf> {
     Ok(DIR.get_or_init(|| dir))
 }
 
+/// What an agent's loop answers when the model wrote plain text and called
+/// no tool: a model that cannot be forced to call one does that at times.
+/// It is a reminder and not a tool result, because no tool ran. `finish` is
+/// the tool that ends a run of that agent. The `<reminder` tag is in the
+/// agents' BARE_SLOT_PREFIXES, so it goes to the model as it stands here.
+pub fn no_tool_reminder(finish: &str) -> String {
+    format!(
+        "<reminder>\n\
+         You replied with plain text and called no tool. Nothing ran, and plain text does not count as your answer.\n\
+         Choose the correct tool and call it now:\n\
+         - The task is not finished: call the tool for your next action.\n\
+         - The text above was your answer or your final result: call `{finish}` with that text.\n\
+         </reminder>"
+    )
+}
+
 /// The browser agent (AutoCua/browser): the agent, the browser session, the
 /// page scanner and the tools. AutoCua.agent_native.browser for Python.
 pub mod browser {

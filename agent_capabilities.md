@@ -745,12 +745,11 @@ Inco is prepaid. Per million tokens this model costs $0.60 in, $0.012 for input 
 and $2.40 out (December 2026). With no credit left it answers `402 credit_balance_exhausted` until
 you add some at https://platform.inco.ai/billing.
 
-Thinking is `low` unless you pick another level (`off`, `low`, `high` or `max`). While the model
-thinks it decides by itself when to call a tool, because DeepSeek refuses a forced call then, and
-what it thought is sent back with every later step, as DeepSeek asks. With thinking off, every step
-has to be a tool call. Every request sends `max_tokens` 65536 (10000 for the memory-compression
-handoff) and no sampling parameter. Over Inco's rate limit the API answers `429` with the seconds
-to wait: the request waits that long, a minute at most, and is sent again, up to three times.
+Thinking is `low` unless you pick another level (`off`, `low`, `high` or `max`). Every step has to
+be a tool call, also while the model thinks, and what it thought is sent back with every later step,
+as DeepSeek asks. Every request sends `max_tokens` 65536 (10000 for the memory-compression handoff)
+and no sampling parameter. Over Inco's rate limit the API answers `429` with the seconds to wait:
+the request waits that long, a minute at most, and is sent again, up to three times.
 
 ## Ollama (`provider="ollama"`)
 
@@ -794,7 +793,7 @@ tokens). Each call may therefore take up to 15 minutes instead of the usual 3. O
 call at a time and keeps one prompt read: two agents on it at once (the coder's subagents, a
 parallel run, the `web` tool's browser agent) wait for each other, and each makes the other read
 its whole prompt again. Ollama takes `tool_choice` `required` without enforcing it, so a model can
-answer in text; the agents answer that with a "no tool called" nudge to act, and stop after three
+answer in text; the agents answer that with a reminder to use the right tool, and stop after three
 in a row.
 
 A run's prompt grows until memory compression starts at 110k tokens, so the model's context window

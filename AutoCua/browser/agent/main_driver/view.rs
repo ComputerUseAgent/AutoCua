@@ -192,11 +192,13 @@ pub fn encode_step(text: &str, calls: &Value, meta: Option<&Value>) -> String {
 }
 
 /// Slot strings that must replay BARE (not re-wrapped): run-boundary request
-/// markers, already-wrapped legacy results, and the compression note.
+/// markers, already-wrapped legacy results, the compression note, and the
+/// reminder after a turn with no tool call.
 const BARE_SLOT_PREFIXES: &[&str] = &[
     "<updated_user_request",
     "<tool_response",
     "<history_compressed",
+    "<reminder",
 ];
 
 /// Persisted results -> the `role: "tool"` messages for one step. A legacy
@@ -609,7 +611,7 @@ pub fn compression_dump(
                 out.push(String::new());
                 out.push("--- USER ---".to_string());
                 out.push(tr.clone());
-            } else if trimmed.starts_with("<tool_response") {
+            } else if trimmed.starts_with("<tool_response") || trimmed.starts_with("<reminder") {
                 out.push(String::new());
                 out.push("--- USER ---".to_string());
                 out.push(tr.clone());

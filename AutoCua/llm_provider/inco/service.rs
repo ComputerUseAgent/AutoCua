@@ -12,7 +12,8 @@
 //! Thinking Mode, Create Chat Completion), read 2026-12-28:
 //! - what the model thought comes back as `reasoning_content`, and with tools
 //!   it goes back on its own turn in every later request (with_thoughts);
-//! - a tool call is forced only while the model does not think (send_request);
+//! - every turn is made to call a tool, also while the model thinks: DeepSeek's
+//!   own API refuses that, Inco takes it (send_request);
 //! - a 429 that says how long to wait is waited out and asked again;
 //! - no sampling field is sent: DeepSeek has none while it thinks, and Inco
 //!   refuses a field that a model cannot honour.
@@ -122,10 +123,12 @@ impl IncoProvider {
         }
         if with_tools {
             data.set_item("tools", tools)?;
-            // Every turn must call a tool, but DeepSeek answers 400 to
-            // "required" while it thinks. The loops ask again when a turn
-            // comes without a call.
-            data.set_item("tool_choice", if thinks { "auto" } else { "required" })?;
+            // Every turn must call a tool, also while the model thinks.
+            // DeepSeek's own API answers 400 to that, Inco takes it: asked
+            // something by the user, it gave plain text and no tool with
+            // "auto", 4 times of 4, and called `done` with "required", 4 of 4
+            // (2026-12-28).
+            data.set_item("tool_choice", "required")?;
         }
 
         let request = PyDict::new(py);
