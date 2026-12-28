@@ -1,0 +1,72 @@
+"""Exercise the public provider builder without any external requests."""
+
+import os
+import unittest
+from unittest.mock import Mock, patch
+
+from AutoCua.llm_provider import llm_manager
+
+
+class ProviderSetupTest(unittest.TestCase):
+    def test_missing_key_does_not_probe(self):
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("AutoCua.read_env", return_value={}),
+            patch.object(llm_manager, "_ensure_tls_works") as probe,
+        ):
+            for provider in ("openai", "requesty", "groq"):
+                with self.subTest(provider=provider):
+                    with self.assertRaisesRegex(ValueError, "API key not provided"):
+                        llm_manager.build_provider(provider, "model", {})
+                    probe.assert_not_called()
+
+    def test_configured_provider_probes_before_session_creation(self):
+        calls = Mock()
+        with (
+            patch.object(llm_manager, "_ensure_tls_works", calls.probe),
+            patch("requests.Session", calls.session),
+        ):
+            provider = llm_manager.build_provider(
+                "requesty", "model", {}, api_key="test"
+            )
+        self.assertEqual(provider.api_key, "test")
+        self.assertEqual([c[0] for c in calls.mock_calls], ["probe", "session"])
+        calls.probe.assert_called_once_with("requesty", "model")
+
+    def test_windows_probe_stops_before_construction_on_failure(self):
+        from AutoCua import llm_provider
+
+        with (
+            patch.object(llm_provider, "sys", platform="win32"),
+            patch.object(llm_provider, "_TLS_PROBED", set()),
+            patch.object(
+                llm_provider,
+                "_probe_tls",
+                side_effect=llm_provider.TLSError("untrusted"),
+            ) as probe,
+            patch.object(llm_manager, "_provider_class") as provider_class,
+            patch.dict(os.environ, {}, clear=True),
+            patch("AutoCua.read_env", return_value={}),
+        ):
+            with self.assertRaisesRegex(ValueError, "API key not provided"):
+                llm_manager.build_provider("requesty", "model", {})
+            probe.assert_not_called()
+            with self.assertRaises(llm_provider.TLSError):
+                llm_manager.build_provider("requesty", "model", {}, api_key="test")
+            probe.assert_called_once_with("https://router.requesty.ai/")
+            provider_class.assert_not_called()
+
+    def test_vertex_and_local_model_still_allow_keyless_setup(self):
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("AutoCua.read_env", return_value={}),
+            patch.object(llm_manager, "_ensure_tls_works") as probe,
+            patch.object(llm_manager, "_provider_class") as provider_class,
+            patch.object(llm_manager, "_model_info_getter") as lookup,
+        ):
+            lookup.return_value.return_value = {"vertex": True}
+            for provider, model in (("google", "model-vertex"), ("ollama", "local")):
+                with self.subTest(provider=provider):
+                    built = llm_manager.build_provider(provider, model, {})
+                    self.assertIs(built, provider_class.return_value.return_value)
+                    probe.assert_called_with(provider, model)
