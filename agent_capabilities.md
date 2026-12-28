@@ -1690,10 +1690,10 @@ both.
    with a 20x20 grid of sample points. Anything under 1 percent visible is thrown away, so the
    model is never handed a number that sits behind another window.
 5. **Draw the numbers.** The capture is downscaled first to fit inside 720p (1280 x 720,
-   aspect kept, never upscaled), then 13 px magenta labels with a 2 px black rim are stamped on
-   from cached tiles, and the frame is encoded as a **4:4:4 JPEG at quality 85**. That chroma
-   choice is deliberate. Default subsampling smears thin magenta digits into mush, and this is a
-   tenth of PNG's bytes.
+   aspect kept, never upscaled), then 9 px magenta labels with a 1 px black rim are stamped on
+   from cached tiles, each inside its box at the top left, and the frame is encoded as a
+   **4:4:4 JPEG at quality 85**. That chroma choice is deliberate. Default subsampling smears
+   thin magenta digits into mush, and this is a tenth of PNG's bytes.
 
 ### Windows
 

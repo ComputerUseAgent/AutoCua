@@ -120,8 +120,11 @@ LLM_IMAGE_MEDIA_TYPE = "image/jpeg"
 # Index-label styling, in delivered pixels (labels are drawn AFTER the downscale).
 # The stroke is a rim hugging the glyphs, NOT a filled chip — the UI underneath
 # stays visible, and it supplies the luma contrast magenta lacks on its own.
-LABEL_FONT_SIZE = 13
-LABEL_STROKE = 2
+# Both follow the delivered image's resolution: 13 and 2 at 1080p, 9 and 1 at
+# 720p. A label that stays larger reaches into the next line of a dense text,
+# and the model takes the number for that line.
+LABEL_FONT_SIZE = round(13 * LLM_IMAGE_SHORT_EDGE / 1080)
+LABEL_STROKE = max(1, round(2 * LLM_IMAGE_SHORT_EDGE / 1080))
 LABEL_STROKE_COLOR = (0, 0, 0)
 
 # The plain screenshot mirrored to the frontend is a human-facing preview, not
@@ -2029,7 +2032,6 @@ def _xml_escape(text):
 # ========== ANNOTATION FONT (cached) ==========
 
 _ANNOTATE_FONT = None  # cached (font, stroke_width) — TTF parsing is per-scan waste
-_label_heights = {}    # len(label) -> rendered height, so measuring is done once
 _label_tiles = {}      # label -> pre-rendered RGBA tile (see _label_tile)
 _label_inks = {}       # label -> ink bbox inside its tile, for the edge clamp
 
@@ -2777,39 +2779,18 @@ class UIElementScanner:
 
             draw.rectangle(box, outline=BOX_COLOR, width=2)
 
+            # The number stands inside its box, in the top-left corner, against
+            # the outline (2 px): there the prompts tell the agent to look, for
+            # a line of text as for every other element.
             label = f"[{index}]"
-            if is_ocr:
-                # Only OCR labels need measuring (they sit ABOVE their box).
-                # textbbox() rasterises the string to measure it, so calling it
-                # per element doubled the glyph-rendering cost of the whole
-                # annotation pass. Height depends only on digit count, so one
-                # measurement per label length serves every label.
-                text_height = _label_heights.get(len(label))
-                if text_height is None:
-                    if font:
-                        bbox = draw.textbbox((0, 0), label, font=font,
-                                             stroke_width=stroke_w)
-                        text_height = bbox[3] - bbox[1]
-                    else:
-                        text_height = 15
-                    _label_heights[len(label)] = text_height
-                # OCR: position label above the box (text usually fills the box)
-                text_x = box[0]
-                text_y = box[1] - text_height - 2
-            else:
-                # Position label at top-left inside box
-                text_x = box[0] + 4
-                text_y = box[1] + 3
-
             tile = _label_tile(label, font, stroke_w)
-            # Keep the whole label on the canvas: PIL silently clips a paste
-            # past an edge, so a label near the right or bottom edge (or an
-            # OCR label above a box at the very top) would lose part of its
-            # number. Clamps the ink, not the tile, so a label that already
-            # fits never moves.
             ink_l, ink_t, ink_r, ink_b = _label_inks[label]
-            text_x = max(-ink_l, min(text_x, screenshot.width - ink_r))
-            text_y = max(-ink_t, min(text_y, screenshot.height - ink_b))
+            # Keep the whole label on the canvas: PIL silently clips a paste
+            # past an edge, so a label near the right or bottom edge would lose
+            # part of its number. Clamps the ink, not the tile, so a label that
+            # already fits never moves.
+            text_x = max(-ink_l, min(box[0] + 2 - ink_l, screenshot.width - ink_r))
+            text_y = max(-ink_t, min(box[1] + 2 - ink_t, screenshot.height - ink_b))
             screenshot.paste(tile, (text_x, text_y), tile)
 
     def _encode_annotation(self):
