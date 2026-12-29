@@ -44,7 +44,7 @@
 //!     NOTE_TOOLS: the notes tools' names.
 //!   crate::android::controller::view
 //!     ControllerView::new(py, provider, model, web_callback, shell_callback,
-//!       api_key, stop_event) -> PyResult<ControllerView>, Send + Sync (it is
+//!       tool_callback, api_key, stop_event) -> PyResult<ControllerView>, Send + Sync (it is
 //!       held by value in a frozen pyclass: a Mutex around whatever changes);
 //!     route_action(py, &Value) -> PyResult<Value>;
 //!     pub task_tracker.todo_file: PathBuf;
@@ -390,9 +390,9 @@ pub struct AgentService {
     text_callback: Option<Py<PyAny>>,
     /// The bottom "Tool response" chain animation. Signature:
     /// tool_callback(event: str, payload: dict|None); events: run_start |
-    /// turn{hasImage} | received{tools:[{name,clicks?}]} | run_end. The
-    /// per-turn tools come straight from the parsed action block (this
-    /// driver), so the controller needs no per-action plumbing.
+    /// turn{hasImage} | received{tools:[{name,clicks?}]} | running{index} |
+    /// run_end. The per-turn tools come straight from the parsed action block
+    /// (this driver); the controller sends `running` as each of them starts.
     tool_callback: Option<Py<PyAny>>,
     /// Memory bar: called after each LLM call with the provider's exact token
     /// usage (llm_manager.last_usage). The agent only forwards; accumulation +
@@ -823,6 +823,7 @@ impl AgentService {
             &llm_manager.get().model_short_name,
             web_callback,
             shell_callback,
+            tool_callback.as_ref().map(|cb| cb.clone_ref(py)),
             api_key_str.clone(),
             stop_event.as_ref().map(|e| e.clone_ref(py)),
         )?;

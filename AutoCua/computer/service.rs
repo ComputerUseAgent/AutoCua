@@ -683,8 +683,9 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
     // The callbacks: the agent's responses to the frontend, the globe and the
     // terminal animations, the CLI agent's output, the tool-flow chain
     // (tool_callback(event, payload); events: run_start | turn{hasImage} |
-    // received{tools:[{name,clicks?}]} | run_end) and the memory bar, called
-    // after each LLM call with the provider's exact token usage.
+    // received{tools:[{name,clicks?}]} | running{index} | run_end) and the
+    // memory bar, called after each LLM call with the provider's exact token
+    // usage.
     me.setattr("text_callback", &args.text_callback)?;
     me.setattr("web_callback", &args.web_callback)?;
     me.setattr("shell_callback", &args.shell_callback)?;
@@ -713,6 +714,8 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
     // Agent screen: the screen tools act on the agent's own desktop
     let control = me.getattr("control")?;
     me.getattr("controller")?.setattr("control", control)?;
+    // The tool line: the controller tells it each call as it starts (`running`)
+    me.getattr("controller")?.setattr("tool_callback", &args.tool_callback)?;
 
     // Initialize Domain Knowledge Service
     me.setattr("skills", g(py, "DomainKnowledgeService")?.call0()?)?;

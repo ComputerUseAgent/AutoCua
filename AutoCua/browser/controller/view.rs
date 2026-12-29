@@ -277,6 +277,8 @@ pub struct ControllerView {
     /// (row picked, text), or None once the run is stopped. None here: nobody
     /// can answer (a terminal run, a sub-agent), and the tools are not offered.
     ask: Option<Py<PyAny>>,
+    /// The app's tool line: hears each call as it starts (`starts`).
+    tool_callback: Option<Py<PyAny>>,
     pub controller_service: ControllerService,
     pub todo_tracker: todo_tracker::service::TodoTrackerService,
     pub scratchpad_service: scratchpad::service::ScratchpadService,
@@ -300,6 +302,7 @@ impl ControllerView {
         scanner: Arc<Mutex<ScannerInner>>,
         stop_event: Option<Py<PyAny>>,
         ask: Option<Py<PyAny>>,
+        tool_callback: Option<Py<PyAny>>,
     ) -> std::io::Result<Self> {
         let scratchpad_base = match session_id {
             Some(sid) => browser_dir.join("scratchpad").join(sid),
@@ -310,6 +313,7 @@ impl ControllerView {
             stop_event,
             single_tab,
             ask,
+            tool_callback,
             controller_service: ControllerService,
             todo_tracker: todo_tracker::service::TodoTrackerService::new(&scratchpad_base)?,
             scratchpad_service: scratchpad::service::ScratchpadService::new(&scratchpad_base)?,
@@ -332,6 +336,13 @@ impl ControllerView {
         match &self.stop_event {
             Some(ev) => ev.bind(py).call_method0("is_set")?.is_truthy(),
             None => Ok(false),
+        }
+    }
+
+    /// Call number `index` (from 0) of this step starts now: the tool line shows it.
+    fn starts(&self, py: Python<'_>, index: usize) {
+        if let Some(cb) = &self.tool_callback {
+            crate::call_starts(cb.bind(py), index);
         }
     }
 
@@ -383,6 +394,7 @@ impl ControllerView {
         };
 
         if actions.len() == 1 {
+            self.starts(py, 0);
             let (result, opened) = self.one(py, &actions[0])?;
             // A page frozen by the popup this action opened has nothing to settle.
             if !opened {
@@ -441,6 +453,7 @@ impl ControllerView {
                 }));
                 continue;
             }
+            self.starts(py, n - 1);
             if n > 1 {
                 self.follow(py, action, &watched, rode.take());
             }
@@ -1040,7 +1053,7 @@ pub fn _route_action_debug<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let browser_dir = crate::browser::browser_dir(py)?.clone();
     let inner = scanner.get().inner.clone();
-    let view = ControllerView::new(&browser_dir, None, false, inner.clone(), None, None)
+    let view = ControllerView::new(&browser_dir, None, false, inner.clone(), None, None, None)
         .map_err(|e| pyo3::exceptions::PyIOError::new_err(e.to_string()))?;
     let mapping = {
         let guard = inner

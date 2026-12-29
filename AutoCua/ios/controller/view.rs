@@ -1024,6 +1024,7 @@ fn route<'py>(slf: &Obj<'py>, action_data: &Obj<'py>, results: &Bound<'py, PyLis
 
         let action_type = get(&action_item, "type")?;
         let item = &action_item;
+        crate::call_starts(&slf.getattr("tool_callback")?, taken - 1);
 
         if let Some(reply) = guard(slf, &action_data, taken, item, &action_type, &mut typed, results)? {
             return Ok(reply);
@@ -1150,6 +1151,7 @@ impl ControllerView {
         slf.setattr("model", given(model))?;
         slf.setattr("web_callback", given(web_callback))?;
         slf.setattr("shell_callback", given(shell_callback))?;
+        slf.setattr("tool_callback", none(py))?; // the app's tool line hears each call as it starts; set by the agent
         slf.setattr("_stop_loading", false)?;
         slf.setattr("_pin_attempts", PyDict::new(py))?; // vault entry name -> PIN tries that may have been spent
         Ok(())

@@ -965,6 +965,7 @@ impl AgentService {
             scanner.get().inner.clone(),
             stop_event.as_ref().map(|e| e.clone_ref(py)),
             ask_callback,
+            tool_callback.as_ref().map(|cb| cb.clone_ref(py)),
         )
         .map_err(|e| PyIOError::new_err(e.to_string()))?;
 

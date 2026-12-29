@@ -283,6 +283,7 @@ class ControllerView:
         self.daisy_chain = False      # Daisy chain mode: the phone sub-agents are reachable; set by the main driver (off = This PC)
         self.speed = None             # The main agent's speed, so a browser agent runs the same way
         self.scan_on = True           # The `scan` tool's switch; the main driver reads it each step
+        self.tool_callback = None     # The app's tool line hears each call as it starts (_call_starts); set by the main driver
         self._control = 'full'        # The Agent screen or your own: the main driver sets `control`
         # ask_user's question to the person, with no options: they answer in their own words, and
         # app_exchange's Yes or No and then its Done (the one option "Done": no pop-up, the app is on
@@ -897,6 +898,14 @@ class ControllerView:
             idx += 1
             time.sleep(0.5)
     
+    def _call_starts(self, place: int):
+        """Tell the app's tool line that call number `place` (from 0) of this step starts now: it shows the one that runs."""
+        if self.tool_callback:
+            try:
+                self.tool_callback("running", {"index": place})
+            except Exception as e:
+                logger.error(f"tool_callback(running) failed: {e}")
+
     def _safe_cli_emit(self, event_type: str, *args):
         """Invoke self.cli_callback safely; never let a callback exception bubble up."""
         if self.cli_callback:
@@ -1567,6 +1576,8 @@ class ControllerView:
                             acting = False
                         results.append({"status": "skipped", "action": action_type, "message": skip_reason})
                         continue
+
+                self._call_starts(place - 1)
 
                 # One after another: the app has taken the tool before this one, and what this one works on is there
                 field = None

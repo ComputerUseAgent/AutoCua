@@ -57,6 +57,18 @@ pub fn no_tool_reminder(finish: &str) -> String {
     )
 }
 
+/// Tells the app's tool line that call number `index` (from 0) of this step
+/// starts now, so the line shows the call that runs (`running`,
+/// ui/container/tool_line/tool_line.js). `callback` is the agent's
+/// tool_callback, or None. A line that cannot be told never stops the call.
+pub fn call_starts(callback: &Bound<'_, PyAny>, index: usize) {
+    if callback.is_none() {
+        return;
+    }
+    let told = pyo3::types::PyDict::new(callback.py());
+    let _ = told.set_item("index", index).and_then(|()| callback.call1(("running", &told)));
+}
+
 /// The browser agent (AutoCua/browser): the agent, the browser session, the
 /// page scanner and the tools. AutoCua.agent_native.browser for Python.
 pub mod browser {

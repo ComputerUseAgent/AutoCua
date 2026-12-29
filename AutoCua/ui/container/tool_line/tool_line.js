@@ -21,20 +21,23 @@
 // steps the page draws nothing.
 //
 // A turn's steps, in order: the opening beats (snapshot, element tree,
-// server, composing, then the loader till the packet lands, when it turns
-// into the done tick; the last three all say "thinking"), then each tool the
-// packet called, a beat apart (a longer one for a call that takes more
-// lines); the next turn starts at its snapshot again.
+// server, then "thinking" till the packet lands, when it turns into the done
+// tick), then the packet's calls, each as it really starts: the one that runs
+// stays on until the next one starts or the next turn begins (owner,
+// 2026-12-28). A call that is over at once still gets its half a second
+// (BEAT_MS), so none is skipped; the opening beats give way to it (next).
 //
-// The backend drives it (ui/service.py), one event per turn:
+// The backend drives it (ui/service.py):
 //     window.toolFlow.onFlow('run_start')                    // the time starts
 //     window.toolFlow.onFlow('turn', '{"hasImage":true}')    // the opening beats
 //     window.toolFlow.onFlow('received', '{"tools":[{"name":"left_click","clicks":2,"call":{...}}]}')
+//     window.toolFlow.onFlow('running', '{"index":0}')       // that call of the packet starts
 //     window.toolFlow.onFlow('error', '{"text":"agent interrupted"}')     // the "!" step
 //     window.toolFlow.onFlow('run_end')                      // all holds still
 // A tool's `call` is the action the model sent (extract_tools in each
 // agent's view.rs); without one (an agent built before it) the line shows the
-// tool's name and the fields it came with. An image-less turn (a web search,
+// tool's name and the fields it came with. `running` comes from the agent's
+// controller (route_action). An image-less turn (a web search,
 // a sub-agent turn) passes hasImage:false and skips the snapshot and the tree.
 // window.toolFlow.reset() empties the line (a sent task, New chat);
 // window.toolFlow.startTest() and stopTest() play a demo (opt-in, never on
@@ -80,14 +83,12 @@
 
     // A turn's opening beats (a real run). The wait for the packet is told in
     // two beats: the composing sash holds for COMPOSE_MS, then the loader spins
-    // until the packet lands and turns into the done tick. If the packet beats
-    // the composing hold, the rest of the opening comes at catch-up pace
-    // (startOpening, markReceived).
+    // until the packet lands. The one on then turns into the done tick.
     var OPEN = {
         screenshot:  { shape: 'screen', text: 'snapshot taken', phase: true },
         mapping:     { shape: 'tree', text: 'mapping element', phase: true },
         communicate: { shape: 'server', text: 'connecting to agent service', phase: true },
-        composing:   { shape: 'composing', text: 'thinking', phase: true },
+        composing:   { shape: 'composing', text: 'thinking', tick: true, phase: true },
         thinking:    { shape: 'loader', text: 'thinking', tick: true, phase: true },
     };
 
@@ -168,15 +169,14 @@
     var SLIDE_MS = 450;        // words sliding in or out (== tool_line.css .tl-in, .tl-out)
     var FADE_MS = 240;         // a logo fading in or out (== tool_line.css .tl-logo)
     var PAGE_MS = 1100;        // a line of long words, before the next one comes up (the strip's too)
-    var STEP_GAP_MS = 950;     // between the opening beats
+    var BEAT_MS = 500;         // a step stays at least this long: an opening beat, the done tick, a quick call
+    var BEHIND_MS = 1500;      // more calls waiting than fit in this time: each stays shorter,
+    var BEAT_MIN_MS = 150;     // but never shorter than this
+    var WAIT_MAX = 12;         // calls waiting, the most: past it the oldest is left out
     var COMPOSE_MS = 5000;     // the composing sash's own beat before the loader takes over
-    var CATCHUP_MS = 500;      // the opening's pace once the packet has already landed
-    var DONE_HOLD_MS = 700;    // the done tick shows a beat before the turn's tools
-    var TOOL_GAP_MS = 800;     // between a turn's tools, the least
-    var TOOL_MAX_MS = 4000;    // and the most, for a call that takes many lines
     var TOOL_TICK_MS = 300;    // a tool that ends in the tick (done) turns into it after this
     var CALL_MAX = 4000;       // a call's characters shown; the rest are cut
-    var DEMO_THINK_MS = 9000, DEMO_HOLD_MS = 2200, DEMO_FADE_MS = 450;
+    var DEMO_THINK_MS = 9000, DEMO_CALL_MS = 1500, DEMO_HOLD_MS = 2200, DEMO_FADE_MS = 450;
 
     /* ---------------- drawing: only the logo on show ---------------- */
     // One requestAnimationFrame loop for every line. It runs only while a logo
@@ -271,8 +271,7 @@
     // (.tl-in, .tl-out), one leaving at a time. Words longer than the line
     // wrap (.tl-text) and show their first line; each next one comes up in
     // its place PAGE_MS later, and the last one stays. `shine`: a shine runs
-    // over them while they are on. Returns how many lines they take (0 in a
-    // box not shown).
+    // over them while they are on.
     function sayTo(box, text, shine) {
         for (var n = box.firstChild, next; n; n = next) {    // words put in by hand (the strip's "Stopping agent...")
             next = n.nextSibling;
@@ -294,7 +293,7 @@
         w.appendChild(t);
         if (shine) w.appendChild(el('i', 'tl-shine'));
         box.appendChild(w);
-        return text ? page(w, t) : 1;
+        if (text) page(w, t);
     }
     // A word's paging: its text moves up a line (tool_line.css .tl-text) each
     // PAGE_MS till its last line is on. Measured again when its size changes
@@ -333,7 +332,6 @@
         measure();
         if (k + 1 < n) w._pager = setTimeout(up, PAGE_MS);
         if (sizes) sizes.observe(t);
-        return n;
     }
     // A word holds still: no more lines come up.
     function hold(w) {
@@ -345,8 +343,6 @@
             w._text = null;
         }
     }
-
-    function clearArr(a) { for (var i = 0; i < a.length; i++) clearTimeout(a[i]); a.length = 0; }
 
     // A tool's words: its call (`call`, the action the model sent), written as
     // Python writes JSON (a space after each comma and colon), cut at CALL_MAX
@@ -401,13 +397,13 @@
             step._painter = (LOGOS.SHAPES[step.shape] || LOGOS.SHAPES.loader)();
             step._drawn = '';
             logoTo(parts.logo, canvas);
-            if (!(step.phase && step.text === shown)) step.lines = say(step.text);
+            if (!(step.phase && step.text === shown)) say(step.text);
             cur = step;
             wake();
         }
         function say(text) {
             shown = text;
-            return sayTo(parts.say, text, !frozen);
+            sayTo(parts.say, text, !frozen);
         }
         function draw(now) {
             if (!host || !seen || !cur) return false;
@@ -439,14 +435,10 @@
         }
 
         /* ---------------- the steps on it ---------------- */
-        // The one way a step comes on. `done`: its end is already known, so it
-        // comes on done (a tick step's tick fades in over its logo).
-        function addStep(spec, done) {
-            var step = { shape: spec.shape, tick: spec.tick, phase: spec.phase, text: spec.text, state: 'active', lines: 1 };
-            if (done) {
-                step.state = 'done';
-                step._doneAt = performance.now();
-            }
+        // The one way a step comes on.
+        function addStep(spec) {
+            var step = { shape: spec.shape, tick: spec.tick, phase: spec.phase, text: spec.text, state: 'active' };
+            onAt = performance.now();
             show(step);
             return step;
         }
@@ -464,11 +456,11 @@
         // True only between run_start and run_end. onFlow drops everything else while
         // it's false, so a stopped run's trailing events can't leak into a new chat.
         var runActive = false;
-        var thinkingStep = null, receivedEarly = false, openingDone = true;
-        // openNext advances the opening; markReceived calls it early (and flips
-        // fastOpening) when the packet lands before the composing beat is up.
-        var openNext = null, fastOpening = false;
-        var openTimers = [], tickTimers = [], toolQ = [], toolTimer = null;
+        var calls = [];                  // the packet's calls (received)
+        var waiting = [];                // the ones that have started and are not on yet
+        var opening = null;              // the turn's opening: when it began, its beats, the one that is on
+        var onAt = 0;                    // when the step on show came on, or turned into its tick
+        var nextTimer = 0, tickTimer = 0;
         // Which agent drives it, read once at run_start: the main line asks the
         // agent-mode picker's DOM mirror (what chat_input.js sends the backend), a
         // sub-agent box's line knows its kind.
@@ -478,15 +470,18 @@
             return mw ? mw.dataset.mode : '';
         }
 
+        // Nothing more comes on by itself: no call waits, no opening runs.
+        function clearSteps() {
+            clearTimeout(nextTimer); clearTimeout(tickTimer);
+            nextTimer = 0; tickTimer = 0;
+            calls = []; waiting = []; opening = null;
+        }
         function clearChain() {
             runActive = false;                 // the run this line belonged to is over for us
             frozen = false;
-            clearArr(openTimers); clearArr(tickTimers);
-            clearTimeout(toolTimer); toolTimer = null; toolQ.length = 0;
+            clearSteps();
             clearTimeout(demoTimer);
             stopClock();
-            thinkingStep = null; receivedEarly = false; openingDone = true;
-            openNext = null; fastOpening = false;
             cur = null;
             parts = null;
             shown = null;
@@ -509,9 +504,15 @@
             clearChain();
             begin();
             startOpening(true);
-            demoTimer = setTimeout(function () { markReceived(DEMO_CALLS); }, DEMO_THINK_MS);
+            demoTimer = setTimeout(function () { landed(DEMO_CALLS); demoCall(0); }, DEMO_THINK_MS);
         }
-        // All its calls shown: it fades and starts again.
+        // Its calls run one after another; all shown, it fades and starts again.
+        function demoCall(i) {
+            started(i);
+            demoTimer = i + 1 < DEMO_CALLS.length
+                ? setTimeout(function () { demoCall(i + 1); }, DEMO_CALL_MS)
+                : setTimeout(demoAgain, DEMO_CALL_MS + DEMO_HOLD_MS);
+        }
         function demoAgain() {
             if (host) host.style.opacity = '0';
             demoTimer = setTimeout(runDemo, DEMO_FADE_MS);
@@ -523,80 +524,74 @@
         }
 
         /* ---------------- a turn ----------------
-           The opening beats come ~1 s apart; the loader holds till the real
-           `received` event turns it into the done tick; the turn's tools
-           queue behind the opening, then come a beat apart. */
+           One place picks the step that comes on (next): it is asked as each
+           event comes, and again once the step on show has had its time. The
+           calls that have started come first, in their order; an opening beat
+           only while none waits, the one for the time since the turn began. A
+           call that runs stays on: nothing is due before the next one starts
+           or the next turn begins. */
+        function next() {
+            clearTimeout(nextTimer);
+            nextTimer = 0;
+            var now = performance.now();
+            var left = cur ? onAt + beat() - now : 0;
+            if (left <= 0) {
+                if (waiting.length) {
+                    showCall(waiting.shift());
+                } else if (opening) {
+                    left = showOpening(now - opening.at);
+                    if (!left) return;                           // the loader: it holds till received
+                }
+                left = Math.max(left, beat());
+            }
+            if (waiting.length || opening) nextTimer = setTimeout(next, left);
+        }
+        // How long the step on show stays at least: a beat, less while many calls wait.
+        function beat() {
+            return Math.max(BEAT_MIN_MS, Math.min(BEAT_MS, BEHIND_MS / Math.max(1, waiting.length)));
+        }
+        // turn{hasImage}: the opening beats, BEAT_MS apart; the composing sash
+        // stays COMPOSE_MS.
         function startOpening(hasImage) {
-            clearArr(openTimers);
-            openingDone = false; thinkingStep = null; receivedEarly = false; fastOpening = false;
-            var specs = [];
-            if (hasImage) { specs.push(OPEN.screenshot); specs.push(OPEN.mapping); }
-            specs.push(OPEN.communicate);
-            specs.push(OPEN.composing);
-            specs.push(OPEN.thinking);
-            var i = 0;
-            function play() {
-                var sp = specs[i];
-                if (sp === OPEN.thinking) {
-                    openingDone = true;
-                    openNext = null;                             // the opening is done: nothing left to hurry
-                    if (receivedEarly) {                         // the packet is already here: it comes on done
-                        receivedEarly = false;
-                        addStep(sp, true);
-                        playTools(DONE_HOLD_MS);
-                    } else {
-                        thinkingStep = addStep(sp);              // stays on (the loader spins) till received
-                    }
-                } else {
-                    addStep(sp);
-                }
-                i++;
-                if (i < specs.length) {
-                    // the composing sash gets its own, longer beat, unless the packet
-                    // already landed: then the rest comes at catch-up pace
-                    var wait = fastOpening ? CATCHUP_MS
-                        : (sp === OPEN.composing ? COMPOSE_MS : STEP_GAP_MS);
-                    openTimers.push(setTimeout(play, wait));
-                }
-            }
-            openNext = play;
-            play();
+            var beats = [OPEN.communicate, OPEN.composing, OPEN.thinking];
+            if (hasImage) beats.unshift(OPEN.screenshot, OPEN.mapping);
+            opening = { at: performance.now(), beats: beats, on: -1 };
+            next();
         }
-        // received{tools}: the packet arrived: the loader turns into the done
-        // tick, then this turn's tools come.
-        function markReceived(tools) {
-            toolQ = (tools || []).slice();
-            if (thinkingStep) {
-                complete(thinkingStep);
-                thinkingStep = null;
-                playTools(DONE_HOLD_MS);
-                return;
+        // The beat for `ms` since the turn began comes on; back comes the time
+        // till the next one (0: it was the last).
+        function showOpening(ms) {
+            var beats = opening.beats, k = beats.length - 1;
+            function at(i) { return i * BEAT_MS + (beats[i] === OPEN.thinking ? COMPOSE_MS - BEAT_MS : 0); }
+            while (k && at(k) > ms) k--;
+            if (k !== opening.on) {
+                opening.on = k;
+                addStep(beats[k]);
             }
-            receivedEarly = true;                                // handled when the loader comes on
-            // The LLM beat the opening (often well under COMPOSE_MS): the rest of it
-            // comes at catch-up pace, so the line keeps up with the real run.
-            if (openNext) {
-                fastOpening = true;
-                clearArr(openTimers);
-                openTimers.push(setTimeout(openNext, CATCHUP_MS));
-            }
+            return k + 1 < beats.length ? at(k + 1) - ms : 0;
         }
-        // The turn's tools, one after another (`wait` before the first): each
-        // stays TOOL_GAP_MS, or a line's PAGE_MS for each line of its call, up
-        // to TOOL_MAX_MS.
-        function playTools(wait) {
-            if (toolTimer || !openingDone || !toolQ.length) return;
-            if (wait) {
-                toolTimer = setTimeout(function () { toolTimer = null; playTools(); }, wait);
-                return;
+        // received{tools}: the packet arrived: the opening is over, and
+        // "thinking" turns into the done tick for a beat.
+        function landed(tools) {
+            calls = tools || [];
+            opening = null;
+            if (cur && cur.phase && cur.tick) {
+                complete(cur);
+                onAt = performance.now();
             }
-            var sp = toolSpec(toolQ.shift());
-            var st = addStep(sp);
+            next();
+        }
+        // running{index}: that call of the packet starts now.
+        function started(i) {
+            if (!calls[i]) return;
             if (main) window.bumpToolCount();                     // every schema tool counts (incl. done)
-            if (sp.tick) tickTimers.push(setTimeout(function () { complete(st); }, TOOL_TICK_MS));
-            var beat = Math.min(TOOL_MAX_MS, Math.max(TOOL_GAP_MS, st.lines * PAGE_MS));
-            if (toolQ.length) toolTimer = setTimeout(function () { toolTimer = null; playTools(); }, beat);
-            else if (demoOn) demoTimer = setTimeout(demoAgain, beat + DEMO_HOLD_MS);
+            waiting.push(toolSpec(calls[i]));
+            if (waiting.length > WAIT_MAX) waiting.shift();
+            next();
+        }
+        function showCall(spec) {
+            var step = addStep(spec);
+            if (spec.tick) tickTimer = setTimeout(function () { complete(step); }, TOOL_TICK_MS);
         }
         function toolSpec(p) {
             p = p || {};
@@ -621,8 +616,7 @@
         // The "!" step: the agent interrupted (Stop) or a backend/LLM error. Not a
         // tool, so it isn't counted; it caps the line with a short explanation.
         function showError(text) {
-            clearArr(openTimers); clearTimeout(toolTimer); toolTimer = null; toolQ.length = 0;
-            thinkingStep = null; receivedEarly = false; openingDone = true; openNext = null;
+            clearSteps();
             addStep({ shape: 'error', text: text || 'something went wrong' });
         }
 
@@ -648,9 +642,14 @@
                     runActive = true;                             // after clearChain, which clears it
                     break;
                 case 'turn':      startOpening(!!p.hasImage); break;
-                case 'received':  markReceived(p.tools); break;   // the tick, then this turn's tools
+                case 'received':  landed(p.tools); break;         // the tick; its calls come as they start
+                case 'running':   started(p.index); break;        // this call runs now
                 case 'error':     showError(p.text); break;       // the "!" step (stop / backend error)
-                case 'run_end':   settle(); runActive = false; break;   // the last step stays, still
+                case 'run_end':                                   // calls still waiting come on, the last step stays, still
+                    opening = null;
+                    settle();
+                    runActive = false;
+                    break;
             }
         }
 
@@ -708,7 +707,7 @@
     // move at the strip's speed (chat_input.css .agent-text). hold(box): no more
     // lines come up there.
     window.toolWords = {
-        say: function (box, text) { return sayTo(box, text == null ? '' : String(text), false); },
+        say: function (box, text) { sayTo(box, text == null ? '' : String(text), false); },
         hold: function (box) { if (box) box.querySelectorAll('.tl-word').forEach(hold); },
     };
 
