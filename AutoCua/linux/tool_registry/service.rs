@@ -594,6 +594,10 @@ fn main_tools<'py>(
     };
     let actions = PyList::new(py, [
         // -- <Tool_Capability> ------------------------------------------------
+        tool("switch_app", &|| Ok(display(py, &[("id", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
+                "Bring an app from <switch_app> on top, by its id there ([2], [3] and on). That is all it does: it opens and closes nothing. To open an app, use `shell`.\n",
+                "    1. Example: switch_app {\"id\": 2}",
+            ))))?,
         tool("wait", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "Pause execution to allow UI loading or to trigger a fresh screen scan.\n",
                 "    2. Example: wait {\"value\": \"2\"}",
@@ -615,7 +619,7 @@ fn main_tools<'py>(
                 "Start a sub-agent on a task. It works in parallel while you carry on. It takes the first empty slot of its type in <sub_agents>, and the result names its id. When every slot of its type is busy, nothing starts: wait for one of them to finish (agent_wait).\n",
                 "    1. `agent_type`:\n",
                 "      1. `coder_agent`: complex coding and multi-step shell work. Up to 4 at once (ids 1-4).\n",
-                "      2. `browser_agent`: acts on websites in its own Chrome browser (navigate, click, fill forms). Up to 4 at once (ids 5-8), each in a tab of its own. Its Chrome window can open in front of your app. Check <sub_agents>: while a browser_agent reads running, never touch that window, and bring your own app forward with Alt + Tab. It runs on the agent's own Chrome profile, not the person's browser, so the person's signed-in accounts are not there: buying and anything that needs their accounts stay with you.\n",
+                "      2. `browser_agent`: acts on websites in its own Chrome browser (navigate, click, fill forms). Up to 4 at once (ids 5-8), each in a tab of its own. Its Chrome window can open in front of your app. Check <sub_agents>: while a browser_agent reads running, never touch that window, and bring your own app back on top with switch_app when it is in <switch_app>. It runs on the agent's own Chrome profile, not the person's browser, so the person's signed-in accounts are not there: buying and anything that needs their accounts stay with you.\n",
                 "      3. `android_agent`: works on the person's Android phone, plugged into this computer by USB: opens its apps, taps, types, scrolls and reads its screen. One slot: id 9. Only while it reads empty; `connecting` means the phone is still being checked.\n",
                 "    2. `value`: the full instruction. It is all the sub-agent gets, so make it self-contained.\n",
                 "    3. Example: sub_agent {\"agent_type\": \"coder_agent\", \"value\": \"instruction\"}",
@@ -632,7 +636,7 @@ fn main_tools<'py>(
                 "      1. Find it: `(IFS=:; p=~/.local/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}; for d in $p; do grep -Hsm1 '^Name=' $d/applications/*.desktop; done) | sed 's|^[^:]*/||; s|[.]desktop:Name=|: |' | grep -i spotify` lists the installed apps with that text in their id or name, one a line as `<id>: <name>` (org.gnome.TextEditor: Text Editor). Snap and Flatpak apps are in it too (firefox_firefox: Firefox).\n",
                 "      2. Start it by its id: `gtk-launch org.gnome.TextEditor`\n",
                 "      3. It prints nothing when it works: wait 3 seconds for the app to load. \"gtk-launch: no such application ...\" means the id is not exact: find it first.\n",
-                "    2. Already open, or behind another window: bring it in front with Alt + Tab (hotkey) before starting it again. gtk-launch on an open app brings its window back in some apps and opens a second window in others.\n",
+                "    2. Already open, or behind another window: bring it on top with switch_app when it is in <switch_app>, before starting it again. gtk-launch on an open app brings its window back in some apps and opens a second window in others.\n",
                 "    3. A file or a folder: `xdg-open \"<path>\"` opens it in its default app (`xdg-open ~/Downloads` shows that folder in Files), and `gtk-launch <id> \"<path>\"` in the app you name (`gtk-launch org.gnome.TextEditor ~/notes.txt`).\n",
                 "    4. Drive an app from the shell, when that is faster than its GUI:\n",
                 "      1. Its command line: `<program> --help` lists what it takes. `firefox --new-tab \"<url>\"` opens a page in a new tab, `nautilus --select \"<path>\"` shows a file selected in Files.\n",
@@ -922,6 +926,15 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     let screen_tools = PyTuple::new(py, [intern!(py, "left_click"), intern!(py, "right_click"), intern!(py, "input"), intern!(py, "typewrite"), intern!(py, "scroll"), intern!(py, "hotkey"), intern!(py, "screenshot")])?;
     store(m, "SCREEN_TOOLS", screen_tools.as_any())?;
 
+    // The tools of an Agent screen run alone: in a run on your own screen the
+    // main driver takes them out of the tool list sent to the model and out of
+    // the names it may call (computer/service.rs). switch_app is one: on your
+    // own screen the desktop lets no program bring another app's window
+    // forward (controller/tool/switch_app.rs). So it is not among SCREEN_TOOLS
+    // above either: the scan tool's text names those, and that text is the
+    // same in a run on your own screen.
+    store(m, "AGENT_SCREEN_TOOLS", PyTuple::new(py, [intern!(py, "switch_app")])?.as_any())?;
+
     // def _main_tools(track: dict, notes: dict = None) -> list:
     define(m, "_main_tools", wrap_pyfunction!(main_tools, m)?)?;
 
@@ -948,6 +961,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
         ("typewrite", display(py, &[("value", &empty)])?.as_any()),
         ("scroll", display(py, &[("id", &zero), ("direction", intern!(py, "down").as_any())])?.as_any()),
         ("hotkey", display(py, &[("value", &empty)])?.as_any()),
+        ("switch_app", display(py, &[("id", &zero)])?.as_any()),
         ("wait", display(py, &[("value", &empty)])?.as_any()),
         ("scan", display(py, &[("value", &empty)])?.as_any()),
         ("web", display(py, &[("value", &empty)])?.as_any()),

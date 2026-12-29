@@ -14,7 +14,7 @@ from pathlib import Path
 from .service import ControllerService
 from .task_tracker.service import TaskTrackerService
 from .scratchpad.service import ScratchpadService
-from .tool import ShellService, AgentScreenShell, ScreenshotService
+from .tool import ShellService, AgentScreenShell, ScreenshotService, switch_app
 from .hotkey.service import HotkeyService
 from AutoCua.universal_tool.web import WebService
 try:
@@ -154,7 +154,8 @@ class ControllerView:
         so an app a command starts opens there, and left_click, right_click,
         input, typewrite, scroll, hotkey and screenshot do their work there,
         by the Agent screen branch in the tool itself (ControllerService,
-        HotkeyService, ScreenshotService)."""
+        HotkeyService, ScreenshotService). switch_app is a tool of the Agent
+        screen alone (tool/switch_app.rs)."""
         return self._control
 
     @control.setter
@@ -722,6 +723,15 @@ class ControllerView:
                     
                     result = self.screenshot_service.capture_element(rect, element_id)
                     result["index"] = element_id
+                    results.append(result)
+                    if result.get("status") == "error":
+                        return result
+
+                elif action_type == "switch_app":
+                    # An app window of <switch_app> on top of the Agent screen, by its id there
+                    # (tool/switch_app.rs). On the person's own screen the tool is not offered,
+                    # and says so when it is called.
+                    result = switch_app(action_item.get("id"), self._control == 'agent_screen')
                     results.append(result)
                     if result.get("status") == "error":
                         return result

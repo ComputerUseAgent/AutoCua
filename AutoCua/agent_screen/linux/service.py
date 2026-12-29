@@ -13,8 +13,9 @@ scan (AgentScreenScanner, in scan.py beside this file). Not here: what the
 controller's tools do on it. That is theirs (linux/controller): the shell
 opens apps on it (tool/shell.rs), left_click, right_click, input, typewrite,
 scroll and hotkey click, type, scroll and press keys on it (service.py,
-hotkey/service.py), and screenshot saves an element's piece of its picture
-(tool/screenshot.rs).
+hotkey/service.py), screenshot saves an element's piece of its picture
+(tool/screenshot.rs), and switch_app brings one of its windows on top
+(tool/switch_app.rs).
 
 The screen is Xvfb, the X server that keeps its screen in memory and shows it
 on no monitor. It is a display server of its own, beside the person's desktop
@@ -552,19 +553,21 @@ class AgentScreen:
     def windows(self):
         """The windows on the Agent screen that are on show, bottom one first,
         for the scan (`windows` in Linux_CUA.rs): each {"id", "x", "y",
-        "width", "height", "pid", "title", "popup"}, in the screen's pixels.
-        pid is the process the window is of: the one X knows it by, else the
-        one it says (None when neither is known). popup is True for a menu or
-        tip. With no window manager on the screen, a window is where its app
-        put it, and has no frame."""
+        "width", "height", "pid", "title", "popup", "owner"}, in the screen's
+        pixels. pid is the process the window is of: the one X knows it by,
+        else the one it says (None when neither is known). popup is True for
+        a menu or tip. owner is the window it says it belongs to, as a dialog
+        does (0: none). With no window manager on the screen, a window is
+        where its app put it, and has no frame."""
         if not self.alive():
             raise AgentScreenError("the Agent screen has ended")
         try:
             listed = _native.windows()
         except RuntimeError as error:
             raise AgentScreenError(str(error)) from None
-        return [{"id": id_, "x": x, "y": y, "width": width, "height": height, "pid": pid, "title": title, "popup": popup}
-                for id_, x, y, width, height, pid, title, popup in listed]
+        return [{"id": id_, "x": x, "y": y, "width": width, "height": height, "pid": pid, "title": title, "popup": popup,
+                 "owner": owner}
+                for id_, x, y, width, height, pid, title, popup, owner in listed]
 
     def film(self, edge):
         """The Agent screen as a film, for the app's big live view: its

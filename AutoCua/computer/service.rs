@@ -2143,9 +2143,10 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
 
         // <switch_app> right before it, as the browser agent's <all_tabs>: the app this scan is of and the
         // other apps the agent worked in (switch_app_text in windows/tree/element.py), on the Mac the other
-        // apps with a window on the screen, front to back (switch_app_text in mac/tree/element.py); the
-        // other scanners keep no such list. It rides with the tree, so a step with no tree has none. A
-        // failure there only leaves it out: it must never end a run.
+        // apps with a window on the screen, front to back (switch_app_text in mac/tree/element.py), on the
+        // Linux Agent screen the other app windows there, front to back (switch_app_text in
+        // agent_screen/linux/scan.py); the other scanners keep no such list. It rides with the tree, so a
+        // step with no tree has none. A failure there only leaves it out: it must never end a run.
         let scanner = me.getattr("scanner")?;
         if scanner.hasattr("switch_app_text")? {
             if let Ok(apps) = scanner.call_method0("switch_app_text") {
@@ -2552,8 +2553,8 @@ fn ask<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>
 
     // Get raw response from LLM, with the annotated image. The screen tools
     // ride only while the scan is on, and the Agent screen's own tools
-    // (AGENT_SCREEN_TOOLS: ask_user, app_exchange; Windows' ask_user, push_screen)
-    // only in an Agent screen run.
+    // (AGENT_SCREEN_TOOLS: ask_user, app_exchange; Windows' ask_user, push_screen;
+    // Linux's switch_app) only in an Agent screen run.
     let hidden = PySet::empty(py)?;
     if !step.scan_on.is_truthy()? {
         hidden.call_method1("update", (g(py, "SCREEN_TOOLS")?,))?;

@@ -2037,7 +2037,7 @@ pub mod windows {
 
 /// Linux's pieces that moved from Python (AutoCua/linux), its own files in
 /// its own folders: the controller's scratchpad, todo list and its mouse and
-/// keyboard, screenshot and shell files, and the tool registry.
+/// keyboard, screenshot, shell and switch_app files, and the tool registry.
 pub mod linux {
     use pyo3::prelude::*;
 
@@ -2066,6 +2066,9 @@ pub mod linux {
             /// Agent screen, and the program of the gtk-launch, gtk4-launch,
             /// gio and xdg-open its commands get there (view.py uses it).
             pub mod shell;
+            /// switch_app: an app window of <switch_app> on top of the Agent
+            /// screen (view.py calls it).
+            pub mod switch_app;
         }
     }
     /// Every tool the computer-use agent can call on Linux, and its
@@ -2078,9 +2081,10 @@ pub mod linux {
     pub const NATIVE: &str = "AutoCua.agent_native.linux";
 
     /// Fills the linux part: what every system has, then on Linux the
-    /// controller's mouse and keyboard, screenshot and shell files, also put
-    /// in sys.modules under their full names (the tool folder's __init__.py
-    /// and the Agent screen's launchers import them from there).
+    /// controller's mouse and keyboard, screenshot, shell and switch_app
+    /// files, also put in sys.modules under their full names (the tool
+    /// folder's __init__.py and the Agent screen's launchers import them from
+    /// there).
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         crate::system_part::register(
             m,
@@ -2098,10 +2102,13 @@ pub mod linux {
             controller::tool::screenshot::register(&screenshot)?;
             let shell = PyModule::new(py, &format!("{NATIVE}.controller.tool.shell"))?;
             controller::tool::shell::register(&shell)?;
+            let switch_app = PyModule::new(py, &format!("{NATIVE}.controller.tool.switch_app"))?;
+            controller::tool::switch_app::register(&switch_app)?;
             let tool = PyModule::new(py, &format!("{NATIVE}.controller.tool"))?;
             tool.add("mouse_keyboard", &mouse_keyboard)?;
             tool.add("screenshot", &screenshot)?;
             tool.add("shell", &shell)?;
+            tool.add("switch_app", &switch_app)?;
             m.getattr("controller")?.setattr("tool", &tool)?;
             let modules = py.import("sys")?.getattr("modules")?;
             for (name, module) in [
@@ -2109,6 +2116,7 @@ pub mod linux {
                 ("tool.mouse_keyboard", &mouse_keyboard),
                 ("tool.screenshot", &screenshot),
                 ("tool.shell", &shell),
+                ("tool.switch_app", &switch_app),
             ] {
                 modules.set_item(format!("{NATIVE}.controller.{name}"), module)?;
             }

@@ -16,7 +16,9 @@
 //! the list of its windows, for the scan. Not here yet: the apps on it, its
 //! film, and what the controller's tools do on it (the clicks, typed text,
 //! keys). Where Xvfb comes from, and the yes it is fetched after, is Python's
-//! part (agent_screen/linux/service.py).
+//! part (agent_screen/linux/service.py). The switch_app tool, which is Rust
+//! (linux/controller/tool/switch_app.rs), gets its connection to the screen
+//! here (`connect`), and the list of its windows.
 //!
 //! This file is a part of the app's one Rust module (AutoCua.agent_native, as
 //! AutoCua.agent_native.agent_screen; lib.rs names the file, Linux only), as
@@ -33,7 +35,8 @@
 //!                 show a picture as its wallpaper (with none it is black)
 //!     shot()      one picture of it
 //!     mark()      a number that changes whenever its pixels change
-//!     windows()   its windows on show, bottom one first: place, size, app, title
+//!     windows()   its windows on show, bottom one first: place, size, app, title,
+//!                 and the window a dialog belongs to
 //!     running()   the key file of the one that is up, or nothing
 //!     stop()      end it and take its folder away
 //! One thread of the app starts Xvfb and stays for as long as it runs (`keep`).
@@ -552,7 +555,7 @@ fn pad(length: usize) -> usize {
 
 /// One request of X's protocol, its numbers low byte first: its number, its
 /// one-byte field, its length in words, then its other fields.
-fn request(code: u8, detail: u8, fields: &[&[u8]]) -> Vec<u8> {
+pub(crate) fn request(code: u8, detail: u8, fields: &[&[u8]]) -> Vec<u8> {
     let fields = fields.concat();
     let mut ask = vec![code, detail];
     ask.extend_from_slice(&(((4 + fields.len()) / 4) as u16).to_le_bytes());
@@ -719,18 +722,21 @@ const QUERY_EXTENSION: u8 = 98;
 // what is asked: its process (LocalClientPID).
 const QUERY_CLIENT_IDS: u8 = 4;
 const CLIENT_PID: u32 = 2;
-// X's own numbers for a window's old title (WM_NAME) and for text in Latin-1 (STRING).
+// X's own numbers for a window's old title (WM_NAME), for text in Latin-1
+// (STRING), and for the window a dialog says it belongs to (WM_TRANSIENT_FOR).
 const WM_NAME: u32 = 39;
 const STRING: u32 = 31;
+const WM_TRANSIENT_FOR: u32 = 68;
 
 /// A window on the Agent screen, as `windows` gives it: its id, its place and
 /// size (its inside, without the border X may draw around it), the process
-/// it is of, its title, and whether it is a menu or tip of an app (X's
-/// override-redirect: no window manager would place it). The process is the
+/// it is of, its title, whether it is a menu or tip of an app (X's
+/// override-redirect: no window manager would place it), and the window it
+/// says it belongs to, as a dialog does (0: none). The process is the
 /// one X knows by its connection (X-Resource), else the one it says it is of
 /// (_NET_WM_PID, which GTK and Qt windows say): an app in a sandbox of its own
 /// (Flatpak) says a number that is only good in there.
-type Window = (u32, i32, i32, u32, u32, Option<u32>, String, bool);
+pub(crate) type Window = (u32, i32, i32, u32, u32, Option<u32>, String, bool, u32);
 
 /// The answers to `count` requests sent on `x`, in their order: a reply's
 /// bytes, or nothing where X answered with an error (a window that closed in
@@ -759,7 +765,7 @@ fn answers(x: &mut UnixStream, count: usize) -> io::Result<Vec<Option<Vec<u8>>>>
 /// root window's children that are mapped. With no window manager on it,
 /// these are the apps' own windows, each where the app put it, and their
 /// menus and tips.
-fn list_windows() -> Result<Vec<Window>, String> {
+pub(crate) fn list_windows() -> Result<Vec<Window>, String> {
     let (display, secret) = match hold(&SCREEN).as_ref() {
         Some(up) if !up.program.has_ended() => (up.display.clone(), up.secret),
         Some(_) => return Err(ENDED.to_string()),
@@ -802,7 +808,7 @@ fn list_windows() -> Result<Vec<Window>, String> {
     // itself, and the process X knows it by. All asked at once, and answered
     // in one go. A name no app has used is number 0, which X answers with an
     // error: nothing.
-    let asked = if resource.is_some() { 6 } else { 5 };
+    let asked = if resource.is_some() { 7 } else { 6 };
     let mut asks = Vec::new();
     for window in &children {
         let window = window.to_le_bytes();
@@ -812,6 +818,7 @@ fn list_windows() -> Result<Vec<Window>, String> {
         asks.extend(property(pid, 1));
         asks.extend(property(net_name, 256)); // a title of up to 1 KB
         asks.extend(property(WM_NAME, 256));
+        asks.extend(property(WM_TRANSIENT_FOR, 1));
         if let Some(code) = resource {
             asks.extend(request(code, QUERY_CLIENT_IDS, &[&1u32.to_le_bytes(), &window, &CLIENT_PID.to_le_bytes()]));
         }
@@ -848,19 +855,45 @@ fn list_windows() -> Result<Vec<Window>, String> {
         let border = number(place, 20, 2)? as i32;
         let (left, top) = (number(place, 12, 2)? as u16 as i16 as i32 + border, number(place, 14, 2)? as u16 as i16 as i32 + border);
         let (width, height) = (number(place, 16, 2)?, number(place, 18, 2)?);
-        let process = answer.get(5).and_then(known).or_else(|| {
-            value(&answer[2]).filter(|(format, _, bytes)| *format == 32 && bytes.len() >= 4)
+        // A number a property holds: its first, 32 bits wide.
+        let first = |reply: &Option<Vec<u8>>| -> Option<u32> {
+            value(reply).filter(|(format, _, bytes)| *format == 32 && bytes.len() >= 4)
                 .map(|(_, _, bytes)| u32::from_le_bytes(bytes[..4].try_into().unwrap()))
-        });
+        };
+        let process = answer.get(6).and_then(known).or_else(|| first(&answer[2]));
+        let owner = first(&answer[5]).unwrap_or(0);
         let title = match (value(&answer[3]), value(&answer[4])) {
             (Some((8, _, bytes)), _) if !bytes.is_empty() => String::from_utf8_lossy(&bytes).into_owned(),
             (_, Some((8, kind, bytes))) if kind == STRING => bytes.iter().map(|byte| *byte as char).collect(),
             (_, Some((8, _, bytes))) => String::from_utf8_lossy(&bytes).into_owned(),
             _ => String::new(),
         };
-        windows.push((*window, left, top, width, height, process, title, popup));
+        windows.push((*window, left, top, width, height, process, title, popup, owner));
     }
     Ok(windows)
+}
+
+/// A connection to the Agent screen's X server for a tool of the controller
+/// that is Rust (switch_app, linux/controller/tool/switch_app.rs), let in
+/// with the screen's key as this file's own are, and the root window, the
+/// one under all others. `lost` and `refused` word what goes wrong, as for
+/// `open_x`.
+pub(crate) fn connect(lost: &dyn Fn(io::Error) -> String, refused: &dyn Fn(&str) -> String) -> Result<(UnixStream, u32), String> {
+    let (display, secret) = match hold(&SCREEN).as_ref() {
+        Some(up) if !up.program.has_ended() => (up.display.clone(), up.secret),
+        Some(_) => return Err(ENDED.to_string()),
+        None => return Err(NOT_STARTED.to_string()),
+    };
+    let (x, said) = open_x(&display, &secret, lost, refused)?;
+    let number = |at: usize, size: usize| -> Result<usize, String> {
+        said.get(at..at + size)
+            .map(|bytes| bytes.iter().rev().fold(0, |number, byte| number << 8 | *byte as usize))
+            .ok_or_else(|| "the Agent screen's answer to a tool was cut short".to_string())
+    };
+    // The root window: the first of its first screen, after its picture formats (see `hand_over`).
+    let vendor = number(16, 2)?;
+    let root = number(32 + vendor + pad(vendor) + number(21, 1)? * 8, 4)?;
+    Ok((x, root as u32))
 }
 
 // ---------------------------------------------------------------- what Python calls
@@ -913,10 +946,11 @@ fn mark(py: Python<'_>) -> PyResult<u64> {
 
 #[pyfunction]
 #[doc = "The windows on the Agent screen that are on show, bottom one first: each (id, x,\n\
-y, width, height, pid, title, popup). x, y, width and height are its inside, in the\n\
-screen's pixels. pid is the process it is of: the one X knows it by, else the one\n\
+y, width, height, pid, title, popup, owner). x, y, width and height are its inside, in\n\
+the screen's pixels. pid is the process it is of: the one X knows it by, else the one\n\
 it says (None when neither is known). popup is True for a menu or tip, which no\n\
-window manager would place."]
+window manager would place. owner is the window it says it belongs to, as a dialog\n\
+does (0: none)."]
 fn windows(py: Python<'_>) -> PyResult<Vec<Window>> {
     py.detach(list_windows).map_err(failed)
 }
