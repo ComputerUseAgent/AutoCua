@@ -26,8 +26,18 @@
 //! that. Seen with Calculator, TextEdit, Dictionary and Font Book: no window
 //! of theirs was on your screen at any moment and none was in front. A
 //! watcher looks for both, and the report of --shot says what it saw.
-//!   - A later window that is no document (About, Settings, a dialog) comes
-//!     up on your screen first and is moved within about 0.1 seconds.
+//!   - A later window that is no document (About, Settings, a dialog, a
+//!     notice) comes up on your screen first: macOS puts it there. The app
+//!     tells of it the moment it is made, and it is moved at once. Seen with
+//!     21 kinds of windows: 0 to 0.05 seconds on your screen, a Save or Open
+//!     window 0.1. The same for a program the app starts, or has macOS open
+//!     (a picture from the browser's list of downloads, in Preview): it is
+//!     the agent's from then on, and its window was on your screen for 0.03
+//!     to 0.13 seconds. See "the windows that come later".
+//!   - A window its app hides from Accessibility cannot be moved: it stays
+//!     where it came up (seen with a window made that way for the test).
+//!   - What macOS itself asks (may this app read your Downloads folder?) comes
+//!     up on your screen and stays there: it is a question to you.
 //!   - The file is handed over with an Apple event, which macOS allows per
 //!     app (Automation). It is never asked for: where it is not allowed, the
 //!     file goes with the start, and the app's window is on your screen for
@@ -135,6 +145,7 @@
 
 #![allow(non_snake_case)] // the file keeps the name of the Windows one beside it
 
+use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::io::{BufRead, Read, Seek, SeekFrom, Write};
 use std::os::unix::process::CommandExt;
@@ -178,6 +189,8 @@ const FOR_THIS_PROGRAM: u32 = 0; // kCGConfigureForAppOnly: the arrangement ends
 // NSWorkspaceLaunchWithoutAddingToRecents, WithoutActivation, NewInstance and AndHide
 const START_HIDDEN: usize = 0x100 | 0x200 | 0x8_0000 | 0x10_0000;
 const ON_SCREEN_ONLY: u32 = 1; // kCGWindowListOptionOnScreenOnly
+const ALL_WINDOWS: u32 = 0; // kCGWindowListOptionAll: also those on show nowhere
+const THIS_WINDOW: u32 = 8; // kCGWindowListOptionIncludingWindow
 const BELOW_WINDOW: u32 = 4; // kCGWindowListOptionOnScreenBelowWindow
 const DISPLAYS_PIXELS: u32 = 8; // kCGWindowImageBestResolution: as many pixels a point as the display has
 const SYSTEM_FONT: u32 = 2; // kCTFontUIFontSystem
@@ -244,6 +257,7 @@ const LISTEN_ONLY: u32 = 1; // kCGEventTapOptionListenOnly: the events go on unt
 const TAP_OFF_BY_TIMEOUT: u32 = 0xFFFF_FFFE; // kCGEventTapDisabledByTimeout: macOS switched the listening off
 const TAP_OFF_BY_INPUT: u32 = 0xFFFF_FFFF; // kCGEventTapDisabledByUserInput
 const RUN_LOOP_FINISHED: i32 = 1; // kCFRunLoopRunFinished: the run loop had nothing to wait for
+const RUN_LOOP_HANDLED: i32 = 4; // kCFRunLoopRunHandledSource: something came in
 const QOS_USER_INTERACTIVE: u32 = 0x21; // QOS_CLASS_USER_INTERACTIVE: the work a person waits for, like the pointer's own
 
 // macOS's own structs, field for field as its headers lay them out.
@@ -396,6 +410,7 @@ extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGSessionCopyCurrentDictionary() -> Id;
     fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> Id;
+    fn CGWindowListCreate(option: u32, relative_to: u32) -> Id;
     fn CGRectMakeWithDictionaryRepresentation(dictionary: Id, rect: *mut Rect) -> bool;
     #[link_name = "kCGWindowNumber"]
     static WINDOW_NUMBER: Id;
@@ -476,10 +491,17 @@ extern "C" {
     fn AXUIElementSetAttributeValue(element: Id, attribute: Id, value: Id) -> i32;
     fn AXUIElementSetMessagingTimeout(element: Id, seconds: f32) -> i32;
     fn AXUIElementPerformAction(element: Id, action: Id) -> i32;
+    fn AXUIElementGetPid(element: Id, pid: *mut i32) -> i32;
+    fn AXObserverCreate(pid: i32, callback: WindowCame, observer: *mut Id) -> i32;
+    fn AXObserverAddNotification(observer: Id, element: Id, notification: Id, info: *mut c_void) -> i32;
+    fn AXObserverGetRunLoopSource(observer: Id) -> Id;
     fn AXValueCreate(kind: u32, value: *const c_void) -> Id;
     fn AXValueGetValue(value: Id, kind: u32, out: *mut c_void) -> u8;
     fn AXValueGetTypeID() -> usize;
 }
+
+/// AXObserverCallback: what macOS calls when an app tells of a new window.
+type WindowCame = unsafe extern "C" fn(observer: Id, window: Id, what: Id, info: *mut c_void);
 
 #[link(name = "CoreServices", kind = "framework")]
 extern "C" {
@@ -521,6 +543,10 @@ extern "C" {
 
 /// OSStatus GetProcessPID(const ProcessSerialNumber *, pid_t *)
 type PidOfSerial = unsafe extern "C" fn(*const Serial, *mut i32) -> i32;
+/// OSStatus GetProcessForPID(pid_t, ProcessSerialNumber *)
+type SerialOfPid = unsafe extern "C" fn(i32, *mut Serial) -> i32;
+/// CFDictionaryRef ProcessInformationCopyDictionary(const ProcessSerialNumber *, UInt32): what macOS keeps about an app.
+type AboutProcess = unsafe extern "C" fn(*const Serial, u32) -> Id;
 /// OSStatus SLPSGetKeyFocusProcess(ProcessSerialNumber *, Boolean *). The second is one byte
 /// that it always writes (read in its machine code on macOS 27.0.1), so it is never given
 /// null. It gets four bytes of room here.
@@ -532,6 +558,10 @@ type FrontProcess = unsafe extern "C" fn(*mut Serial) -> i32;
 type SetFrontProcess = unsafe extern "C" fn(*const Serial, u32, u32) -> i32;
 /// pid_t responsibility_get_pid_responsible_for_pid(pid_t): the app macOS holds responsible for a process.
 type ResponsibleFor = unsafe extern "C" fn(i32) -> i32;
+/// int SLSMainConnectionID(void): what the window server knows this program by.
+type Connection = unsafe extern "C" fn() -> i32;
+/// CFArrayRef SLSCopySpacesForWindows(int, int, CFArrayRef): the desktops these windows are on. 7: any, up or not.
+type DesktopsOf = unsafe extern "C" fn(i32, i32, Id) -> Id;
 /// AXError _AXUIElementGetWindow(AXUIElementRef, CGWindowID *): the window server's id of a window Accessibility gave.
 type WindowOfElement = unsafe extern "C" fn(Id, *mut u32) -> i32;
 
@@ -1047,6 +1077,10 @@ const APP_FOLDERS: [&str; 5] = ["/System/Applications", "/System/Applications/Ut
 const WINDOW_WAIT: f64 = 10.0; // seconds a started app gets to make its first window
 const MENU_BAR: f64 = 40.0; // the room a window is left at the top of the display, for its menu bar
 const WATCH_EVERY: f64 = 0.1; // seconds between two rounds of the watcher
+const NEW_FOR: f64 = 3.0; // seconds a new window is looked after: its app may put it somewhere else once more
+const MOVED_LOOK: f64 = 0.02; // seconds until a window that was just moved is looked at again
+const JUST_STARTED: f64 = 2.0; // seconds a program is so new that macOS may not know yet who opened it
+const MENU_BAR_SIGNS: i32 = 25; // kCGStatusWindowLevel: the layer of the signs at the right of the menu bar
 const INSISTS: f64 = 0.5; // an app that is in front again this many seconds after it was sent back does it by itself
 const SENT_BACK: u32 = 3; // times in a row it is only sent back: from then on it is hidden for a while
 
@@ -2076,6 +2110,74 @@ unsafe fn of_a_command(pid: i32, groups: &[i32]) -> bool {
     false
 }
 
+/// The app that had macOS open this one, as macOS keeps it. None when nobody
+/// did, or this macOS does not say.
+unsafe fn opener(pid: i32) -> Option<i32> {
+    let serial_of = std::mem::transmute::<*mut c_void, SerialOfPid>(private_function("GetProcessForPID")?);
+    let ask = std::mem::transmute::<*mut c_void, AboutProcess>(private_function("ProcessInformationCopyDictionary")?);
+    let mut serial = Serial::default();
+    if serial_of(pid, &mut serial) != 0 {
+        return None;
+    }
+    let (about, key) = (Cf(ask(&serial, u32::MAX)), Cf(cf_string("ParentPSN")));
+    let by = if about.0.is_null() { 0 } else { number_in(about.0, key.0) }; // both halves of its serial in one number
+    if by == 0 { None } else { pid_of(&Serial { high: (by >> 32) as u32, low: by as u32 }) }
+}
+
+/// Whether a program is there because one of these apps started it: the app
+/// runs it itself (one of its parents is the app), or had macOS open it
+/// (`opener`). The helpers macOS runs for an app are neither (seen with the
+/// one that draws its Save window): they draw inside the app's own window
+/// and go where it goes.
+///
+/// Not a browser macOS opened for a link, nor another app built on Chromium:
+/// it runs on your own profile, with your logins, so it is yours (`start_at`
+/// starts none that way either).
+unsafe fn of_an_app(pid: i32, apps: &[i32]) -> bool {
+    let (mut up, mut steps) = (pid, 0);
+    while up > 1 && steps < 32 {
+        if apps.contains(&up) {
+            return true;
+        }
+        let Some(info) = process_info(up) else { break };
+        (up, steps) = (info.parent as i32, steps + 1);
+    }
+    opener(pid).is_some_and(|by| apps.contains(&by))
+        && !program_file(pid).is_some_and(|program| program.ancestors().any(|folder| is_chromium(folder)))
+}
+
+/// Whether a program has only just started. macOS knows who had it opened a
+/// moment after its start (seen: 0.006 to 0.03 seconds): a look before that
+/// says nobody did.
+fn just_started(program: &Process) -> bool {
+    let (now, born) = (clock(), program.born);
+    now.0 as f64 - born.0 as f64 + (now.1 as f64 - born.1 as f64) / 1e6 < JUST_STARTED
+}
+
+/// Who of the agent started a program: a command of its shell, or one of
+/// `apps`. None for any other program, and for one it is too soon to know of
+/// (`just_started`): that one is asked about again.
+unsafe fn started_by(pid: i32, groups: &[i32], apps: &[i32]) -> Option<&'static str> {
+    /// The programs no app of the agent started: that does not change, and they are not asked about again.
+    static NOT_THEIRS: Mutex<Vec<Process>> = Mutex::new(Vec::new());
+    if of_a_command(pid, groups) {
+        return Some("a command of the agent's shell");
+    }
+    let program = process(pid)?;
+    let mut others = NOT_THEIRS.lock().unwrap();
+    if others.contains(&program) {
+        return None;
+    }
+    if of_an_app(pid, apps) {
+        return Some("an app of the agent");
+    }
+    if !just_started(&program) {
+        others.retain(|other| alive(other));
+        others.push(program);
+    }
+    None
+}
+
 /// What a command of the agent's shell starts by itself is the agent's too:
 /// a program run by its path, a window a script makes (Python, Swift). macOS
 /// opens such a window where it opens any new one, on your screen as a rule,
@@ -2090,25 +2192,51 @@ unsafe fn of_a_command(pid: i32, groups: &[i32]) -> bool {
 /// second of a command. A program that makes itself the front app, as most
 /// do when they start, has your keyboard for that time.
 ///
-/// Not taken on: an app the command asks macOS itself to start (it is no
+/// The same for a program an app of the agent starts (`of_an_app`): the
+/// agent opens a picture in its browser's list of downloads, and Preview comes
+/// up (seen: 0.04 seconds on your screen). Not when the app is with you
+/// (`send_away`): then you opened it.
+///
+/// While your screen shows an app of yours in full screen, such a window comes
+/// up on the desktop behind it, on show nowhere. So the new windows are looked
+/// at too (`new_windows`), as soon as they are on a desktop.
+///
+/// Not taken on: an app a command asks macOS itself to start (it is no
 /// process of the command; the run's own `open` is the way for that), and an
-/// app of yours a command only talks to.
+/// app of yours that ran already when a command or an app of the agent
+/// handed it something: it is your copy, and it opens that on your screen.
 unsafe fn adopt(windows: &[Window]) {
+    /// New windows that may be of a program the agent started: their ids, and since when. Each is looked at
+    /// until it is on a desktop, for WINDOW_WAIT seconds.
+    static WAITING: Mutex<Vec<(u32, Instant)>> = Mutex::new(Vec::new());
+    let new = new_windows(); // in every round: it is what came since the last one
     let groups = GROUPS.lock().unwrap().live.clone();
-    if groups.is_empty() {
+    let apps: Vec<App> = started_apps().into_iter().filter(|app| alive(&app.process)).collect();
+    if groups.is_empty() && apps.is_empty() {
         return;
     }
-    let known: Vec<i32> = started_apps().iter().filter(|app| alive(&app.process)).map(|app| app.process.pid).collect();
-    let mut asked = vec![std::process::id() as i32];
-    for window in windows.iter().filter(|w| w.layer == 0 && real(w)) {
+    let known: Vec<i32> = apps.iter().map(|app| app.process.pid).chain([std::process::id() as i32]).collect();
+    let here: Vec<i32> = apps.iter().filter(|app| app.stage != Stage::WithYou).map(|app| app.process.pid).collect();
+    let may_be = |pid: i32| !known.contains(&pid) && (started_by(pid, &groups, &here).is_some()
+        || process(pid).is_some_and(|program| just_started(&program)));
+    let (mut waiting, mut behind) = (WAITING.lock().unwrap(), Vec::new());
+    waiting.extend(new.into_iter().map(|id| (id, Instant::now())));
+    waiting.retain(|&(id, since)| {
+        match window_of(id) {
+            Some(window) if !may_be(window.pid) => return false,
+            Some(window) if on_a_desktop(id) => behind.push(window),
+            _ => {}
+        }
+        since.elapsed().as_secs_f64() < WINDOW_WAIT
+    });
+    let mut asked = known.clone();
+    for window in windows.iter().chain(&behind).filter(|w| w.layer != MENU_BAR_SIGNS && real(w)) {
         let pid = window.pid;
-        if known.contains(&pid) || asked.contains(&pid) {
+        if asked.contains(&pid) {
             continue;
         }
         asked.push(pid);
-        if !of_a_command(pid, &groups) {
-            continue;
-        }
+        let Some(by) = started_by(pid, &groups, &here) else { continue };
         let Some(process) = process(pid) else { continue };
         match start_guard() {
             Ok(()) => tell_guard(pid),
@@ -2123,19 +2251,18 @@ unsafe fn adopt(windows: &[Window]) {
             sleep(0.02);
         }
         let name = app_name(pid);
-        eprintln!("{name} (process {pid}) was started by a command of the agent's shell: it is the agent's now, and its windows go to the Agent screen");
+        eprintln!("{name} (process {pid}) was started by {by}: it is the agent's now, and its windows go to the Agent screen");
         APPS.lock().unwrap().push(App { process, name, stage: Stage::Hidden, back: None, again: 0 });
     }
 }
 
 /// One round of the keeper. A window a started app opens later has to be on
-/// the Agent screen too. A new document comes up there by itself, as a
-/// tab (see APP_SETTINGS). Any other new window (About, Settings, a dialog)
-/// comes up on your screen, wherever the app's other windows are (seen). So
-/// any window on show of a started app that lies on a screen of yours is
-/// moved onto the display. Seen: such a window was on your screen for about
-/// 0.1 seconds, and for 0.01 to 0.06 after `expect_window`. And an app that
-/// is still hidden because it had no window is brought out once it has one.
+/// the Agent screen too. The app tells of it, and it is moved at once
+/// (`listen`). This is for the windows nobody told of: any window on show of a
+/// started app that lies on a screen of yours is moved onto the display.
+/// Seen: such a window was on your screen for about 0.1 seconds, and for 0.01
+/// to 0.06 after `expect_window`. And an app that is still hidden because it
+/// had no window is brought out once it has one.
 unsafe fn keep(display: u32, windows: &[Window]) {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _one = ONE_AT_A_TIME.lock().unwrap();
@@ -2162,6 +2289,124 @@ unsafe fn keep(display: u32, windows: &[Window]) {
             place(display, &astray);
         }
     }
+}
+
+// ---- the windows that come later
+//
+// The rule, for every app: a window of an app of the agent is on the Agent
+// screen. A new document comes up there by itself, as a tab (see
+// APP_SETTINGS). Any other new window comes up on your screen, wherever the
+// app's other windows are (seen), and no app can be told otherwise. So each
+// app of the agent is asked once to tell of every window it makes, whatever
+// it is, and that window is moved the moment it is told of.
+//
+// It is also the only way to some of them. While your screen shows an app of
+// yours in full screen, a new window comes up on the desktop behind it: you
+// do not see it, and neither does the agent, as no list has it, not the one
+// of the windows on show and not the app's own (seen with 10 of 22 kinds of
+// windows). The app tells of it all the same, and it moves from there too.
+
+/// An app that tells of its new windows (`listen`).
+struct Listener {
+    process: Process,
+    /// The AXObserver: when it is released it takes itself off the run loop.
+    _observer: Cf,
+}
+
+/// A new window an app told of.
+struct NewWindow {
+    window: Cf,
+    pid: i32,
+    since: Instant,
+}
+
+thread_local! {
+    /// The windows told of in the last NEW_FOR seconds. Only the listening thread has them.
+    static NEW_WINDOWS: RefCell<Vec<NewWindow>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What macOS calls, on the listening thread, the moment an app made a window.
+unsafe extern "C" fn window_came(_observer: Id, window: Id, _what: Id, _info: *mut c_void) {
+    let mut pid = 0;
+    if AXUIElementGetPid(window, &mut pid) == 0 {
+        AXUIElementSetMessagingTimeout(window, 1.0);
+        let window = Cf(CFRetain(window));
+        NEW_WINDOWS.with_borrow_mut(|all| all.push(NewWindow { window, pid, since: Instant::now() }));
+    }
+}
+
+/// One look at the windows told of: each that is on a screen of yours is moved
+/// onto the Agent screen. An app may move a window once more after it told of
+/// it, or put it back where it was, so each is looked after for NEW_FOR
+/// seconds. True when one was moved now.
+unsafe fn bring(display: u32) -> bool {
+    let stage_of = |pid: i32| started_apps().into_iter().rev()
+        .find(|app| app.process.pid == pid && alive(&app.process)).map(|app| app.stage);
+    let (mut windows, mut moved) = (NEW_WINDOWS.take(), false);
+    windows.retain_mut(|new| {
+        match stage_of(new.pid) {
+            None | Some(Stage::WithYou) => return false, // ended, or with you: then its windows are with you too
+            Some(Stage::Starting | Stage::Hidden) => {
+                new.since = Instant::now(); // `start` and the keeper move its first windows, and it is looked at after that
+                return true;
+            }
+            Some(Stage::Shown | Stage::Returning) => {}
+        }
+        if ax_frame(new.window.0).is_some_and(|frame| on_your_screens(&frame, display)) {
+            // Not while an app changes screens (`send_away`). The place was asked for before that: an app
+            // that is slow to answer must not hold the watcher up.
+            let _round = ROUND.lock().unwrap_or_else(|broken| broken.into_inner());
+            if stage_of(new.pid) != Some(Stage::WithYou) {
+                place(display, std::slice::from_ref(&new.window));
+                moved = true;
+            }
+        }
+        new.since.elapsed().as_secs_f64() < NEW_FOR
+    });
+    NEW_WINDOWS.with_borrow_mut(|all| all.append(&mut windows));
+    moved
+}
+
+/// Have every app of the agent tell of its new windows, and move them: a
+/// thread of its own, for as long as this program runs. An app is asked as
+/// soon as it answers, also while it starts. It can be slow to answer then,
+/// so this is no work for the watcher, which must not wait. Between two
+/// windows this thread sleeps: it asks no app anything.
+fn listen(display: u32) {
+    thread::spawn(move || unsafe {
+        let mut listeners: Vec<Listener> = Vec::new();
+        loop {
+            let pool = objc_autoreleasePoolPush();
+            listeners.retain(|one| alive(&one.process));
+            for app in started_apps() {
+                if listeners.iter().any(|one| one.process == app.process) || !alive(&app.process) {
+                    continue;
+                }
+                let mut observer: Id = null_mut();
+                if AXObserverCreate(app.process.pid, window_came, &mut observer) != 0 {
+                    continue;
+                }
+                let (observer, element, what) = (Cf(observer), ax_app(app.process.pid), Cf(cf_string("AXWindowCreated")));
+                // One that does not answer yet is asked again in the next round.
+                if AXObserverAddNotification(observer.0, element.0, what.0, null_mut()) == 0 {
+                    CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(observer.0), RUN_LOOP_DEFAULT_MODE);
+                    listeners.push(Listener { process: app.process, _observer: observer });
+                }
+            }
+            let wait = if bring(display) { MOVED_LOOK } else { WATCH_EVERY };
+            // The windows come in here (`window_came`), and each ends the wait.
+            match CFRunLoopRunInMode(RUN_LOOP_DEFAULT_MODE, wait, 1) {
+                RUN_LOOP_FINISHED => sleep(wait), // no app yet
+                RUN_LOOP_HANDLED => {
+                    // Some apps come in front of yours with a new window (a browser): not until the watcher's next round.
+                    let _round = ROUND.lock().unwrap_or_else(|broken| broken.into_inner());
+                    look();
+                }
+                _ => {}
+            }
+            objc_autoreleasePoolPop(pool);
+        }
+    });
 }
 
 /// How many rounds a window of yours that will not move is tried before it is left alone.
@@ -2930,14 +3175,31 @@ fn saw(what: String) {
 /// it was sent back: it would have your keyboard every other round. It is
 /// shown again after 2 seconds, then after 4, and so on up to 64: no app stays
 /// hidden for good.
+///
+/// A program the agent just started has the front before it has a window, as
+/// macOS gives it to what it opens. It is no app of the agent yet (`adopt`),
+/// and your app gets the front back all the same: with the front, its window
+/// would take your screen out of full screen, to the desktop it is on (seen).
 unsafe fn look() {
     static YOURS: Mutex<Option<Serial>> = Mutex::new(None);
     let (front, keyboard) = (front_serial(), keyboard_process());
     let front_pid = front.and_then(|serial| pid_of(&serial));
     let apps = started_apps();
+    let here: Vec<i32> = apps.iter().filter(|app| app.stage != Stage::WithYou).map(|app| app.process.pid).collect();
     let mut yours = YOURS.lock().unwrap();
-    if front_pid.is_some() && !apps.iter().any(|app| front_pid == Some(app.process.pid) && app.stage != Stage::WithYou) {
-        *yours = front;
+    if let Some(pid) = front_pid.filter(|pid| !here.contains(pid)) {
+        let with_you = apps.iter().any(|app| app.process.pid == pid);
+        if with_you || started_by(pid, &GROUPS.lock().unwrap().live, &here).is_none() {
+            if !process(pid).is_some_and(|program| just_started(&program)) {
+                *yours = front; // one that has just started may still turn out to be the agent's
+            }
+        } else {
+            saw(format!("{} was the front app", app_name(pid)));
+            expect_window(); // its first window comes next
+            if let Some(yours) = yours.filter(|yours| !is_hidden(yours)) {
+                give_front(&yours, pid);
+            }
+        }
     }
     for app in apps {
         let pid = app.process.pid;
@@ -2994,6 +3256,7 @@ fn sent_back(pid: i32, stage: Stage, again: u32) {
 /// end the program while there is no viewer window to close: the apps end
 /// first, then the display goes with the program.
 fn watch(display: u32) {
+    listen(display);
     thread::spawn(move || loop {
         if INTERRUPTED.load(Ordering::SeqCst) && VIEWER.get().is_none() {
             // A start in flight first gets its app to the guard: then none is left that nobody ends.
@@ -3015,9 +3278,9 @@ fn watch(display: u32) {
             if read_groups() {
                 expect_window(); // a command of the agent's shell has started: what it opens is seen at once
             }
-            adopt(&windows); // before `send_home`: what a command started is not yours
+            look(); // before `adopt`: a program that has the front gives it back first. Also with no app: your app is known then
+            adopt(&windows); // before `send_home`: what a command or an app of the agent started is not yours
             if !APPS.lock().unwrap().is_empty() {
-                look();
                 keep(display, &windows);
             }
             send_home(display, &windows); // also while the agent has no app: the display is there
@@ -3029,10 +3292,10 @@ fn watch(display: u32) {
     });
 }
 
-/// Tell the keeper that a new window may come now: for the next second it
-/// looks every 10 ms. Call it with every click and key the agent sends: a
-/// window an app opens then (About, Settings, a dialog) comes up on your
-/// screen, and the sooner the keeper sees it, the shorter it is there.
+/// Tell the keeper that a new window may come now that nobody tells of: for
+/// the next second it looks every 10 ms. It is for the moments when an app
+/// starts, a command of the agent's shell starts, or an app changes screens:
+/// the sooner the keeper sees such a window, the shorter it is on your screen.
 fn expect_window() {
     QUICK_ROUNDS.store(100, Ordering::Relaxed);
 }
@@ -3111,7 +3374,11 @@ unsafe fn text_in(dictionary: Id, key: Id) -> String {
 /// the name of its app and its title. macOS gives the titles only with
 /// Screen Recording allowed.
 unsafe fn listed_windows(named: bool) -> Vec<(Window, String, String)> {
-    let list = Cf(CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | NO_DESKTOP, 0));
+    windows_in(Cf(CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | NO_DESKTOP, 0)), named)
+}
+
+/// The windows of a list macOS gave.
+unsafe fn windows_in(list: Cf, named: bool) -> Vec<(Window, String, String)> {
     let mut windows = Vec::new();
     if list.0.is_null() {
         return windows;
@@ -3141,6 +3408,44 @@ unsafe fn listed_windows(named: bool) -> Vec<(Window, String, String)> {
 /// The same without the names: what the input, the keeper and the watcher look at.
 unsafe fn windows_on_screen() -> Vec<Window> {
     listed_windows(false).into_iter().map(|(window, _, _)| window).collect()
+}
+
+/// The ids of the windows that came since the last call, on show or not. macOS
+/// gives the ids of all there are in 0.13 ms, so only the new ones need a
+/// closer look. None at the first call.
+unsafe fn new_windows() -> Vec<u32> {
+    static KNOWN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+    let list = Cf(CGWindowListCreate(ALL_WINDOWS, 0));
+    if list.0.is_null() {
+        return Vec::new();
+    }
+    let mut ids: Vec<u32> = (0..CFArrayGetCount(list.0)).map(|n| CFArrayGetValueAtIndex(list.0, n) as usize as u32).collect();
+    ids.sort_unstable();
+    let mut known = KNOWN.lock().unwrap();
+    let first = known.is_empty();
+    let new = ids.iter().copied().filter(|id| !first && known.binary_search(id).is_err()).collect();
+    *known = ids;
+    new
+}
+
+/// A window by its id, on show or not. None when there is none of that id, and
+/// for a moment after a window came: macOS has its id first, and says a little
+/// later whose it is and how large (seen).
+unsafe fn window_of(id: u32) -> Option<Window> {
+    windows_in(Cf(CGWindowListCopyWindowInfo(THIS_WINDOW, id)), false).into_iter().map(|(window, _, _)| window).next()
+}
+
+/// Whether a window is on a desktop, also on one that is not up. A window a
+/// program made and never showed is on none (seen). False when this macOS
+/// does not say.
+unsafe fn on_a_desktop(id: u32) -> bool {
+    let (me, ask) = (private_function("SLSMainConnectionID"), private_function("SLSCopySpacesForWindows"));
+    let (Some(me), Some(ask)) = (me, ask) else { return false };
+    let me = std::mem::transmute::<*mut c_void, Connection>(me)();
+    let number = msg!(Id; class("NSNumber"), "numberWithUnsignedInt:", id => u32);
+    let one = msg!(Id; class("NSArray"), "arrayWithObject:", number => Id);
+    let desktops = Cf(std::mem::transmute::<*mut c_void, DesktopsOf>(ask)(me, 7, one));
+    !desktops.0.is_null() && CFArrayGetCount(desktops.0) > 0
 }
 
 fn holds(frame: &Rect, x: f64, y: f64) -> bool {
