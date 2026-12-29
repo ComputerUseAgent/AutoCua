@@ -9,9 +9,9 @@
 # elements (the macOS scanner's AXPress rule) and the fallback when the
 # portal session is unavailable.
 #
-# In an Agent screen run, left_click, right_click, input and scroll (and
-# hotkey, in hotkey/service.py) act on the Agent screen instead, with its own
-# pointer and keyboard: see "Agent screen" below.
+# In an Agent screen run, left_click, right_click, input, scroll and typewrite
+# (and hotkey, in hotkey/service.py) act on the Agent screen instead, with its
+# own pointer and keyboard: see "Agent screen" below.
 
 import logging
 import select
@@ -79,10 +79,11 @@ SLOW_TYPING_APPS = [
 # keyboard when it is clicked, or when it opens in front of the others. The
 # click does (give_keyboard), as a window manager would: the keys after a
 # click go where the click went, also when another window had taken the
-# keyboard for itself. And a hotkey first does what a window manager would
-# have done since (keyboard_to_front): a window that has opened in front
-# since the keyboard was last given gets it, so a dialog that has just opened
-# gets the Enter meant for it, not the window under it that was clicked last.
+# keyboard for itself. And a hotkey and a typewrite first do what a window
+# manager would have done since (keyboard_to_front): a window that has opened
+# in front since the keyboard was last given gets it, so a dialog that has
+# just opened gets the Enter meant for it, not the window under it that was
+# clicked last.
 #
 # X's requests are written by hand, as agent_screen/linux/Linux_CUA.rs writes
 # its own: the few used here need no X library.
@@ -90,11 +91,11 @@ SLOW_TYPING_APPS = [
 _AGENT_SCREEN_X_WAIT = 10.0          # seconds the Agent screen gets to answer a request
 _AGENT_SCREEN_CLICK_TAKEN = 0.18     # input: seconds after the click before the text goes in (a page may open another box on the click)
 _AGENT_SCREEN_NEW_KEY_REST = 0.1     # seconds the apps get to hear that a key makes a new character, before it is pressed
-_AGENT_SCREEN_KEYBOARD_REST = 0.05   # hotkey: seconds a window just given the keyboard gets to hear of it
+_AGENT_SCREEN_KEYBOARD_REST = 0.05   # hotkey, typewrite: seconds a window just given the keyboard gets to hear of it
 _AGENT_SCREEN_LOST = "the Agent screen was lost to the agent's mouse and keyboard"
 # The app windows that were on show on the Agent screen when the keyboard was
-# last given there, by a click or for a hotkey: one that is in front and not
-# among them has opened since (keyboard_to_front).
+# last given there, by a click or for a hotkey or a typewrite: one that is in
+# front and not among them has opened since (keyboard_to_front).
 _agent_screen_seen = frozenset()
 
 # X's requests used there, by their numbers in its protocol, and XTEST's own
@@ -356,13 +357,14 @@ class _AgentScreenInput:
         return True
 
     def keyboard_to_front(self):
-        """Before a hotkey's keys go out: what a window manager would have
-        done with the keyboard since it was last given. The window in front
-        (the top one of the apps' windows) gets it when no window has it, and
-        when it has opened since: a dialog over the window that was clicked.
-        Else the keyboard stays where the last click put it, also under a
-        window that was in front already then. A window that gets it now has
-        a moment to hear of it. False when no app has a window open there."""
+        """Before a hotkey's keys or a typewrite's text go out: what a window
+        manager would have done with the keyboard since it was last given.
+        The window in front (the top one of the apps' windows) gets it when
+        no window has it, and when it has opened since: a dialog over the
+        window that was clicked. Else the keyboard stays where the last click
+        put it, also under a window that was in front already then. A window
+        that gets it now has a moment to hear of it. False when no app has a
+        window open there."""
         global _agent_screen_seen
         windows = self._app_windows()
         if not windows:
@@ -652,10 +654,11 @@ class ControllerService:
         self.elements_mapping = {}
         self.application_name = ""
         self.stop_event = stop_event
-        # An Agent screen run: left_click, right_click, input and scroll work on
-        # the Agent screen (agent_screen/linux/service.py), each by its Agent
-        # screen branch, with the Agent screen's own pointer and keyboard
-        # (_AgentScreenInput above). Off by default: the person's own screen.
+        # An Agent screen run: left_click, right_click, input, scroll and
+        # typewrite work on the Agent screen (agent_screen/linux/service.py),
+        # each by its Agent screen branch, with the Agent screen's own pointer
+        # and keyboard (_AgentScreenInput above). Off by default: the person's
+        # own screen.
         # The controller view sets it from the run's `control`.
         self.agent_screen = False
 
@@ -785,7 +788,7 @@ class ControllerService:
         return element_info, None
 
     # ------------------------------------------------------------------
-    # Agent screen: left_click, right_click, input and scroll on the agent's own display
+    # Agent screen: left_click, right_click, input, scroll and typewrite on the agent's own display
     # ------------------------------------------------------------------
 
     def _click_on_agent_screen(self, index, element_info, count, action, right=False):
@@ -879,6 +882,47 @@ class ControllerService:
 
         return {"status": "success", "action": "scroll", "index": index,
                 "direction": direction, "element_name": element_info.get('name', 'Unknown')}
+
+    def _typewrite_on_agent_screen(self, text):
+        """An Agent screen run: typewrite there, done as on the person's
+        screen: the text goes in where the cursor is, in the window that has
+        the keyboard on the Agent screen (the one clicked last, or one that
+        has opened in front since: keyboard_to_front, as for a hotkey). It is
+        pasted whole through the Agent screen's own clipboard, or typed key
+        by key, by the rule of _type_value. A paste the app does not collect
+        is typed. The person's keyboard and clipboard are not used
+        (_AgentScreenInput). After a Stop nothing more is sent."""
+        stopped = {"status": "stopped", "action": "typewrite", "message": "Stopped by user"}
+        is_slow_app = any(app in self.application_name.lower()
+                          for app in SLOW_TYPING_APPS)
+        paste = '\n' in text or (not is_slow_app and (
+            len(text) >= KEYSTROKE_FASTER_BELOW or not text.isascii()))
+        try:
+            if self.stop_event and self.stop_event.is_set():
+                logger.info("Agent screen: typewrite interrupted by stop_event")
+                return stopped
+            with _AgentScreenInput() as inp:
+                if not inp.keyboard_to_front():
+                    raise RuntimeError("no app has a window open on the Agent screen to type in: open one first")
+                pasted = False
+                if text and paste:
+                    try:
+                        inp.paste_text(text)
+                        pasted = True
+                    except RuntimeError as e:
+                        logger.info(f"Agent screen: the paste did not go in ({e}); typing the text instead")
+                if not pasted and not inp.type_text(text, interval=0.05 if is_slow_app else 0.04,
+                                                    stop=self.stop_event):
+                    logger.info("Agent screen: typewrite interrupted by stop_event")
+                    return stopped
+        except RuntimeError as e:
+            logger.error(f"Agent screen: typewrite failed: {e}")
+            return {"status": "error", "action": "typewrite", "message": str(e)}
+        time.sleep(0.22)
+
+        logger.info(f"Agent screen: typewrite {'pasted' if pasted else 'typed'} '{text}' ({len(text)} chars)")
+        return {"status": "success", "action": "typewrite", "text": text,
+                "message": "verify yourself using visual"}
 
     # ------------------------------------------------------------------
     # Public API
@@ -1151,6 +1195,12 @@ class ControllerService:
         _type_value)."""
         try:
             text = "" if text is None else str(text)
+
+            # An Agent screen run: the same typing there (_typewrite_on_agent_screen).
+            # It never falls through to the person's keyboard below.
+            if self.agent_screen:
+                return self._typewrite_on_agent_screen(text)
+
             halted, _ = self._type_value(text, "typewrite", insert=True)
             if halted:
                 logger.info("typewrite interrupted by stop_event")

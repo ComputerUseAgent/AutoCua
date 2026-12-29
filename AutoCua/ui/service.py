@@ -2559,8 +2559,8 @@ def _start_agent_run(data, via=None, hooks=None):
         # Mac, on a display of its own (AutoCua/agent_screen/mac), so the
         # user keeps their screen, mouse and keyboard. On Linux, on a display
         # of its own too (AutoCua/agent_screen/linux), with the shell, the
-        # scan, left_click, right_click, input, scroll and hotkey joined to it
-        # so far: see run_agent.
+        # scan, left_click, right_click, input, typewrite, scroll, hotkey and
+        # screenshot joined to it: see run_agent.
         agent_screen_asked = (data.get('control') or '').strip().lower() == 'agent_screen'
         agent_screen_run = agent_mode == 'computer' and agent_screen_asked
         # A saved push_screen or app_exchange question's Yes (an approval with no
@@ -2924,9 +2924,10 @@ def _start_agent_run(data, via=None, hooks=None):
 
                 # Linux's Agent screen (AutoCua/agent_screen/linux) is made here and
                 # its first picture shown in the page (the screen box, then LIVE).
-                # The shell, the scan, left_click, right_click, input, scroll and
-                # hotkey are joined to it so far; typewrite is not yet, and still
-                # acts on the user's own screen.
+                # The shell, the scan, left_click, right_click, input, typewrite,
+                # scroll, hotkey and screenshot are joined to it: all of the
+                # controller's own screen tools, so none of them acts on the
+                # user's own screen in such a run.
                 if agent_screen_run and IS_LINUX:
                     import base64
                     from AutoCua.agent_screen.linux.service import agent_screen

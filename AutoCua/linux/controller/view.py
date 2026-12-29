@@ -152,8 +152,9 @@ class ControllerView:
         screen, the default). The main driver sets it. On the Agent screen the
         shell tool runs its commands through AgentScreenShell (tool/shell.rs),
         so an app a command starts opens there, and left_click, right_click,
-        input, scroll and hotkey do their work there, by the Agent screen
-        branch in the tool itself (ControllerService, HotkeyService)."""
+        input, typewrite, scroll, hotkey and screenshot do their work there,
+        by the Agent screen branch in the tool itself (ControllerService,
+        HotkeyService, ScreenshotService)."""
         return self._control
 
     @control.setter
@@ -161,6 +162,7 @@ class ControllerView:
         self._control = 'agent_screen' if value == 'agent_screen' else 'full'
         self.controller_service.agent_screen = self._control == 'agent_screen'
         self.hotkey_service.agent_screen = self._control == 'agent_screen'
+        self.screenshot_service.agent_screen = self._control == 'agent_screen'
         self.shell_service.sandbox = (AgentScreenShell(self._full_shell) if self._control == 'agent_screen'
                                       else self._full_shell)
 

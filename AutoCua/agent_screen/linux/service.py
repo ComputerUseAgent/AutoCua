@@ -11,9 +11,10 @@ agent's mouse drawn into it (`film`). `mouse_to`, `mouse_drag_to` and
 the agent's mouse to its point first. `windows` lists its windows for the
 scan (AgentScreenScanner, in scan.py beside this file). Not here: what the
 controller's tools do on it. That is theirs (linux/controller): the shell
-opens apps on it (tool/shell.rs), and left_click, right_click, input, scroll
-and hotkey click, type, scroll and press keys on it (service.py,
-hotkey/service.py). typewrite is not joined to it yet.
+opens apps on it (tool/shell.rs), left_click, right_click, input, typewrite,
+scroll and hotkey click, type, scroll and press keys on it (service.py,
+hotkey/service.py), and screenshot saves an element's piece of its picture
+(tool/screenshot.rs).
 
 The screen is Xvfb, the X server that keeps its screen in memory and shows it
 on no monitor. It is a display server of its own, beside the person's desktop
