@@ -23,7 +23,7 @@ from Quartz import (
     CGEventCreateKeyboardEvent, CGEventKeyboardSetUnicodeString,
     CGWarpMouseCursorPosition, CGAssociateMouseAndMouseCursorPosition,
     CGPointMake,
-    CGWindowListCopyWindowInfo, kCGWindowListOptionOnScreenOnly,
+    CGWindowListCopyWindowInfo, kCGWindowListOptionAll, kCGWindowListOptionOnScreenOnly,
     kCGWindowListExcludeDesktopElements, kCGNullWindowID,
     kCGWindowNumber, kCGWindowOwnerPID, kCGWindowLayer, kCGWindowBounds,
     kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventLeftMouseUp,
@@ -40,11 +40,12 @@ from ApplicationServices import (AXIsProcessTrusted, AXUIElementPerformAction, A
                                  AXUIElementCopyElementAtPosition,
                                  AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementGetPid,
                                  AXUIElementSetMessagingTimeout, AXUIElementSetAttributeValue,
-                                 AXValueCreate, AXValueGetValue, kAXErrorCannotComplete, kAXValueCFRangeType,
-                                 kAXValueCGPointType)
-from Cocoa import (NSApplicationActivateIgnoringOtherApps, NSData,
+                                 AXValueCreate, AXValueGetValue, kAXErrorCannotComplete, kAXErrorInvalidUIElement,
+                                 kAXValueCFRangeType, kAXValueCGPointType)
+from Cocoa import (NSApplicationActivateIgnoringOtherApps, NSData, NSEvent,
                    NSPasteboard, NSPasteboardItem, NSPasteboardTypeString)
-from ..tree.element import get_screen, _find_topmost_app_on_screen, _apps_front_to_back, find_app, ax_attr, ax_attrs, get_frame, Rect, MAX_DEPTH
+from ..tree.element import (get_screen, _find_topmost_app_on_screen, _apps_front_to_back, find_app, ax_attr, ax_attrs,
+                            get_frame, build_label, Rect, ELEMENT_CONFIG, MAX_DEPTH)
 
 # pyautogui only used for keyboard + scroll (not mouse clicks)
 pyautogui.MINIMUM_DURATION = 0
@@ -64,6 +65,10 @@ _PASTE_MARKERS = ("org.nspasteboard.TransientType", "org.nspasteboard.ConcealedT
 _EDITABLE_TYPES = frozenset({"TextField", "TextArea", "ComboBox"})
 _GAP_MAX_DEPTH = 3       # child levels followed to reach real content
 _GAP_MAX_CHILDREN = 50   # children read per level
+
+# What a press does something on by itself. With one of these in the middle of another one, a press there is its own.
+_PRESSED = _EDITABLE_TYPES | {"Button", "Link", "CheckBox", "RadioButton", "PopUpButton", "MenuButton"}
+_TWO_LINES = 28          # points high at least: a link that goes over two lines of text
 
 
 class _ClipboardUnavailable(Exception):
@@ -305,6 +310,23 @@ def is_at(element, x, y):
     return holder is not None and holder == first
 
 
+def _is_on(element, x, y):
+    """Whether a press at (x, y) lands on `element` or a part of it, None when
+    its app names nothing there. Asked twice, two frames apart: the first
+    answer of Chrome, Brave and Electron apps comes from the boxes alone, and
+    the box of a link over two lines holds words that are not the link's."""
+    _named_at(element, x, y, 0.3)
+    time.sleep(0.03)
+    named = _named_at(element, x, y, 0.3)
+    if named is None:
+        return None
+    for _ in range(MAX_DEPTH):
+        if named is None or named == element:
+            break
+        named = ax_attr(named, "AXParent")
+    return named is not None
+
+
 def what_takes(element, x, y):
     """What takes a press at (x, y), the click point of `element`, for the
     watchdog to look for there later: the element, when its app names it, else
@@ -326,6 +348,36 @@ def _let_go(element, seen, x, y, held):
     time.sleep(0.02)
     now = frame_now(element, 0.05) if seen is not None else None
     return (x, y) if now is None else (x + now.left - seen.left, y + now.top - seen.top)
+
+
+def _each_click(element, count, x, y):
+    """The clicks of a click, a double or a triple click at the point (x, y)
+    of `element`: (number, x, y) for each. The first one can move the element:
+    a file chosen in an Open window goes 307 points to the left, by its
+    preview, and the second click landed beside it. Then they start again
+    where it is by then, once, and not before the double click time of macOS
+    is over: sooner, or with the first click at the old place, that window
+    takes none for a double click (measured 2026-12-29). An app at work on the
+    first click is waited for, 0.5 s at most. No button is held meanwhile."""
+    seen = frame_now(element, 0.1) if count > 1 else None
+    for again in (True, False):
+        for click in range(1, count + 1):
+            yield click, x, y
+            if click == count:
+                return
+            if seen is not None:
+                _named_at(element, x, y, 0.1)      # a browser brings its places up to date
+            time.sleep(0.08)                       # well inside the double click time
+            now = frame_now(element, 0.5) if seen is not None else None
+            if now is None:
+                continue
+            moved = again and max(abs(now.left - seen.left), abs(now.top - seen.top)) > 4      # less: a button sinks in
+            if moved:
+                time.sleep(NSEvent.doubleClickInterval())
+                now = frame_now(element, 0.5) or now
+            x, y, seen = x + now.left - seen.left, y + now.top - seen.top, now
+            if moved:
+                break
 
 
 def _in_view(element, rect):
@@ -460,7 +512,9 @@ def _agent_screen_window_at(place, pids, x, y):
     the app by its process id. The strip each app owns along the top of the
     Agent screen (its piece of the menu bar) is not a window to click in, and
     neither is a window a click passes through (_agent_screen_passes_clicks):
-    the click goes to the window under it, as a real click does.
+    the click goes to the window under it, as a real click does. A window of
+    a helper macOS runs for one of the apps is theirs: the list that opens
+    under a button of the Save window (_agent_screen_drawn_by).
     Gives (window id, process id, layer, left, top), or None."""
     listed = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
                                         kCGNullWindowID) or []
@@ -469,7 +523,8 @@ def _agent_screen_window_at(place, pids, x, y):
         left, top = float(bounds.get("X", 0)), float(bounds.get("Y", 0))
         wide, high = float(bounds.get("Width", 0)), float(bounds.get("Height", 0))
         layer = int(about.get(kCGWindowLayer, 0))
-        if pid not in pids or not (left <= x < left + wide and top <= y < top + high):
+        if (not (left <= x < left + wide and top <= y < top + high)
+                or (pid not in pids and _responsible_for(pid) not in pids)):
             continue
         if layer == 0 and high <= _MENU_BAR_HIGH and (left, top, wide) == tuple(place[:3]):
             continue
@@ -477,6 +532,31 @@ def _agent_screen_window_at(place, pids, x, y):
             continue
         return int(about[kCGWindowNumber]), pid, layer, left, top
     return None
+
+
+def _agent_screen_drawn_by(pid, window):
+    """Who draws the inside of `window`, a window of the app `pid`, and takes
+    the clicks and keys for it: (process id, window id). The app itself, but
+    for the Save and Open windows of macOS. A helper macOS runs for the app
+    draws those, in a window of its own that does not show, at the very place
+    of the app's. A real click goes to the helper. One handed to the app was
+    lost, and so was Enter (measured 2026-12-29 in Brave and TextEdit: Save
+    did nothing; handed to the helper it saved). The look takes 2 ms."""
+    listed = CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID) or []
+    frame = next((about.get(kCGWindowBounds) for about in listed if int(about[kCGWindowNumber]) == window), None)
+    for about in listed if frame is not None else ():
+        owner = int(about.get(kCGWindowOwnerPID, -1))
+        if owner != pid and about.get(kCGWindowBounds) == frame and _responsible_for(owner) == pid:
+            return owner, int(about[kCGWindowNumber])
+    return pid, window
+
+
+def _agent_screen_keys_to(pid, window):
+    """The process that takes the keys for `window`, a window of the app
+    `pid`: of the app and the helpers macOS runs for it, the one with a list
+    open, else the one that draws the window (_agent_screen_drawn_by)."""
+    return next((owner for owner, layer, _ in _lent_windows(pid).values()
+                 if layer == CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey)), None) or _agent_screen_drawn_by(pid, window)[0]
 
 
 def _agent_screen_desktop_at(place, x, y):
@@ -944,9 +1024,10 @@ def _agent_screen_front(place, pids):
 _last_key = {}      # the app's process id: when it was handed its last key
 
 
-def _agent_screen_press(pid, code, text, flags=0):
+def _agent_screen_press(pid, code, text, flags=0, to=None):
     """One key, down and up, handed to the app `pid` alone: the key `code`,
-    typing `text`, with the modifier keys `flags` held and no other."""
+    typing `text`, with the modifier keys `flags` held and no other. `to`: who
+    takes the keys of its window, when not the app (_agent_screen_keys_to)."""
     _last_key[pid] = time.monotonic()
     source = CGEventSourceCreate(kCGEventSourceStatePrivate)
     for down in (True, False):
@@ -955,7 +1036,7 @@ def _agent_screen_press(pid, code, text, flags=0):
             raise RuntimeError("macOS made no key event")
         CGEventKeyboardSetUnicodeString(event, len(text.encode("utf-16-le")) // 2, text)
         CGEventSetFlags(event, flags)
-        CGEventPostToPid(pid, event)
+        CGEventPostToPid(to or pid, event)
 
 
 def _after_keys(pid):
@@ -1206,7 +1287,8 @@ class ControllerService:
         CGEventPost(kCGHIDEventTap, move)
 
         # Click down/up (same source)
-        for i in range(1, click_count + 1):
+        for i, x, y in _each_click(element, click_count, x, y):
+            point = CGPointMake(float(x), float(y))
             down = CGEventCreateMouseEvent(
                 source, kCGEventLeftMouseDown, point, kCGMouseButtonLeft
             )
@@ -1227,8 +1309,6 @@ class ControllerService:
             point = CGPointMake(float(x), float(y))
             CGEventSetLocation(up, point)
             CGEventPost(kCGHIDEventTap, up)
-            if i < click_count:
-                time.sleep(0.06)
         return x, y
 
     def _warp_move_right_click(self, x, y):
@@ -1354,8 +1434,10 @@ class ControllerService:
             if found is None:
                 raise RuntimeError(f"no window of the agent's apps is at {x:.0f},{y:.0f} on the Agent screen")
             window, pid, layer, left, top = found
-            held = _agent_screen_keyboard_hold(pids, pid)     # from here the agent's app is refused the keyboard
-            shown = _agent_screen_popups(pid) if right else set()
+            to, inside = _agent_screen_drawn_by(pid, window)
+            held = _agent_screen_keyboard_hold(pids | {pid, to}, pid)     # from here the agent's app is refused the keyboard
+            lists = right or (to != pid and ax_attr(element, "AXRole") in ("AXPopUpButton", "AXMenuButton"))
+            shown = _agent_screen_popups(pid) | _agent_screen_popups(to) if lists else set()
             # A menu or another pop-up (layer above 0) is left as it is: its app follows it already.
             if layer == 0 and not (self._agent_screen_keys.get(pid) == window
                                    and ax_attr(AXUIElementCreateApplication(pid), "AXFrontmost") is not False):
@@ -1369,13 +1451,21 @@ class ControllerService:
             # An item of an open menu is pressed through Accessibility: the menu follows your real pointer, and
             # while your hand moved it a click chose nothing (0 of 5; pressed, 5 of 5: measured 2026-12-28). Only in
             # a menu of macOS: one an app draws itself (Qt) does what was chosen and stays open, but for a click.
-            if (layer > 0 and not right and element is not None and ax_attr(element, "AXRole") == "AXMenuItem"
-                    and ax_attr(ax_attr(element, "AXParent"), "AXRole") == "AXMenu"
-                    and not ax_attr(element, "AXChildren")):
-                AXUIElementSetMessagingTimeout(element, 1.0)     # one that opens a dialog answers late
+            # So is a button of a Save or Open window: the helper draws the window, the app a list in it (Format).
+            if right or element is None:
+                press = False
+            elif layer > 0:
+                press = (ax_attr(element, "AXRole") == "AXMenuItem"
+                         and ax_attr(ax_attr(element, "AXParent"), "AXRole") == "AXMenu"
+                         and not ax_attr(element, "AXChildren"))
+            else:
+                press = (to != pid and clicks == 1
+                         and "AXPress" in (AXUIElementCopyActionNames(element, None)[1] or ()))
+            if press:
+                AXUIElementSetMessagingTimeout(element, 1.0 if layer > 0 else 0.3)    # one that opens a dialog or a list answers late
                 if AXUIElementPerformAction(element, "AXPress") in (0, kAXErrorCannotComplete):
                     count = 0
-            for click in range(1, count + 1):
+            for click, x, y in _each_click(element, count, x, y):
                 seen = None if right else frame_now(element, 0.1)
                 for kind in (down, up):
                     event = CGEventCreateMouseEvent(source, kind, CGPointMake(float(x), float(y)), button)
@@ -1383,22 +1473,21 @@ class ControllerService:
                         raise RuntimeError("macOS made no mouse event")
                     CGEventSetIntegerValueField(event, kCGMouseEventClickState, click)
                     CGEventSetIntegerValueField(event, _FIELD_BUTTON, button)
-                    CGEventSetIntegerValueField(event, _FIELD_WINDOW, window)
+                    CGEventSetIntegerValueField(event, _FIELD_WINDOW, inside)
                     where(event.__c_void_p__(), _Point(x - left, y - top))   # the point inside the window
                     CGEventSetFlags(event, 0)                                # no modifier key held
-                    CGEventPostToPid(pid, event)
+                    CGEventPostToPid(to, event)
                     if kind == down:
                         x, y = _let_go(element, seen, x, y, 0.03)            # a real click is held a moment
-                if click < count:
-                    time.sleep(0.08)                         # well inside the double click time
             made = True
             # The keyboard is held until the app has taken the click: it has
             # answered a question put after it, and a right click's menu shows.
             waited = time.monotonic() + _KEYBOARD_WAIT
-            app = AXUIElementCreateApplication(pid)
+            app = AXUIElementCreateApplication(to)
             AXUIElementSetMessagingTimeout(app, _KEYBOARD_WAIT)
             ax_attr(app, "AXRole")
-            while right and time.monotonic() < waited and not (_agent_screen_popups(pid) - shown):
+            while lists and time.monotonic() < waited and not (
+                    _agent_screen_popups(pid) | _agent_screen_popups(to)) - shown:
                 time.sleep(0.01)
         finally:
             try:
@@ -1433,7 +1522,8 @@ class ControllerService:
                 raise RuntimeError(f"no window of the agent's apps and no desktop is at {x:.0f},{y:.0f} "
                                    "on the Agent screen")
             window, pid, layer, left, top = found
-            held = _agent_screen_keyboard_hold(pids, pid)     # from here the agent's app is refused the keyboard
+            to, inside = _agent_screen_drawn_by(pid, window)
+            held = _agent_screen_keyboard_hold(pids | {pid, to}, pid)     # from here the agent's app is refused the keyboard
             if layer == 0 and not (self._agent_screen_keys.get(pid) == window
                                    and ax_attr(AXUIElementCreateApplication(pid), "AXFrontmost") is not False):
                 _agent_screen_make_key(pid, window)
@@ -1446,10 +1536,10 @@ class ControllerService:
                     raise RuntimeError("macOS made no mouse event")
                 CGEventSetIntegerValueField(event, kCGMouseEventClickState, 1)
                 CGEventSetIntegerValueField(event, _FIELD_BUTTON, kCGMouseButtonLeft)
-                CGEventSetIntegerValueField(event, _FIELD_WINDOW, window)
+                CGEventSetIntegerValueField(event, _FIELD_WINDOW, inside)
                 where(event.__c_void_p__(), _Point(at_x - left, at_y - top))   # the point inside the window
                 CGEventSetFlags(event, 0)                                      # no modifier key held
-                CGEventPostToPid(pid, event)
+                CGEventPostToPid(to, event)
 
             post(kCGEventLeftMouseDown, x, y)
             time.sleep(0.05)                                 # a real press has one
@@ -1462,7 +1552,7 @@ class ControllerService:
                 post(kCGEventLeftMouseDragged, x + (to_x - x) * part, y + (to_y - y) * part)
             post(kCGEventLeftMouseUp, to_x, to_y)
             made = True
-            _agent_screen_read(pid, _KEYBOARD_WAIT)
+            _agent_screen_read(to, _KEYBOARD_WAIT)
         finally:
             try:
                 _agent_screen_keyboard_free(held)
@@ -1494,18 +1584,19 @@ class ControllerService:
             return {"status": "error", "action": "scroll", "index": index,
                     "message": f"no window of the agent's apps is at {x:.0f},{y:.0f} on the Agent screen"}
         window, pid, _, left, top = found
+        to, inside = _agent_screen_drawn_by(pid, window)
         where, source = _agent_screen_calls()[0], self._quartz_source()
         for _ in range(3):
             event = CGEventCreateScrollWheelEvent(source, kCGScrollEventUnitLine, 2, *lines)
             if event is None:
                 return {"status": "error", "action": "scroll", "index": index, "message": "macOS made no scroll event"}
             CGEventSetLocation(event, CGPointMake(float(x), float(y)))
-            CGEventSetIntegerValueField(event, _FIELD_WINDOW, window)
+            CGEventSetIntegerValueField(event, _FIELD_WINDOW, inside)
             where(event.__c_void_p__(), _Point(x - left, y - top))   # the point inside the window
             CGEventSetFlags(event, 0)
-            CGEventPostToPid(pid, event)
+            CGEventPostToPid(to, event)
             time.sleep(0.05)
-        _agent_screen_read(pid, 3.0)
+        _agent_screen_read(to, 3.0)
         self._note_click(index, x, y)
         logger.info(f"Agent screen: scrolled element {index} {direction} at ({x}, {y})")
         return {"status": "success", "action": "scroll", "index": index,
@@ -1696,23 +1787,25 @@ class ControllerService:
         from ...agent_screen.mac.service import agent_screen
         pids = agent_screen().pids()
         text = text.replace("\r\n", "\n").replace("\r", "\n")
-        done = 0
+        done, to = 0, None
         for char in text:
             if self.stop_event and self.stop_event.is_set():
                 break
             if pid in self.leaving:
                 # Not a Stop: the step ends as one that failed, and the run goes on.
                 raise RuntimeError("the user is taking this app back: the rest was not typed")
+            to = to or _agent_screen_keys_to(pid, self._agent_screen_keys.get(pid))
             if char in "\n\t":
                 held = _agent_screen_keyboard_hold(pids, pid)
                 try:
-                    _agent_screen_press(pid, *((_KEY_RETURN, "\r") if char == "\n" else (_KEY_TAB, "\t")))
-                    _agent_screen_read(pid, _KEYBOARD_WAIT)
+                    _agent_screen_press(pid, *((_KEY_RETURN, "\r") if char == "\n" else (_KEY_TAB, "\t")), to=to)
+                    _agent_screen_read(to, _KEYBOARD_WAIT)
+                    to = None                  # it may have closed the window
                 finally:
                     _agent_screen_keyboard_free(held)
             elif ord(char) >= 0x20 and char != "\x7f":
                 _agent_screen_press(pid, keyboardMapping.get(char, _KEY_A), char,
-                                    _SHIFT if pyautogui.isShiftCharacter(char) else 0)
+                                    _SHIFT if pyautogui.isShiftCharacter(char) else 0, to)
                 time.sleep(0.001)
             done += 1
         _agent_screen_read(pid, 3.0)      # a busy app is waited for, up to 3 s, as on Windows
@@ -1787,7 +1880,7 @@ class ControllerService:
                         "message": f"element {index}: the app's Paste menu item stayed off: nothing was pasted. Use typewrite."}
         else:
             before = _ax_text(focused)
-            _agent_screen_press(pid, _KEY_DELETE, "\x7f")
+            _agent_screen_press(pid, _KEY_DELETE, "\x7f", to=_agent_screen_keys_to(pid, found[0]))
             if not before or not _took(focused, before, "", 1.0):      # the key is in before the next tool writes
                 _agent_screen_read(pid, 3.0)
         logger.info(f"Agent screen: input of {len(value)} characters into element {index}, pasted")
@@ -1865,7 +1958,9 @@ class ControllerService:
                     AXUIElementSetMessagingTimeout(item, 1.0)    # a menu item that opens a dialog answers late
                     AXUIElementPerformAction(item, "AXPress")
                 else:
-                    _agent_screen_press(pid, code, char, flags)
+                    to = _agent_screen_keys_to(pid, window)
+                    _agent_screen_press(pid, code, char, flags, to)
+                    _agent_screen_read(to, _KEYBOARD_WAIT)
                 _agent_screen_read(pid, _KEYBOARD_WAIT)
             finally:
                 _agent_screen_keyboard_free(held_keyboard)
@@ -1914,14 +2009,77 @@ class ControllerService:
         cannot catch this). The click then goes to the largest child instead,
         the title, which is still inside the box the model was shown.
         """
-        rect, visible_rect = self._live_rects(element_info)
+        self._made_anew(element_info)
+        now, visible_rect = self._live_rects(element_info)
         visibility = element_info.get('visibility', 'full')
-        if visibility.startswith('partial'):
-            rect = visible_rect
+        rect = visible_rect if visibility.startswith('partial') else now
 
         if element_info.get('type') in _EDITABLE_TYPES:
             return self._rect_center(rect)
-        return self._point_on_content(element_info.get('ax_element'), rect)
+        point = self._point_on_content(element_info.get('ax_element'), rect)
+        return self._point_on_it(element_info, now, rect, point)
+
+    def _made_anew(self, element_info):
+        """A page can throw an element away after the scan and make it anew (a
+        list that loads again). The new one takes its place here, when it is
+        of the same kind and name and at the same place. RuntimeError when
+        there is none: a press at the old place would land on something else.
+        An app that names no more than its window there is not asked further."""
+        element, kind = element_info.get('ax_element'), str(element_info.get('type'))
+        if (element is None or kind.startswith("MenuItem")        # a closed menu: _menu_is_closed
+                or AXUIElementCopyAttributeValue(element, "AXRole", None)[0] != kAXErrorInvalidUIElement):
+            return
+        at = self._rect_center(element_info.get('visible_rect') or element_info['rect'])
+        for rest in (0.0, 0.03):             # a browser's first answer can be an old one
+            time.sleep(rest)
+            named = _named_at(element, *at, 0.3)
+            if named is None or str(ax_attr(named, "AXRole")) in ("AXWindow", "AXApplication", "AXMenuBar"):
+                return
+            for _ in range(4):
+                role = str(ax_attr(named, "AXRole") or "") if named is not None else ""
+                if role[2:] == kind and build_label(named, ELEMENT_CONFIG.get(role, {})) == element_info.get('name'):
+                    element_info['ax_element'] = named
+                    return
+                named = ax_attr(named, "AXParent") if named is not None else None
+        raise RuntimeError(f"'{element_info.get('name', '')}' is not there any more: it changed after the screenshot. "
+                           "Nothing was done. Look again.")
+
+    def _point_on_it(self, element_info, now, rect, point):
+        """`point`, the middle of the element, or another point of `rect` when
+        the middle is not on the element itself. `now` is its whole box.
+          - Another element that is pressed by itself lies there, as a button
+            in the middle of a card: the nearest point that is on none. One
+            of the same name is the same thing: a link in a button.
+          - A link over two lines of text: its box holds both pieces, and the
+            middle lies between them. The last piece begins at the left edge
+            and the first one ends at the right edge (right to left: the
+            other way round)."""
+        kind, was, element = element_info.get('type'), element_info['rect'], element_info.get('ax_element')
+        if kind not in _PRESSED or element is None:
+            return point
+        inside = []
+        for other in self.elements_mapping.values():
+            box = other['rect']
+            if (other.get('type') in _PRESSED and other.get('name') != element_info.get('name') and was.left <= box.left
+                    and was.top <= box.top and box.right <= was.right and box.bottom <= was.bottom and box != was):
+                inside.append(box)
+        dx, dy = now.left - was.left, now.top - was.top      # they moved with it since the scan
+
+        def free(spot):
+            return not any(box.left - 2 <= spot[0] - dx < box.right + 2 and box.top - 2 <= spot[1] - dy < box.bottom + 2
+                           for box in inside)
+
+        wide, high = rect.right - rect.left, rect.bottom - rect.top
+        if not free(point):
+            spots = [(rect.left + wide * a // 10, rect.top + high * b // 10) for a in range(1, 10) for b in (2, 5, 8)]
+            return min(filter(free, spots), default=point,
+                       key=lambda spot: (spot[0] - point[0]) ** 2 + (spot[1] - point[1]) ** 2)
+        if kind == "Link" and high >= _TWO_LINES and _is_on(element, *point) is False:
+            for spot in ((rect.left + 8, rect.bottom - 8), (rect.right - 8, rect.top + 8),
+                         (rect.right - 8, rect.bottom - 8), (rect.left + 8, rect.top + 8)):
+                if _is_on(element, *spot):
+                    return spot
+        return point
 
     @staticmethod
     def _live_rects(element_info):

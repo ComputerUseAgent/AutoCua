@@ -925,6 +925,10 @@ def walk(element, results, depth, screen, clip=None, parent_frame=None,
     _seen_roles.add(role_str)
 
     my_frame = _frame_from_value(element, core["AXFrame"])
+    if role_str == "AXSheet" and my_frame:
+        # A window of its own, on top of the one it is in: what lies in it is
+        # cut by its own edges and covers what is behind it.
+        clip, window_clip, ancestors = my_frame, my_frame, []
     child_clip = clip
     if role_str in CLIP_ROLES and my_frame:
         if clip:
@@ -1038,6 +1042,22 @@ def _is_agent_glow(w):
     ~58 pt of a screen edge would be marked covered and dropped.
     """
     return w.get("kCGWindowSharingState", 1) == 0 and w.get("kCGWindowLayer", 0) >= 1000
+
+
+def _sheet_in_front(windows, front):
+    """True when the app's window in front (`front`: its frame in macOS's
+    window list) is a sheet on one of `windows`: a Save window, a question.
+    Accessibility gives a sheet inside the window it is on, not among the
+    app's windows, so no window of the app has that frame."""
+    look = list(windows or ())
+    while look:
+        for child in ax_attr(look.pop(), "AXChildren") or ():
+            if str(ax_attr(child, "AXRole")) == "AXSheet":
+                frame = get_frame(child)
+                if frame and _agent_screen_same_frame(frame, front):
+                    return True
+                look.append(child)           # a question on the Save window
+    return False
 
 
 def _find_topmost_app_on_screen(screen):
@@ -1708,7 +1728,7 @@ def collect_elements(screen, ctx):
         _await_dark_page(ctx)
 
         if windows:
-            if matched_windows:
+            if matched_windows or _sheet_in_front(windows, top["frame"]):
                 walked_wins = set()
                 for win, wf in matched_windows:
                     walk(win, results, 0, screen, clip=wf, is_browser=is_browser,
@@ -3245,9 +3265,10 @@ def _agent_screen_collect(screen, apps):
 
     The agent's app in front is read (`apps` holds that one), by the rules
     collect_elements has for the app it reads: the window in front by its own
-    frame and then the app's other windows, or all of them by the screen when
-    macOS's front window is none of the app's own (a sheet), and then its open
-    menus, each from its own window. With no app of the agent's there (`apps`
+    frame and then the app's other windows, a sheet as a window of its own
+    (walk), or all of them by the screen when macOS's front window is none of
+    the app's own and no sheet of one, and then its open menus, each from its
+    own window. With no app of the agent's there (`apps`
     empty) the desktop is read, its icons on the Agent screen, as
     collect_elements reads it when no app is in front of your screen. The
     person's menu bar, status items and Dock are not read: they are not the
@@ -3260,7 +3281,7 @@ def _agent_screen_collect(screen, apps):
         pid, is_browser, windows = app["pid"], app["is_browser"], app["windows"]
         if not windows:
             continue
-        if app["matched"]:
+        if app["matched"] or _sheet_in_front(windows, app["frame"]):
             walked = set()
             for win, wf in app["matched"]:
                 walk(win, results, 0, screen, clip=wf, is_browser=is_browser, window_clip=wf, pid=pid)
