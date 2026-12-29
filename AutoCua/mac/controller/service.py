@@ -1507,9 +1507,12 @@ class ControllerService:
         drag and drop, as a folder dragged onto another, ends where the events
         say, not where your pointer is (measured). Your pointer does not move
         and your keyboard stays yours (the part "the keyboard stays with you").
+        tool/drag.rs makes the events, all in about a quarter of a second, and
+        so that a page's sliders and maps follow the button.
         A Stop before the press sends nothing. Raised, with the reason, when it
         was not made."""
-        from ...agent_screen.mac.service import agent_screen, _eased
+        from ...agent_screen.mac.service import agent_screen
+        from .tool import agent_screen_drag
         if self.stop_event and self.stop_event.is_set():
             raise RuntimeError("Stopped by user")
         screen = agent_screen()
@@ -1528,29 +1531,8 @@ class ControllerService:
                                    and ax_attr(AXUIElementCreateApplication(pid), "AXFrontmost") is not False):
                 _agent_screen_make_key(pid, window)
                 self._agent_screen_keys[pid] = window
-            where, source = _agent_screen_calls()[0], self._quartz_source()
-
-            def post(kind, at_x, at_y):
-                event = CGEventCreateMouseEvent(source, kind, CGPointMake(float(at_x), float(at_y)), kCGMouseButtonLeft)
-                if event is None:
-                    raise RuntimeError("macOS made no mouse event")
-                CGEventSetIntegerValueField(event, kCGMouseEventClickState, 1)
-                CGEventSetIntegerValueField(event, _FIELD_BUTTON, kCGMouseButtonLeft)
-                CGEventSetIntegerValueField(event, _FIELD_WINDOW, inside)
-                where(event.__c_void_p__(), _Point(at_x - left, at_y - top))   # the point inside the window
-                CGEventSetFlags(event, 0)                                      # no modifier key held
-                CGEventPostToPid(to, event)
-
-            post(kCGEventLeftMouseDown, x, y)
-            time.sleep(0.05)                                 # a real press has one
-            start = time.monotonic()
-            travel = screen.mouse_drag_to(to_x, to_y)
-            steps = 20
-            for step in range(1, steps + 1):                 # along the agent's mouse, as it travels
-                time.sleep(max(0.0, start + travel * step / steps - time.monotonic()))
-                part = _eased(step / steps)
-                post(kCGEventLeftMouseDragged, x + (to_x - x) * part, y + (to_y - y) * part)
-            post(kCGEventLeftMouseUp, to_x, to_y)
+            agent_screen_drag(to, inside, (left, top), (x, y), (to_x, to_y),
+                              lambda: screen.mouse_drag_to(to_x, to_y))     # the drawn mouse goes along
             made = True
             _agent_screen_read(to, _KEYBOARD_WAIT)
         finally:

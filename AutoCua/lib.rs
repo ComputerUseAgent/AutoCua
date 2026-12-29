@@ -1868,6 +1868,9 @@ pub mod mac {
         /// iPhone sub-agent, whose phone is paired through Xcode.
         #[cfg(target_os = "macos")]
         pub mod tool {
+            /// drag: the mouse events of a drag on the Agent screen (service.py
+            /// uses it).
+            pub mod drag;
             /// ios_agent: the ios_agent sub-agent tool, the request's phone
             /// link and the runs on the phone (view.py and the computer
             /// agent use it).
@@ -1898,7 +1901,7 @@ pub mod mac {
     pub const NATIVE: &str = "AutoCua.agent_native.mac";
 
     /// Fills the mac part: what every system has, then on a Mac the
-    /// controller's hotkey service and its ios_agent, ios_agent_child,
+    /// controller's hotkey service and its drag, ios_agent, ios_agent_child,
     /// screenshot, shell and switch_app files, also put in sys.modules under their full
     /// names (mac/controller/hotkey/__init__.py, mac/controller/tool/__init__.py
     /// and ios_agent_child.py take them from there). The hotkey service and
@@ -1937,6 +1940,8 @@ pub mod mac {
                 "controller.tool.ios_agent_child",
                 controller::tool::ios_agent_child::register,
             )?;
+            let drag = PyModule::new(py, &format!("{NATIVE}.controller.tool.drag"))?;
+            controller::tool::drag::register(&drag)?;
             let screenshot = PyModule::new(py, &format!("{NATIVE}.controller.tool.screenshot"))?;
             controller::tool::screenshot::register(&screenshot)?;
             let shell = PyModule::new(py, &format!("{NATIVE}.controller.tool.shell"))?;
@@ -1944,6 +1949,7 @@ pub mod mac {
             let switch_app = PyModule::new(py, &format!("{NATIVE}.controller.tool.switch_app"))?;
             controller::tool::switch_app::register(&switch_app)?;
             let tool = PyModule::new(py, &format!("{NATIVE}.controller.tool"))?;
+            tool.add("drag", &drag)?;
             tool.add("ios_agent", &ios_agent)?;
             tool.add("ios_agent_child", &ios_agent_child)?;
             tool.add("screenshot", &screenshot)?;
@@ -1955,6 +1961,7 @@ pub mod mac {
                 ("hotkey", &hotkey),
                 ("hotkey.service", &hotkey_service),
                 ("tool", &tool),
+                ("tool.drag", &drag),
                 ("tool.ios_agent", &ios_agent),
                 ("tool.ios_agent_child", &ios_agent_child),
                 ("tool.screenshot", &screenshot),
