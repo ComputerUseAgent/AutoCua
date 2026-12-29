@@ -596,6 +596,8 @@
         function toolSpec(p) {
             p = p || {};
             var name = p.name || '';
+            // The Mac's ground_click is the mouse; the phone's, of the same name, is the finger.
+            if (name === 'ground_click' && !mobileRun && !browserRun) name = (p.call || {}).button === 'right' ? 'right_click' : 'left_click';
             if (name === 'left_click') { var c = p.clicks || 1; name = c >= 3 ? 'left_click_3' : (c === 2 ? 'left_click_2' : 'left_click_1'); }
             var shape = TOOL_MAP[name] || 'loader';
             // Mobile (iOS) variants: 'scroll' is shared with desktop, so only a mobile

@@ -55,7 +55,6 @@ dependencies = [
     "pyobjc-framework-Cocoa>=11; sys_platform == 'darwin'",
     "pyobjc-framework-Quartz>=11; sys_platform == 'darwin'",
     "pyobjc-framework-ApplicationServices>=11; sys_platform == 'darwin'",
-    "pyobjc-framework-Vision>=11; sys_platform == 'darwin'",
     "pyobjc-framework-WebKit>=11; sys_platform == 'darwin'",
     "pynput>=1.7; sys_platform == 'darwin'",
     # Each run's recording is encoded with OpenCV on macOS and with

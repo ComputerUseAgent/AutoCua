@@ -2091,8 +2091,8 @@ class ControllerService:
         moves with it. Of a frame that changed only the part in view counts
         (_in_view): a text box grows with its text, and the middle of one
         longer than its window lies outside the window. An element with no
-        Accessibility handle (an OCR line), or one that no longer gives a
-        frame, keeps the scan's rects."""
+        Accessibility handle (an item of the menu bar), or one that no longer
+        gives a frame, keeps the scan's rects."""
         rect = element_info['rect']
         visible = element_info.get('visible_rect') or rect
         ax_el = element_info.get('ax_element')
@@ -2823,6 +2823,67 @@ class ControllerService:
         except Exception as e:
             logger.error(f"Error drag-dropping from {from_index} to {to_index}: {str(e)}")
             return {"status": "error", "action": "drag_drop", "message": str(e)}
+
+    def _ground_point(self, x, y):
+        """The point of the screen that `x` and `y` of the screenshot stand for,
+        each from 0 to 1000 whatever its size: it shows the whole display the
+        agent works on. Raised, with what to send instead, when they are not."""
+        try:
+            x, y = float(x), float(y)
+        except (TypeError, ValueError):
+            raise ValueError(f"A point is two numbers from 0 to 1000, got ({x}, {y})")
+        if not (0 <= x <= 1000 and 0 <= y <= 1000):
+            raise ValueError(f"A point goes from 0 to 1000 across the screenshot, whatever its size in pixels, got "
+                             f"({x:g}, {y:g}): divide a pixel by the picture's width (or height) and multiply by 1000")
+        if self.agent_screen:
+            from ...agent_screen.mac.service import agent_screen
+            left, top, wide, high = agent_screen().place
+        else:
+            screen = get_screen()
+            left, top, wide, high = screen["x"], screen["y"], screen["width"], screen["height"]
+        # 1000 is the last point of the screen, not the one past it
+        return left + min(round(x * wide / 1000), wide - 1), top + min(round(y * high / 1000), high - 1)
+
+    def ground_click(self, x, y, button="left", clicks=1):
+        """Click at a point of the screenshot (_ground_point), for what has no
+        element: `clicks` times with the left button, or once with the right."""
+        said = {"action": "ground_click", "x": x, "y": y}
+        try:
+            at_x, at_y = self._ground_point(x, y)
+            if str(button).strip().lower() == "right":
+                button, clicks = "right", 1
+                self._warp_move_right_click(at_x, at_y)
+            else:
+                button, clicks = "left", max(1, min(int(clicks), 10))
+                self._warp_move_click(at_x, at_y, click_count=clicks)
+            self._note_click("", at_x, at_y)
+            logger.info(f"Clicked at ({at_x}, {at_y}): {button}, {clicks}")
+            return {"status": "success", **said, "button": button, "clicks": clicks}
+
+        except Exception as e:
+            logger.error(f"Error clicking at ({x}, {y}) of the screenshot: {str(e)}")
+            return {"status": "stopped" if str(e) == "Stopped by user" else "error", **said, "message": str(e)}
+
+    def ground_drag(self, from_x, from_y, to_x, to_y):
+        """Hold the left button at one point of the screenshot (_ground_point)
+        and let it go at another, for what has no element."""
+        said = {"action": "ground_drag", "from_x": from_x, "from_y": from_y, "to_x": to_x, "to_y": to_y}
+        try:
+            start, end = self._ground_point(from_x, from_y), self._ground_point(to_x, to_y)
+            if self.agent_screen:
+                result = self._drag_on_agent_screen(*start, *end)
+            else:
+                self._force_focus_target_app()
+                result = self.drag(*start, *end)
+            if result.get("status") != "success":
+                raise RuntimeError(result.get("message"))
+            self._note_click("", *start)
+            self._note_click("", *end)
+            return {"status": "success", **said}
+
+        except Exception as e:
+            logger.error(f"Error dragging from ({from_x}, {from_y}) to ({to_x}, {to_y}) of the screenshot: {str(e)}")
+            return {"status": "stopped" if str(e) == "Stopped by user" else "error", **said, "message": str(e)}
 
     def typewrite(self, text):
         """Type text directly into currently focused location (no element targeting)."""

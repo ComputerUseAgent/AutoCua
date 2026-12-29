@@ -1503,9 +1503,10 @@ both need a few distro packages that pip cannot install. See [Linux, from pip](#
 
 ## Why it holds up on real software
 
-**No pixel guessing.** The model never sees a coordinate. It picks a numbered element from a
-view that fuses the operating system's accessibility tree with OCR, and a number it was never
-shown is rejected before anything moves.
+**No pixel guessing.** The model picks a numbered element from the operating system's
+accessibility tree (fused with OCR on Windows and Linux), and a number it was never shown is
+rejected before anything moves. On macOS it can name a point of the picture too, only for what
+has no number: a canvas, a map, a drawing.
 
 **No debugging port on your desktop.** Input goes in at the operating system's own input
 layer. Mouse events posted at `kCGHIDEventTap` on macOS, pywinauto's real input path on
@@ -1710,14 +1711,10 @@ both.
    separately, so a sheet on top of a window does not hide what owns it.
 2. **Wake the app up.** `AXEnhancedUserInterface` is set when it is not already on, so apps
    publish their full tree, then the scanner waits 0.3 s for it to settle.
-3. **OCR whatever the tree missed.** Apple Vision runs at the accurate level with a confidence
-   floor of 0.4, on worker threads, while the accessibility walk is still running. Recognising
-   at 1x logical resolution instead of 2x took a 2940 px capture from 1.17 s to 0.78 s with no
-   loss in hit rate.
-4. **Drop what cannot be clicked.** Every element is re-tested against the real window stack
+3. **Drop what cannot be clicked.** Every element is re-tested against the real window stack
    with a 20x20 grid of sample points. Anything under 1 percent visible is thrown away, so the
    model is never handed a number that sits behind another window.
-5. **Draw the numbers.** The capture is downscaled first to fit inside 720p (1280 x 720,
+4. **Draw the numbers.** The capture is downscaled first to fit inside 720p (1280 x 720,
    aspect kept, never upscaled), then 9 px magenta labels with a 1 px black rim are stamped on
    from cached tiles, each inside its box at the top left, and the frame is encoded as a
    **4:4:4 JPEG at quality 85**. That chroma choice is deliberate. Default subsampling smears
@@ -1805,6 +1802,7 @@ runtime changes behaviour:
 | Click | `left_click` (1, 2 or 3 clicks), `right_click` | same |
 | Type | `input`, `typewrite` | same |
 | Navigate | `scroll`, `hotkey`, `screenshot`, `drag_drop` | `scroll`, `hotkey`, `screenshot` |
+| No element there | `ground_click` (a point of the screenshot, left or right, 1, 2 or 3 clicks), `ground_drag` (hold at one point, release at another) | - |
 | System | `open_app`, `shell` (zsh), `applescript` | `open_app`, `shell` (PowerShell) |
 | Delegate | `sub_agent` (coder_agent, browser_agent, ios_agent, android_agent), `agent_wait`, `web` | `sub_agent` (coder_agent, browser_agent, android_agent), `agent_wait`, `web` |
 | State | `todo_list`, `update_todo`, `scratchpad`, `wait`, `done` | same |
@@ -2847,7 +2845,7 @@ AutoCua/
   computer/                computer use, Rust: the one desktop loop for macOS, Windows and Linux, and its skills; mac/, windows/, linux/ hold each system's prompts
   mac/  windows/  linux/   computer use, each system's own parts: controller, tree, sandbox, tool_registry
     controller/tool/         open_app, screenshot, applescript, kernel_input
-    tree/                    accessibility scanner and OCR
+    tree/                    accessibility scanner, with OCR on Windows and Linux
   browser/                 the Rust browser agent; connector/AutoCuaBridge/ is the AutoCua Chrome extension
   universal_tool/          the tools every OS shares
     web/                     the web search tool, Rust, one copy shared by every agent
@@ -2877,7 +2875,7 @@ through AT-SPI2, captures the screen through the XDG portal, is tested on GNOME 
 wakes up Electron and Chromium trees that publish nothing, and pulls whole application trees in
 one D-Bus call (1,952 GNOME Shell nodes in 29 ms). Text the toolkit never publishes (an
 editor's lines, a canvas, a label-less control, a Flutter app such as App Center) is filled in
-by OCR, the way macOS and Windows do it with their native engines: Linux has none, so it runs
+by OCR, the way Windows does it with its native engine: Linux has none, so it runs
 PaddlePaddle's PP-OCRv6 models locally through onnxruntime (downloaded on first use) and merges
 only the text that lands outside every element the tree already names. It emits the same numbered tree and annotated screenshot the other platforms
 consume.

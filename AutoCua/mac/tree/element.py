@@ -50,23 +50,12 @@ from ApplicationServices import (
     AXIsProcessTrusted, kAXErrorSuccess,
 )
 
-try:
-    from .ocr import OCRScanner
-except ImportError:  # allow `python element.py` standalone
-    from ocr import OCRScanner
-
 
 # ========== CONFIGURATION ==========
 # Toggle switches — same semantics as Windows element.py
 SCREENSHOT = True    # Set to False to only generate element tree without screenshot
 DEBUG = False        # Set to True to save files to debug folders, False for direct LLM only
 FRONTEND = True      # Set to True when running from app.py to send images to frontend
-OCR = True           # Set to False to disable Apple Vision OCR merge (canvas/label-less text)
-OCR_RECOGNITION_LEVEL = "accurate"  # "accurate" (default) or "fast" (lower latency)
-# OCR the screenshot at 1x logical resolution instead of full Retina pixels.
-# Measured: Vision "accurate" 1.17s -> 0.78s on a 2940px capture. Costs a
-# little character accuracy on very small text; set False for max fidelity.
-OCR_LOGICAL_RESOLUTION = True
 
 # Define Rect namedtuple matching Windows format (left, top, right, bottom)
 Rect = namedtuple('Rect', ['left', 'top', 'right', 'bottom'])
@@ -580,8 +569,8 @@ def _wake_dark_page(app_ax, pid, frame, ctx):
     page's elements when AXEnhancedUserInterface is set while the app is in
     front, and drops them each time its window was hidden and shown again.
     The switch still reads on then, so prepare_scan does not send it, and the
-    scan read the window buttons and OCR lines only (Spotify: 4 elements, 78
-    with the page on). A switched-off page is an AXScrollArea with nothing
+    scan read the window buttons only (Spotify: 4 elements, 78 with the page
+    on). A switched-off page is an AXScrollArea with nothing
     inside at the window's middle. The switch is sent again and the page is
     left in ctx; _await_dark_page waits for it before the window is read.
 
@@ -693,15 +682,6 @@ _seen_roles = set()
 
 CLIP_ROLES = frozenset({"AXScrollArea", "AXList", "AXOutline", "AXTable"})
 
-# Cleaned ("AX"-stripped) roles that are structural wrappers — they never claim
-# screen space for OCR overlap purposes; gaps between their children are exactly
-# where OCR fills in. Only "Group" actually reaches the tree today (the rest are
-# CLIP_ROLES that aren't tracked as nodes); listing them is future-proofing.
-OCR_STRUCTURAL_CONTAINER_TYPES = frozenset({
-    "Group", "ScrollArea", "List", "Outline", "Table",
-    "WebArea", "SplitGroup", "TabGroup", "Toolbar",
-})
-
 
 def _overlaps(a, b):
     """Return True if rect a overlaps rect b."""
@@ -742,12 +722,6 @@ def _visibility_pct(frame, clip, screen):
     if not visible:
         return 0.0
     return (visible["width"] * visible["height"]) / total * 100.0
-
-
-def _point_in_rect(px, py, rect):
-    """Return True if point (px, py) is inside rect."""
-    return (rect["x"] <= px <= rect["x"] + rect["width"]
-            and rect["y"] <= py <= rect["y"] + rect["height"])
 
 
 # Roles a person types into (see _off_view_strip).
@@ -1630,9 +1604,8 @@ def prepare_scan(screen):
     """Scan phase 1: every operation that can change on-screen pixels.
 
     Activation, the AXEnhancedUserInterface toggle and the browser page-load
-    wait all run BEFORE the screenshot, so the capture (and the OCR thread
-    that runs on it) sees the final frame while the read-only
-    collect_elements() phase runs underneath OCR."""
+    wait all run BEFORE the screenshot, so the capture sees the final frame:
+    the collect_elements() phase after it only reads."""
     top, window_stack = _find_topmost_app_on_screen(screen)
     activated_pid = _force_focus_topmost(screen, top)
 
@@ -1703,8 +1676,7 @@ def collect_elements(screen, ctx):
     """Scan phase 2: read-only element gathering from every source.
 
     Returns (app_info, menu_items, elements). Touches nothing that changes
-    pixels, so it is safe to run while the OCR thread chews on the
-    screenshot captured between the phases."""
+    pixels, so the screenshot captured between the phases stays true."""
     results = []
     menu_items = []
     app_info = None
@@ -1925,9 +1897,7 @@ def collect_elements(screen, ctx):
     # Recompute each element's visibility against every window that paints
     # on top of its owning window. Drop fully-covered elements so the agent
     # never receives a click index for a coordinate it can't actually hit.
-    # The window list is kept: the OCR lines are sorted by it too.
-    ctx["stack"] = _build_full_occluder_stack(screen)
-    results = _apply_window_occlusion(results, screen, ctx["stack"])
+    results = _apply_window_occlusion(results, screen)
 
     # Deduplicate
     seen = set()
@@ -1947,52 +1917,18 @@ def collect_elements(screen, ctx):
     return app_info, menu_items, results
 
 
-def _ocr_lines_of_front_app(lines, ctx):
-    """The OCR lines that lie on the app in front.
-
-    The OCR reads the whole picture: the menu bar, the Dock and every app
-    whose window shows beside or behind the one in front. Elements come only
-    from the app in front, so the words outside it are not offered either
-    (measured, Maps in front of an editor: 68 of the scan's 146 entries were
-    such lines). A line stays when the window on top at its middle is one of
-    the app's, or one that floats over the app (Spotlight, a system dialog:
-    its words stay as before). With no app in front (the desktop is read)
-    every line stays."""
-    top, stack = ctx["top"], ctx.get("stack")
-    if not top or not stack:
-        return lines
-    # The app's front window in the list (front to back): what comes before
-    # it floats over the app.
-    front = next((i for i, w in enumerate(stack)
-                  if w["pid"] == top["pid"] and w["layer"] == 0), None)
-    if front is None:
-        return lines
-    kept = []
-    for line in lines:
-        cx = (line["left"] + line["right"]) / 2
-        cy = (line["top"] + line["bottom"]) / 2
-        at = next((i for i, w in enumerate(stack)
-                   if _point_in_rect(cx, cy, w["frame"])), None)
-        if at is not None and (at < front or stack[at]["pid"] == top["pid"]):
-            kept.append(line)
-    return kept
-
-
 def extract_all(screen):
     """Gather elements from all visible sources. Returns (app_info, menu_items, elements).
 
     Thin wrapper for standalone use; scan_elements() calls the two phases
-    directly so the screenshot capture + OCR kickoff can sit between them."""
+    directly so the screenshot capture can sit between them."""
     return collect_elements(screen, prepare_scan(screen))
 
 
 # ========== SCREENSHOT ==========
 
 def take_screenshot(screen):
-    """Capture built-in display only, return (PIL Image, scale, CGImage).
-
-    The CGImage is handed back alongside the PIL copy so OCR can feed Vision
-    the original surface instead of re-encoding one.
+    """Capture built-in display only, return (PIL Image, scale).
 
     Decodes the CGImage's raw BGRA buffer straight into PIL — no PNG
     encode/decode round-trip and no temp file (the old shared /tmp path was
@@ -2006,7 +1942,7 @@ def take_screenshot(screen):
             kCGWindowListOptionOnScreenOnly, kCGNullWindowID, 0,
         )
         if not cg_img:
-            return None, 2.0, None
+            return None, 2.0
 
         w = CGImageGetWidth(cg_img)
         h = CGImageGetHeight(cg_img)
@@ -2023,17 +1959,17 @@ def take_screenshot(screen):
             # bytes() copies out of the CF-owned buffer so the PIL image
             # never aliases memory CoreFoundation may reclaim.
             return Image.frombuffer("RGBA", (w, h), bytes(data), "raw",
-                                    "BGRA", bpr, 1), scale, cg_img
+                                    "BGRA", bpr, 1), scale
 
         # Unexpected layout — decode via an in-memory PNG instead.
         bmp = NSBitmapImageRep.alloc().initWithCGImage_(cg_img)
         png = bmp.representationUsingType_properties_(NSPNGFileType, None)
         img = Image.open(io.BytesIO(bytes(png)))
         img.load()
-        return img, scale, cg_img
+        return img, scale
     except Exception as e:
         print(f"Screenshot error: {e}")
-    return None, 2.0, None
+    return None, 2.0
 
 
 # ========== XML ESCAPE ==========
@@ -2120,8 +2056,7 @@ def _build_annotate_font():
 # PIL rasterises glyphs through FreeType while HOLDING the GIL, so the
 # "spare" CPU it was meant to use came straight out of the main thread's
 # walk: annotation fell 0.70s -> 0.15s but collection rose 2.34s -> 4.53s.
-# Only GIL-releasing work (the image resize below, Vision OCR) may overlap
-# the walk.
+# Only GIL-releasing work (the image resize below) may overlap the walk.
 
 
 def _load_annotate_font():
@@ -2170,14 +2105,9 @@ class UIElementScanner:
         self.found_elements = {}        # Dictionary to store elements by type
         self._debug_iteration = 0       # Debug iteration counter
 
-        # OCR state
+        # Screenshot state
         self._screenshot = None         # Single captured PIL screenshot (pixels)
         self._scale = 2.0               # Backing scale factor of the capture
-        self._screen_size = (0, 0)      # (width, height) in CG points
-        self._ocr_backdrop_max_area = float("inf")  # leaves bigger than this don't suppress OCR
-        self.ocr_words = []             # Raw OCR lines (CG points, filtered later)
-        self.ocr_scanner = None         # OCRScanner instance
-        self.ocr_thread = None          # Thread handle for parallel OCR scan
         self._annotate_prep = None      # (shrunk RGB image, shrink factor) from worker
         self._annotate_thread = None    # Thread handle for annotate-base prep
         self._annotate_canvas = None    # (image, draw, draw_scale, origin) while annotating
@@ -2198,9 +2128,6 @@ class UIElementScanner:
         self.second_layer_info = None
         self.found_elements = {}
         self._screenshot = None
-        self.ocr_words = []
-        self.ocr_scanner = None
-        self.ocr_thread = None
         self._annotate_prep = None
         self._annotate_thread = None
         self._annotate_canvas = None
@@ -2213,7 +2140,6 @@ class UIElementScanner:
 
         # Get screen info
         screen = get_screen()
-        self._screen_size = (screen["width"], screen["height"])
 
         # Run the macOS AX scan
         _seen_roles.clear()
@@ -2225,27 +2151,11 @@ class UIElementScanner:
         t_prepare = time.time()
 
         # Capture the screen ONCE, now that prepare_scan has settled the
-        # frame, and start OCR immediately so it overlaps the entire
-        # read-only collection phase below. The same image is reused for OCR
-        # overlap-filtering and final annotation, so OCR boxes, AX boxes,
-        # and the displayed screenshot share one frame.
-        cg_frame = None
-        if SCREENSHOT or OCR:
-            self._screenshot, self._scale, cg_frame = take_screenshot(screen)
-        if OCR and cg_frame is not None:
-            # Vision reads the captured surface directly — no PIL copy, no
-            # re-encode — so this worker holds the GIL far less while the AX
-            # walk runs beside it.
-            self.ocr_scanner = OCRScanner(
-                cg_frame, self._scale,
-                (screen["x"], screen["y"]),
-                recognition_level=OCR_RECOGNITION_LEVEL,
-                downscale_to_points=OCR_LOGICAL_RESOLUTION,
-            )
-            self.ocr_thread = threading.Thread(target=self.ocr_scanner.scan)
-            self.ocr_thread.start()
+        # frame: the boxes and the displayed screenshot share it.
+        if SCREENSHOT:
+            self._screenshot, self._scale = take_screenshot(screen)
 
-        # Second worker: pre-shrink + RGB-convert the annotation base image.
+        # Worker: pre-shrink + RGB-convert the annotation base image.
         # PIL's resize releases the GIL, so this overlaps the AX walk and the
         # annotate step at the end only has to draw and encode.
         if SCREENSHOT and self._screenshot is not None:
@@ -2254,8 +2164,7 @@ class UIElementScanner:
             self._annotate_thread.start()
         t_capture = time.time()
 
-        # Phase 2: read-only collection + tree build, overlapped with OCR.
-        # The finally guarantees the OCR thread never outlives a failed scan.
+        # Phase 2: read-only collection + tree build, overlapped with the worker.
         t_collect = t_capture
         try:
             app_info, menu_items, elements = collect_elements(screen, ctx)
@@ -2300,7 +2209,6 @@ class UIElementScanner:
                     "children": [],
                     "browser_top_layer": None,
                     "browser_second_layer": None,
-                    "source": "",
                 }
                 self.menu_bar_tree.append(node)
 
@@ -2322,48 +2230,24 @@ class UIElementScanner:
                         "index": self.element_index,
                         "depth": 0,
                         "visibility": "full",
-                        "source": "",
                     })
 
             # ----- Build element tree from flat elements using spatial containment -----
             self.element_tree = self._build_hierarchical_tree(elements)
             t_collect = time.time()
-
-            # Draw the AX boxes NOW, while Vision is still working. OCR text
-            # is numbered after every AX element, so none of these boxes or
-            # labels can change once OCR lands — and the main thread would
-            # otherwise just block on the join. Only the OCR boxes and the
-            # final encode have to wait.
-            if SCREENSHOT and self.elements_to_draw:
-                if self._annotate_thread is not None:
-                    self._annotate_thread.join()
-                    self._annotate_thread = None
-                self._begin_annotation(screen)
         finally:
-            # Join the workers (also on failure, so no thread ever leaks
+            # Join the worker (also on failure, so no thread ever leaks
             # past its screenshot's lifetime).
-            if self.ocr_thread is not None:
-                self.ocr_thread.join()
-                self.ocr_words = self.ocr_scanner.get_lines()
-                self.ocr_thread = None
             if self._annotate_thread is not None:
                 self._annotate_thread.join()
                 self._annotate_thread = None
-        t_ocr = time.time()
 
-        # ----- Merge OCR survivors into the tree -----
-        # Nest any text the AX tree missed (canvas / label-less controls) as
-        # OCR_TEXT nodes that don't overlap an already-detected element.
-        drawn = len(self.elements_to_draw)
-        self.ocr_words = _ocr_lines_of_front_app(self.ocr_words, ctx)
-        self._filter_and_merge_ocr()
-
-        # ----- Finish the annotated screenshot -----
+        # ----- The annotated screenshot -----
+        # With no element on it too: what has none is clicked at its point
+        # of the picture (ground_click).
         self._debug_iteration += 1
-        if SCREENSHOT and self.elements_to_draw:
-            # Only the OCR boxes appended above still need drawing; the AX
-            # boxes went on during the OCR wait.
-            self._capture_and_annotate(screen, start_index=drawn)
+        if SCREENSHOT:
+            self._capture_and_annotate(screen)
 
         # ----- Save debug tree file -----
         if DEBUG:
@@ -2372,8 +2256,7 @@ class UIElementScanner:
             print(f"  [scan timing] prepare={t_prepare - t_start:.2f}s "
                   f"capture={t_capture - t_prepare:.2f}s "
                   f"collect+build={t_collect - t_capture:.2f}s "
-                  f"ocr-wait={t_ocr - t_collect:.2f}s "
-                  f"annotate={t_end - t_ocr:.2f}s "
+                  f"annotate={t_end - t_collect:.2f}s "
                   f"total={t_end - t_start:.2f}s")
 
     def _build_hierarchical_tree(self, flat_elements):
@@ -2440,7 +2323,6 @@ class UIElementScanner:
                 "children": [],
                 "browser_top_layer": None,
                 "browser_second_layer": None,
-                "source": "",
                 "_parent_idx": parent[i],
                 "_depth": depth[i],
                 "_orig_idx": i,
@@ -2495,7 +2377,6 @@ class UIElementScanner:
                         "index": self.element_index,
                         "depth": n.get("_depth", 0),
                         "visibility": n["visibility"],
-                        "source": "",
                     })
 
                 # Track found elements by type
@@ -2521,148 +2402,6 @@ class UIElementScanner:
         _cleanup(roots)
 
         return roots
-
-    # ========== OCR MERGE (ported from windows/tree/element.py) ==========
-
-    def _collect_leaf_rects(self, tree_list, rects):
-        """Recursively collect rects that actually claim screen space, for OCR
-        overlap checking. Structural wrappers (Group, ScrollArea, ...) never claim
-        space — the gaps between their children are exactly where OCR fills in —
-        so we recurse into them without adding their own rect. Every other element
-        type claims its rect, EXCEPT backdrop-sized leaves (a full-window AXImage
-        for a map / canvas, a big background) which shouldn't suppress the text
-        drawn on top of them."""
-        for item in tree_list:
-            has_children = bool(item.get("children"))
-            if item["type"] in OCR_STRUCTURAL_CONTAINER_TYPES:
-                if has_children:
-                    self._collect_leaf_rects(item["children"], rects)
-            else:
-                rect = item.get("rect") or item.get("visible_rect")
-                if rect:
-                    area = (rect.right - rect.left) * (rect.bottom - rect.top)
-                    if area <= self._ocr_backdrop_max_area:
-                        rects.append(rect)
-                if has_children:
-                    self._collect_leaf_rects(item["children"], rects)
-
-    def _find_deepest_container(self, tree_list, cx, cy):
-        """Find the deepest element whose rect contains point (cx, cy) and return
-        its children list (so the OCR node nests there). Uses center-point
-        containment — forgiving of OCR boxes that poke a pixel outside their
-        visual parent. Returns the top-level tree_list if nothing claims the point."""
-        for item in tree_list:
-            rect = item.get("rect") or item.get("visible_rect")
-            if not rect:
-                continue
-            if rect.left <= cx <= rect.right and rect.top <= cy <= rect.bottom:
-                # Inside this element — try to go deeper among its children.
-                if item.get("children"):
-                    deeper = self._find_deepest_container(item["children"], cx, cy)
-                    if deeper is not item["children"]:
-                        return deeper
-                    # Children exist but none claimed the point — nest as a sibling.
-                    return item["children"]
-                # Leaf element that contains the point — nest as its child.
-                return item.setdefault("children", [])
-        # No element in this list contains the point — caller decides.
-        return tree_list
-
-    def _filter_and_merge_ocr(self):
-        """Filter OCR lines against detected elements, nest survivors into the tree.
-
-        Only leaf (space-claiming) element rects suppress OCR; structural wrappers
-        don't. An OCR line whose center sits inside a leaf rect is already covered
-        by the AX scan and is discarded. Surviving lines (canvas / label-less text
-        the AX tree missed) are nested into the deepest matching container as
-        OCR_TEXT nodes and registered for clicking (coordinate-click fallback,
-        ax_element=None) + drawing."""
-        if not self.ocr_words:
-            return
-
-        # Backdrop guard: a leaf element covering a large fraction of the screen
-        # is a canvas/background (e.g. Apple Maps' full-window "Map" AXImage), not
-        # the label for any specific word. Such leaves must NOT suppress OCR text
-        # drawn over them, or we lose every label on a map / large image / canvas.
-        sw, sh = self._screen_size
-        self._ocr_backdrop_max_area = (0.25 * sw * sh) if (sw and sh) else float("inf")
-
-        # Collect rects that claim screen space (top layer + menu bar).
-        leaf_rects = []
-        self._collect_leaf_rects(self.element_tree, leaf_rects)
-        self._collect_leaf_rects(self.menu_bar_tree, leaf_rects)
-
-        # Drop OCR lines overlapping a detected leaf; also dedupe OCR-vs-OCR.
-        kept_lines = []
-        seen = set()
-        for line in self.ocr_words:
-            cx = (line["left"] + line["right"]) // 2
-            cy = (line["top"] + line["bottom"]) // 2
-
-            overlaps_leaf = any(
-                r.left <= cx <= r.right and r.top <= cy <= r.bottom
-                for r in leaf_rects
-            )
-            if overlaps_leaf:
-                continue
-
-            key = (line["text"], round(cx / 5), round(cy / 5))
-            if key in seen:
-                continue
-            seen.add(key)
-            kept_lines.append((line, cx, cy))
-
-        # Nest each surviving OCR line into the deepest matching container.
-        for line, cx, cy in kept_lines:
-            self.element_index += 1
-            line_rect = Rect(line["left"], line["top"], line["right"], line["bottom"])
-
-            node = {
-                "element": None,
-                "name": line["text"],
-                "aria_role": "",
-                "type": "OCR_TEXT",
-                "active": True,
-                "index": self.element_index,
-                "value": None,
-                "actions": None,
-                "visibility": "full",
-                "clipped_by": None,
-                "rect": line_rect,
-                "visible_rect": line_rect,
-                "children": [],
-                "browser_top_layer": None,
-                "browser_second_layer": None,
-                "source": "ocr",
-            }
-            target_list = self._find_deepest_container(self.element_tree, cx, cy)
-            target_list.append(node)
-
-            # Controller mapping — ax_element=None routes to the coordinate-click fallback.
-            self.elements_mapping[str(self.element_index)] = {
-                'element': None,
-                'rect': line_rect,
-                'visible_rect': line_rect,
-                'name': line["text"],
-                'aria_role': '',
-                'type': 'OCR_TEXT',
-                'value': None,
-                'visibility': 'full',
-                'clipped_by': None,
-                'ax_element': None,
-            }
-
-            # Track found elements by type (mirrors _assign_indices bookkeeping).
-            self.found_elements.setdefault("OCR_TEXT", []).append(node)
-
-            if SCREENSHOT:
-                self.elements_to_draw.append({
-                    "rect": line_rect,
-                    "index": self.element_index,
-                    "depth": 0,
-                    "visibility": "full",
-                    "source": "ocr",
-                })
 
     def _prepare_annotate_base(self):
         """Worker-thread half of annotation: the LLM-payload downscale + RGB
@@ -2697,41 +2436,19 @@ class UIElementScanner:
         except Exception:
             self._annotate_prep = None
 
-    def _begin_annotation(self, screen):
-        """Prepare the annotation canvas and draw the AX boxes drawn so far.
-
-        Split out of _capture_and_annotate so it can run while the OCR thread
-        is still busy; _capture_and_annotate then draws only the OCR boxes and
-        encodes. Safe to call more than once — it no-ops once the canvas
-        exists."""
-        if self._annotate_canvas is not None:
-            return
-        canvas = self._make_annotation_canvas(screen)
-        if canvas is None:
-            return
-        self._annotate_canvas = canvas
-        self._draw_boxes(0)
-
-    def _capture_and_annotate(self, screen, start_index=0):
-        """Annotate the screenshot captured earlier in scan_elements, store as base64.
-
-        `start_index` skips boxes already drawn by _begin_annotation."""
+    def _capture_and_annotate(self, screen):
+        """Annotate the screenshot captured earlier in scan_elements, store as base64."""
+        self._annotate_canvas = self._make_annotation_canvas(screen)
         if self._annotate_canvas is None:
-            # Nothing was pre-drawn (annotation disabled mid-scan, or the
-            # prep failed) — build the canvas now and draw everything.
-            canvas = self._make_annotation_canvas(screen)
-            if canvas is None:
-                self._annotated_image_base64 = None
-                return
-            self._annotate_canvas = canvas
-            start_index = 0
-        self._draw_boxes(start_index)
+            self._annotated_image_base64 = None
+            return
+        self._draw_boxes()
         self._encode_annotation()
 
     def _make_annotation_canvas(self, screen):
         """Return (image, draw, draw_scale, origin) for annotation, or None."""
-        # Reuse the single frame captured (after prepare_scan settled) so OCR boxes,
-        # AX boxes, and the displayed screenshot are all consistent.
+        # Reuse the single frame captured (after prepare_scan settled) so the
+        # boxes and the displayed screenshot are consistent.
         if self._annotate_thread is not None:
             self._annotate_thread.join()
             self._annotate_thread = None
@@ -2747,7 +2464,7 @@ class UIElementScanner:
             if self._screenshot is not None:
                 screenshot, scale = self._screenshot.copy(), self._scale
             else:
-                screenshot, scale, _ = take_screenshot(screen)
+                screenshot, scale = take_screenshot(screen)
             if screenshot is None:
                 self._annotated_image_base64 = None
                 self._plain_screenshot = None
@@ -2772,16 +2489,15 @@ class UIElementScanner:
         return (screenshot, ImageDraw.Draw(screenshot), scale * shrink,
                 (screen["x"], screen["y"]))
 
-    def _draw_boxes(self, start_index):
-        """Draw elements_to_draw[start_index:] onto the annotation canvas."""
+    def _draw_boxes(self):
+        """Draw elements_to_draw onto the annotation canvas."""
         screenshot, draw, draw_scale, (ox, oy) = self._annotate_canvas
         font, stroke_w = _load_annotate_font()
 
         # Draw each bounding box with index labels
-        for item in self.elements_to_draw[start_index:]:
+        for item in self.elements_to_draw:
             rect = item["rect"]
             index = str(item["index"])
-            is_ocr = item.get("source") == "ocr"
 
             # Convert from CG coordinates to delivered-image pixel coordinates
             box = (
@@ -2791,17 +2507,10 @@ class UIElementScanner:
                 int((rect.bottom - oy) * draw_scale),
             )
 
-            # OCR boxes get slight padding for breathing room around tight text.
-            # In delivered pixels now, so it no longer scales with the display.
-            if is_ocr:
-                pad = 3
-                box = (box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad)
-
             draw.rectangle(box, outline=BOX_COLOR, width=2)
 
             # The number stands inside its box, in the top-left corner, against
-            # the outline (2 px): there the prompts tell the agent to look, for
-            # a line of text as for every other element.
+            # the outline (2 px): there the prompts tell the agent to look.
             label = f"[{index}]"
             tile = _label_tile(label, font, stroke_w)
             ink_l, ink_t, ink_r, ink_b = _label_inks[label]
@@ -2934,14 +2643,6 @@ class UIElementScanner:
         indent = "  " * depth
 
         for item in tree_list:
-            # OCR_TEXT elements use a distinct format (text the AX tree missed)
-            if item.get("source") == "ocr":
-                text = _xml_escape(item['name'])
-                result += f'{indent}[{item["index"]}]<Line="{text}", type="OCR_TEXT", active="True", visibility="full" />\n'
-                if item.get("children"):
-                    result += self._get_tree_text_recursive(item["children"], depth + 1)
-                continue
-
             name = _xml_escape(item['name'])
             visibility = item.get('visibility', 'full')
 
@@ -3013,14 +2714,6 @@ class UIElementScanner:
         indent = "  " * depth
 
         for item in tree_list:
-            # OCR_TEXT elements use a distinct format (text the AX tree missed)
-            if item.get("source") == "ocr":
-                text = _xml_escape(item['name'])
-                file.write(f'{indent}[{item["index"]}]<Line="{text}", type="OCR_TEXT", active="True", visibility="full" />\n')
-                if item.get("children"):
-                    self._write_tree_recursive(file, item["children"], depth + 1)
-                continue
-
             name = _xml_escape(item['name'])
             visibility = item.get('visibility', 'full')
 
@@ -3075,8 +2768,7 @@ def _agent_screen_prepare(screen, pids):
     the agent's app in front there, in a list: empty when none has a window on
     show.
 
-    One app is read, as prepare_scan reads the app on top: the words the OCR
-    reads may come from an app behind, an element never. It is an app the Agent
+    One app is read, as prepare_scan reads the app on top. It is an app the Agent
     screen started (`pids`), the one whose window is in front of theirs in
     macOS's window list: the elements of a window of the person's that lies
     there for a moment are never read. No app is brought in front: prepare_scan
@@ -3198,7 +2890,7 @@ def _agent_screen_shows_nothing(system, stack, at, screen, read):
 def _agent_screen_cover(results, screen, stack, menus=()):
     """The scanner's cover pass (_apply_window_occlusion) on the Agent screen,
     without the windows that show nothing. `stack` is
-    _build_full_occluder_stack's. Gives (the elements, the windows that show).
+    _build_full_occluder_stack's.
 
     `menus` are the menu windows that were read ((process, frame),
     _walk_menu_windows). A menu shows its items, so its window is a cover and
@@ -3233,7 +2925,7 @@ def _agent_screen_cover(results, screen, stack, menus=()):
         with_it = [other for i, other in enumerate(stack) if i == at or i not in nothing]
         gone = {id(e) for e in own} - {id(e) for e in _apply_window_occlusion(own, screen, with_it)}
         results = [e for e in results if id(e) not in gone]
-    return results, shown
+    return results
 
 
 def _agent_screen_desktop(clip, screen, results):
@@ -3260,8 +2952,7 @@ def _agent_screen_desktop(clip, screen, results):
 
 def _agent_screen_collect(screen, apps):
     """Scan phase 2 on the Agent screen, as collect_elements is for the person's
-    screen: it only reads, so it runs beside the OCR. Gives (the elements, the
-    windows that show there front to back, as _build_full_occluder_stack's).
+    screen: it only reads.
 
     The agent's app in front is read (`apps` holds that one), by the rules
     collect_elements has for the app it reads: the window in front by its own
@@ -3298,7 +2989,7 @@ def _agent_screen_collect(screen, apps):
                      window_clip=screen_clip, pid=pid)
         menus += [(pid, wf) for wf in _walk_menu_windows(app["app_ax"], pid, results, screen, is_browser)]
 
-    results, stack = _agent_screen_cover(results, screen, _build_full_occluder_stack(screen), menus)
+    results = _agent_screen_cover(results, screen, _build_full_occluder_stack(screen), menus)
 
     # One element per name, kind and place, and the helper keys taken off: as collect_elements.
     seen, unique = set(), []
@@ -3310,37 +3001,19 @@ def _agent_screen_collect(screen, apps):
     for e in unique:
         e.pop("_window_frame", None)
         e.pop("_pid", None)
-    return unique, stack
-
-
-def _agent_screen_cg_image(picture):
-    """The Agent screen's picture as a CGImage: the OCR reads one.
-
-    The bytes go in an NSData made with alloc and init: one made by the class
-    (dataWithBytes) is freed only when the thread's pool is, and the run's
-    thread has none that is: every scan kept a copy of the picture, 5.4 MB,
-    until the run ended (measured, 231 MB after 40 scans)."""
-    from Foundation import NSData
-    from Quartz import (CGColorSpaceCreateDeviceRGB, CGDataProviderCreateWithCFData, CGImageCreate,
-                        kCGImageAlphaNoneSkipLast, kCGRenderingIntentDefault)
-    rgba = picture.convert("RGBA")
-    data = rgba.tobytes()
-    provider = CGDataProviderCreateWithCFData(NSData.alloc().initWithBytes_length_(data, len(data)))
-    return CGImageCreate(rgba.width, rgba.height, 8, 32, rgba.width * 4, CGColorSpaceCreateDeviceRGB(),
-                         kCGImageAlphaNoneSkipLast, provider, None, False, kCGRenderingIntentDefault)
+    return unique
 
 
 class AgentScreenScanner(UIElementScanner):
     """The agent loop's scanner in an Agent screen run: what can be clicked or
     typed in on the Agent screen, and its picture, in the form the Mac scan
     above gives for the person's screen. The elements, their names, the tree,
-    the OCR, the numbered boxes and the JPEG for the model all come from that
+    the numbered boxes and the JPEG for the model all come from that
     scanner's own code, unchanged: scan_elements here runs its steps on the
     Agent screen's place and picture.
 
     One app is read, as on the person's screen: the app in front there, of
-    those the Agent screen started (_agent_screen_prepare). The words the OCR
-    reads may come from an app behind it, an element never. With no app of the
+    those the Agent screen started (_agent_screen_prepare). With no app of the
     agent's there, the desktop is read, as on the person's screen. No app is
     brought in front, and the person's menu bar and Dock are not read.
 
@@ -3372,13 +3045,11 @@ class AgentScreenScanner(UIElementScanner):
         self.top_layer_info = {"name": "Desktop", "type": "app"}
         self.second_layer_info = None
         self._screenshot = None
-        self.ocr_words, self.ocr_scanner, self.ocr_thread = [], None, None
         self._annotate_prep = self._annotate_thread = self._annotate_canvas = None
         self._annotated_image_base64 = None
 
         x0, y0, wide, high = self.agent_screen.place
         screen = {"x": x0, "y": y0, "width": wide, "height": high, "scale": 1.0}
-        self._screen_size = (wide, high)
         pids = self.agent_screen.pids()
         _seen_roles.clear()
 
@@ -3386,29 +3057,19 @@ class AgentScreenScanner(UIElementScanner):
         # permission no app is read: the scan gives the picture alone.
         trusted = AXIsProcessTrusted()
         apps = _agent_screen_prepare(screen, pids) if trusted else []
-        stack = []
         try:
-            # The picture: the Agent screen's own, one for the OCR, the boxes
-            # and the model. A picture has `scale` pixels a point.
-            if SCREENSHOT or OCR:
+            # The picture: the Agent screen's own, one for the boxes and the
+            # model. A picture has `scale` pixels a point.
+            if SCREENSHOT:
                 self._screenshot = self.agent_screen.picture()
             if self._screenshot is not None:
                 self._scale = screen["scale"] = self._screenshot.width / wide if wide else 1.0
-                if OCR and trusted:
-                    self.ocr_scanner = OCRScanner(
-                        _agent_screen_cg_image(self._screenshot), self._scale, (x0, y0),
-                        recognition_level=OCR_RECOGNITION_LEVEL,
-                        downscale_to_points=OCR_LOGICAL_RESOLUTION,
-                    )
-                    self.ocr_thread = threading.Thread(target=self.ocr_scanner.scan)
-                    self.ocr_thread.start()
-                if SCREENSHOT:
-                    self._annotate_thread = threading.Thread(target=self._prepare_annotate_base)
-                    self._annotate_thread.start()
+                self._annotate_thread = threading.Thread(target=self._prepare_annotate_base)
+                self._annotate_thread.start()
 
-            # Phase 2: the elements and their tree, beside the OCR.
+            # Phase 2: the elements and their tree.
             try:
-                elements, stack = _agent_screen_collect(screen, apps)
+                elements = _agent_screen_collect(screen, apps)
                 elements.sort(key=lambda e: (e["y"], e["x"]))
                 if apps:
                     front = apps[0]             # the app of the window in front
@@ -3418,13 +3079,7 @@ class AgentScreenScanner(UIElementScanner):
                     self.app_rect = Rect(int(f["x"]), int(f["y"]),
                                          int(f["x"] + f["width"]), int(f["y"] + f["height"]))
                 self.element_tree = self._build_hierarchical_tree(elements)
-                if SCREENSHOT and self._screenshot is not None and self.elements_to_draw:
-                    self._begin_annotation(screen)
             finally:
-                if self.ocr_thread is not None:
-                    self.ocr_thread.join()
-                    self.ocr_words = self.ocr_scanner.get_lines()
-                    self.ocr_thread = None
                 if self._annotate_thread is not None:
                     self._annotate_thread.join()
                     self._annotate_thread = None
@@ -3432,28 +3087,10 @@ class AgentScreenScanner(UIElementScanner):
             for app in apps:
                 AXUIElementSetMessagingTimeout(app["app_ax"], 0)
 
-        # The OCR reads the whole picture, the menu bar along its top too. Only
-        # the words in a window of the agent's apps are elements, those of an
-        # app behind the one in front too: a line stays when the window on top
-        # at its middle is one of theirs. When the desktop was read (no app of
-        # theirs shows), a word on the desktop stays too: one with no window on
-        # top, below the menu bar's strip (40 points, as _scan_menu_bar's).
-        mine = []
-        for line in self.ocr_words:
-            cx, cy = (line["left"] + line["right"]) / 2, (line["top"] + line["bottom"]) / 2
-            on_top = next((window for window in stack if _point_in_rect(cx, cy, window["frame"])), None)
-            if on_top is not None and on_top["pid"] in pids:
-                mine.append(line)
-            elif on_top is None and not apps and cy > y0 + 40:
-                mine.append(line)
-        self.ocr_words = mine
-        drawn = len(self.elements_to_draw)
-        self._filter_and_merge_ocr()
-
         # The picture goes to the model with no element on it too.
         self._debug_iteration += 1
         if SCREENSHOT and self._screenshot is not None:
-            self._capture_and_annotate(screen, start_index=drawn)
+            self._capture_and_annotate(screen)
         if DEBUG:
             self.save_to_file()
 

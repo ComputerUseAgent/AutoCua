@@ -115,7 +115,8 @@ def _until(test, limit):
 # The tools that send input to the screen. Take back (ControllerView.take_back), on the Agent screen: one
 # in flight ends before an app the person takes back leaves, and none starts while it leaves. The wait
 # for that, in seconds, is the longest such a step takes (a text typed and read by a busy app).
-_SCREEN_INPUT = ("left_click", "right_click", "input", "typewrite", "hotkey", "scroll", "drag_drop", "switch_app")
+_SCREEN_INPUT = ("left_click", "right_click", "input", "typewrite", "hotkey", "scroll", "drag_drop", "ground_click",
+                 "ground_drag", "switch_app")
 _TAKE_BACK_WAIT = 6.0
 
 
@@ -138,9 +139,9 @@ def _rest_between(before, after, watched):
             from key to key and from scroll to scroll, taken in their order.
       0.1   before a watched element: what the first tool moves has begun to
             move.
-      0.05  from click to click on an OCR line: an app that reads the mouse
-            once a frame sees two clicks. After a scroll, a key or a drop 0.5:
-            there is no element to ask.
+      0.05  from click to click on a point (ground_click): an app that
+            reads the mouse once a frame sees two clicks. After a
+            scroll, a key or a drop 0.5: there is no element to ask.
       0.2   from a click to text or a key: the box it opens has the cursor after
             0.05 s on Google Flights and 0.06 s on Wikipedia, and 0.15 s was
             right too. The watchdog waits longer when no box has it yet.
@@ -152,8 +153,8 @@ def _rest_between(before, after, watched):
         return 0.0
     if watched:
         return 0.1
-    if after in ("left_click", "right_click", "input", "scroll", "drag_drop"):
-        return 0.5 if before in ("scroll", "hotkey", "drag_drop") else 0.05
+    if after in ("left_click", "right_click", "input", "scroll", "drag_drop", "ground_click", "ground_drag"):
+        return 0.5 if before in ("scroll", "hotkey", "drag_drop", "ground_drag") else 0.05
     return 0.2
 
 
@@ -313,8 +314,8 @@ class ControllerView:
         shell tool runs its commands through AgentScreenShell (tool/shell.rs),
         so `open` opens an app, a file or a link there and an AppleScript
         (`osascript`) works on the apps there, a screen tool does its work there by
-        the Agent screen branch in the tool itself (left_click, right_click, input, typewrite, scroll and
-        drag_drop; hotkey by ControllerService.hotkey_on_agent_screen, screenshot by
+        the Agent screen branch in the tool itself (left_click, right_click, input, typewrite, scroll,
+        drag_drop, ground_click and ground_drag; hotkey by ControllerService.hotkey_on_agent_screen, screenshot by
         ControllerService.screenshot_on_agent_screen and switch_app by
         ControllerService.switch_app_on_agent_screen), and the
         person's pointer, keys and buttons are never touched, on Stop either."""
@@ -1399,7 +1400,7 @@ class ControllerView:
 
     def _elements_of(self, action):
         """The elements the tool call `action` works on, by their ids: those of
-        Accessibility (an OCR line is none)."""
+        Accessibility."""
         kind, known = action.get("type"), self.controller_service.elements_mapping
         ids = (str(action.get("value")).split(" to ") if kind == "drag_drop"
                else [str(action.get("id"))] if kind in ("left_click", "right_click", "input", "scroll") else [])
@@ -1434,8 +1435,8 @@ class ControllerView:
             before the step began (_note_places) will do after 0.6 s: a link
             laid over it stays, a list that closes is gone by then. Where the
             app names nothing, it goes after 0.3 s.
-        A look takes about 1 ms, and after 1 s nothing more is waited for. An
-        OCR line is no element, and a key has none: only _rest_between. Text
+        A look takes about 1 ms, and after 1 s nothing more is waited for. A
+        key or a point has no element: only _rest_between. Text
         goes where the cursor is, so for it the cursor is looked at
         (_wait_for_cursor).
 
@@ -1736,6 +1737,21 @@ class ControllerView:
                     from_id = parts[0].strip()
                     to_id = parts[1].strip()
                     result = self.controller_service.drag_drop(from_id, to_id)
+                    results.append(result)
+                    if result.get("status") == "error":
+                        return result
+
+                # The two for what has no element: no watchdog, as nothing there can be followed.
+                elif action_type == "ground_click":
+                    result = self.controller_service.ground_click(action_item.get("x"), action_item.get("y"),
+                                                                  action_item.get("button"), action_item.get("clicks", 1))
+                    results.append(result)
+                    if result.get("status") == "error":
+                        return result
+
+                elif action_type == "ground_drag":
+                    result = self.controller_service.ground_drag(action_item.get("from_x"), action_item.get("from_y"),
+                                                                 action_item.get("to_x"), action_item.get("to_y"))
                     results.append(result)
                     if result.get("status") == "error":
                         return result
