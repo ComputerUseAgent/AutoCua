@@ -25,6 +25,9 @@ pip install AutoCua
 <a href="https://trendoday.com/hacker-news/story/50365294-show-hn-autocua-one-prompt-drives-computer-browser-phones" title="Trendoday ranking badge for Show HN: AutoCua, one prompt drives computer, browser, phones, code at same time"><img src="https://trendoday.com/badge/hacker-news/story/50365294-show-hn-autocua-one-prompt-drives-computer-browser-phones.svg?v=rank-history-4" alt="Trendoday ranking badge for Show HN: AutoCua, one prompt drives computer, browser, phones, code at same time" height="54"/></a>&nbsp;
 <a href="https://trendoday.com/github/repo/computeruseagent/autocua" title="Trendoday ranking badge for computeruseagent/autocua"><img src="https://trendoday.com/badge/github/repo/computeruseagent/autocua.svg?v=rank-history-4" alt="Trendoday ranking badge for computeruseagent/autocua" height="54"/></a>
 
+<a href="https://github.com/ComputerUseAgent/Benchmark"><img src="assets/benchmarks/webvoyager_accuracy.png" alt="WebVoyager accuracy, top ten agents: AutoCua 99.84% with Gemini 4 Neon (Alumnium vanilla judge on GPT-5.5), the highest." width="49%"/></a>
+<a href="https://github.com/ComputerUseAgent/Benchmark"><img src="assets/benchmarks/online_mind2web_accuracy.png" alt="Online-Mind2Web accuracy, top ten agents: AutoCua 98.7% (Browser Use judge prompt)." width="49%"/></a>
+
 <table>
 <tr>
 <td width="50%" align="center"><b>Full control</b></td>
