@@ -91,6 +91,7 @@ const PROVIDERS: [string, string, string, string][] = [
     ['xindu', 'https://xindu.xyz', 'Xindu', 'Enter API key...'],
     ['aws', 'https://console.aws.amazon.com/bedrock/home#/api-keys', 'AWS', 'ABSK...'],
     ['hcompany', 'https://platform.hcompany.ai/settings/api-keys', 'H Company', 'hk-...'],
+    ['inco', 'https://platform.inco.ai/keys', 'Inco', 'sk-inco-...'],
     ['google', 'https://aistudio.google.com/apikey', 'Google', 'AIza...'],
 ];
 

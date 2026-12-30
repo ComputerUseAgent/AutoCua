@@ -13,8 +13,6 @@ opencv-python
 imageio-ffmpeg
 numpy
 scipy
-ocrmac
-pyobjc-framework-Vision
 pyobjc-framework-Quartz
 
 # HTTP Requests & API clients

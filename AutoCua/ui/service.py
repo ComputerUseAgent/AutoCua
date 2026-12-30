@@ -921,6 +921,10 @@ def get_llm_providers():
             hcompany_models = importlib.import_module(f"{base}.hcompany.view").MODEL_MAPPINGS
         except ModuleNotFoundError:
             hcompany_models = None
+        try:
+            inco_models = importlib.import_module(f"{base}.inco.view").MODEL_MAPPINGS
+        except ModuleNotFoundError:
+            inco_models = None
         # Ollama lists the models pulled on this machine (listed_models asks
         # it), so any failure there, not only a missing module, must drop
         # just this provider.
@@ -956,6 +960,8 @@ def get_llm_providers():
             providers.append({'id': 'aws', 'name': 'aws', 'models': format_models(aws_models)})
         if hcompany_models:
             providers.append({'id': 'hcompany', 'name': 'hcompany', 'models': format_models(hcompany_models)})
+        if inco_models:
+            providers.append({'id': 'inco', 'name': 'inco', 'models': format_models(inco_models)})
         if ollama_models:
             providers.append({'id': 'ollama', 'name': 'ollama', 'models': format_models(ollama_models)})
         # The Thinking button's levels for each model, lowest first
@@ -988,6 +994,7 @@ PROVIDER_KEY_MAP = {
     'xindu': 'XINDU_API_KEY',
     'aws': 'AWS_API_KEY',
     'hcompany': 'HCOMPANY_API_KEY',
+    'inco': 'INCO_API_KEY',
 }
 
 # Providers that run without a key (a model on this machine), so the app
@@ -1247,6 +1254,11 @@ class DesktopWindow:
 
     def relaunch(self):
         self._post({"type": "window", "action": "relaunch"})
+
+    def full_screen(self, on):
+        # push_screen on Linux's Agent screen (ask_in_page): the page shows the
+        # Agent screen to the user, and the window is as big as their screen for it.
+        self._post({"type": "window", "action": "full_screen" if on else "leave_full_screen"})
 
     def destroy(self):
         self._post({"type": "window", "action": "close"})
@@ -2111,6 +2123,25 @@ def agent_screen_made():
     return jsonify({'made': one is not None})
 
 
+@app.route('/api/agent_screen/hands', methods=['POST'])
+def agent_screen_hands():
+    """push_screen on Linux's Agent screen: what the user's own mouse and
+    keyboard did on the page's picture of the Agent screen while it is with
+    them (container/screen/live_view.js screenHands), {"events": [...]}, done
+    there in that order (linux/controller/service.py _agent_screen_hand).
+    Answers {"ok": true}, or {"ok": false} with nothing done when the Agent
+    screen is not with them: the page drives it at no other time. On Linux."""
+    from flask import request
+    ok = False
+    if IS_LINUX:
+        try:
+            from AutoCua.linux.controller.service import _agent_screen_hand
+            ok = _agent_screen_hand((request.get_json(silent=True) or {}).get('events'))
+        except Exception:
+            debug_exception("agent screen hands")
+    return jsonify({'ok': bool(ok)})
+
+
 @app.route('/api/agent_screen/lent')
 def agent_screen_lent():
     """The user's own apps that are lent to the agent now (the Mac's
@@ -2558,8 +2589,9 @@ def _start_agent_run(data, via=None, hooks=None):
         # a second desktop of its own (AutoCua/agent_screen/windows) or, on a
         # Mac, on a display of its own (AutoCua/agent_screen/mac), so the
         # user keeps their screen, mouse and keyboard. On Linux, on a display
-        # of its own too (AutoCua/agent_screen/linux), with the shell and the
-        # scan joined to it so far: see run_agent.
+        # of its own too (AutoCua/agent_screen/linux), with the shell, the
+        # scan, left_click, right_click, input, typewrite, scroll, hotkey,
+        # screenshot and switch_app joined to it: see run_agent.
         agent_screen_asked = (data.get('control') or '').strip().lower() == 'agent_screen'
         agent_screen_run = agent_mode == 'computer' and agent_screen_asked
         # A saved push_screen or app_exchange question's Yes (an approval with no
@@ -2827,9 +2859,11 @@ def _start_agent_run(data, via=None, hooks=None):
                 def ask_in_page(tool, question, options, command="", done=None):
                     """The browser agent's user_choice / ask_user (controller/view.rs
                     ask_user), Computer use's ask_user on the Agent screen of the
-                    Mac and of Windows (mac/ and windows/controller/view.py), asked
+                    Mac, of Windows and of Linux (mac/, windows/ and
+                    linux/controller/view.py), asked
                     as the browser agent's ask_user, push_screen on Windows' Agent
-                    screen, and app_exchange on the Mac's
+                    screen and on Linux's (its Yes or No, then on Linux its
+                    Done), and app_exchange on the Mac's
                     (its Yes or No, then its Done): the question in the pop-up in
                     the strip above the chat box (chat_input/popup), and the run
                     held, with no time
@@ -2845,12 +2879,20 @@ def _start_agent_run(data, via=None, hooks=None):
                     # the one option Done and shows no pop-up: the app is on the user's own screen by then,
                     # and Done, in the strip above the chat box (live_view.js exchangeDone), is the answer.
                     exchange = tool == "app_exchange"
-                    if exchange and list(options) == ["Done"]:
+                    # push_screen on Linux's Agent screen (linux/controller/view.py) has such a second
+                    # question too: the Agent screen is with the user by then. The page shows it to them, as
+                    # big as their screen (live_view.js screenHands; the window goes full screen for it), takes
+                    # their mouse and keyboard to it (/api/agent_screen/hands), and its white button is Done.
+                    hands = tool == "push_screen" and list(options) == ["Done"]
+                    shown = "screenHands" if hands else "exchangeDone"
+                    if hands or (exchange and list(options) == ["Done"]):
                         waiting = {"event": threading.Event(), "answer": None, "paused": False, "stop": stop_event}
                         with _question_lock:
                             _question = waiting
                         if webview_window and run_is_current():
-                            webview_window.evaluate_js("window.exchangeDone && window.exchangeDone(true)")
+                            webview_window.evaluate_js(f"window.{shown} && window.{shown}(true)")
+                            if hands and hasattr(webview_window, "full_screen"):
+                                webview_window.full_screen(True)
                         try:
                             while not stop_event.is_set():
                                 if waiting["event"].wait(0.05):
@@ -2870,7 +2912,9 @@ def _start_agent_run(data, via=None, hooks=None):
                                 if _question is waiting:
                                     _question = None
                             if webview_window:
-                                webview_window.evaluate_js("window.exchangeDone && window.exchangeDone(false)")
+                                webview_window.evaluate_js(f"window.{shown} && window.{shown}(false)")
+                                if hands and hasattr(webview_window, "full_screen"):
+                                    webview_window.full_screen(False)
                     if exchange:
                         said = bool(take_yes) and question.strip() == take_yes[0]
                         take_yes.clear()
@@ -2923,9 +2967,12 @@ def _start_agent_run(data, via=None, hooks=None):
 
                 # Linux's Agent screen (AutoCua/agent_screen/linux) is made here and
                 # its first picture shown in the page (the screen box, then LIVE).
-                # The shell and the scan are joined to it so far; the click,
-                # typing, scroll and hotkey tools are not yet, and still act on
-                # the user's own screen.
+                # The shell, the scan, left_click, right_click, input, typewrite,
+                # scroll, hotkey and screenshot are joined to it: all of the
+                # controller's own screen tools, so none of them acts on the
+                # user's own screen in such a run. switch_app is a tool of that
+                # screen alone: it brings one of its windows on top. So are
+                # push_screen and ask_user, which reach the user (ask_in_page).
                 if agent_screen_run and IS_LINUX:
                     import base64
                     from AutoCua.agent_screen.linux.service import agent_screen
@@ -2972,12 +3019,12 @@ def _start_agent_run(data, via=None, hooks=None):
                 # The page shows the phone in the iOS agent's box: no phone window
                 if run_pkg == 'mac':
                     agent.phone_window = False
-                # The Agent screen, the Mac's and Windows': ask_user asks the user
-                # in the chat box, as the browser agent's ask_user (mac/ and
-                # windows/controller/view.py). Windows' push_screen asks Yes or No
-                # in the same box as the browser's questions, and the Mac's
-                # app_exchange asks Yes or No the same way, and then waits for Done.
-                if run_pkg in ('mac', 'windows') and agent_screen_run:
+                # The Agent screen, the Mac's, Windows' and Linux's: ask_user asks the user
+                # in the chat box, as the browser agent's ask_user (mac/, windows/ and
+                # linux/controller/view.py). Windows' and Linux's push_screen asks Yes or No
+                # in the same box as the browser's questions (Linux's then waits for Done),
+                # and the Mac's app_exchange asks Yes or No the same way, and then waits for Done.
+                if run_pkg in ('mac', 'windows', 'linux') and agent_screen_run:
                     agent.controller.ask = ask_in_page
                 # The Mac's Agent screen: an app of the user's that is lent to the agent
                 # (app_exchange take) has a Take back button in the page while the run goes.

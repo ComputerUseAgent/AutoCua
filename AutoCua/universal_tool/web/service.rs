@@ -50,7 +50,7 @@ use crate::llm_provider::custom_search_provider::service as custom_search;
 /// browser agent on the same provider+model when none is (see web_agent.rs).
 /// Explicit membership, not a catch-all: a typo'd provider must still fail
 /// fast below.
-const BROWSER_FALLBACK_PROVIDERS: [&str; 6] = ["together", "cerebras", "requesty", "aws", "hcompany", "ollama"];
+const BROWSER_FALLBACK_PROVIDERS: [&str; 7] = ["together", "cerebras", "requesty", "aws", "hcompany", "inco", "ollama"];
 
 // The answers, filled in by Python's str.format: each {} is written as an
 // f-string writes it, and {{ }} are the braces themselves.
@@ -307,7 +307,7 @@ impl WebService {
 
         let provider = provider.call_method0("lower")?;
         let name = provider.cast::<PyString>().ok().and_then(|s| s.to_str().ok()).map(str::to_owned);
-        // Auto-detect Vertex from model name (e.g. "gemini-4-argon-vertex"):
+        // Auto-detect Vertex from model name (e.g. "gemini-4-neon-vertex"):
         // `vertex or (provider == "google" and model and model.endswith(...))`
         let vertex = match vertex {
             Some(vertex) if vertex.is_truthy()? => vertex,

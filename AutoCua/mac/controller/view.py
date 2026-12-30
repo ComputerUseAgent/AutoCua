@@ -10,7 +10,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from .service import ControllerService
+from .service import ControllerService, frame_now, is_at, what_takes
 from .task_tracker.service import TaskTrackerService
 from .scratchpad.service import ScratchpadService
 from .tool import ShellService, AgentScreenShell, ScreenshotService, answer_permission_questions, switch_app
@@ -112,12 +112,58 @@ def _until(test, limit):
         time.sleep(0.05)
 
 
-# Take back (ControllerView.take_back): the steps of the agent that send input to the Agent screen. One
+# The tools that send input to the screen. Take back (ControllerView.take_back), on the Agent screen: one
 # in flight ends before an app the person takes back leaves, and none starts while it leaves. The wait
 # for that, in seconds, is the longest such a step takes (a text typed and read by a busy app).
-_AGENT_SCREEN_INPUT = ("left_click", "right_click", "input", "typewrite", "hotkey", "scroll", "drag_drop",
-                       "switch_app")
+_SCREEN_INPUT = ("left_click", "right_click", "input", "typewrite", "hotkey", "scroll", "drag_drop", "ground_click",
+                 "ground_drag", "switch_app")
 _TAKE_BACK_WAIT = 6.0
+
+
+# The wait after the last tool of a step that worked on the screen or ran a command, in seconds: the one
+# wait of the step, before the next scan (route_action). The loop adds 0.3 s of its own to every step, so
+# it is 1 s in all; after an input it waits the whole second itself (input_wait in AutoCua/lib.rs).
+_STEP_WAIT = 0.7
+
+
+# The keys that close an open menu: a choice in it, or leaving it. So does a click on an item of it (route_action).
+_CLOSES_MENU = ("enter", "return", "space", "escape", "esc")
+
+
+def _rest_between(before, after, watched):
+    """Seconds from the end of the tool `before` to the start of the next one
+    of the same step, `after`: the least an app needs to take the first one in
+    (measured 2026-12-28). `watched`: `after` works on an element, and the
+    watchdog looks at it live (ControllerView.watchdog).
+      0     after input, whose field shows the text; from text to the pointer,
+            from key to key and from scroll to scroll, taken in their order.
+      0.1   before a watched element: what the first tool moves has begun to
+            move.
+      0.05  from click to click on a point (ground_click): an app that
+            reads the mouse once a frame sees two clicks. After a
+            scroll, a key or a drop 0.5: there is no element to ask.
+      0.2   from a click to text or a key: the box it opens has the cursor after
+            0.05 s on Google Flights and 0.06 s on Wikipedia, and 0.15 s was
+            right too. The watchdog waits longer when no box has it yet.
+      1     after a shell command: it may have opened an app. Before a
+            screenshot: it shows what the tool before it did."""
+    if before == "shell" or after == "screenshot":
+        return 0.0 if after == "shell" else 1.0
+    if before == "input" or (before == "typewrite" and after != "hotkey") or before == after in ("hotkey", "scroll"):
+        return 0.0
+    if watched:
+        return 0.1
+    if after in ("left_click", "right_click", "input", "scroll", "drag_drop", "ground_click", "ground_drag"):
+        return 0.5 if before in ("scroll", "hotkey", "drag_drop", "ground_drag") else 0.05
+    return 0.2
+
+
+def _input_after_click(actions, n):
+    """True when the tool at `n` (0 is the first) is an input into the element
+    that the left_click right before it is on."""
+    click, write = (actions[n - 1], actions[n]) if 0 < n < len(actions) else ({}, {})
+    return (click.get("type") == "left_click" and write.get("type") == "input"
+            and str(click.get("id")) == str(write.get("id")))
 
 
 # Agent types the `sub_agent` tool can start on this platform, each with its
@@ -208,6 +254,7 @@ class ControllerView:
         self.model = model
         self.web_callback = web_callback
         self.shell_callback = shell_callback
+        self._shell_card = 0         # the shell commands the app's terminal card has shown (_end_shell_card)
         self.cli_callback = cli_callback
         self._stop_loading = False
 
@@ -237,6 +284,7 @@ class ControllerView:
         self.daisy_chain = False      # Daisy chain mode: the phone sub-agents are reachable; set by the main driver (off = This PC)
         self.speed = None             # The main agent's speed, so a browser agent runs the same way
         self.scan_on = True           # The `scan` tool's switch; the main driver reads it each step
+        self.tool_callback = None     # The app's tool line hears each call as it starts (_call_starts); set by the main driver
         self._control = 'full'        # The Agent screen or your own: the main driver sets `control`
         # ask_user's question to the person, with no options: they answer in their own words, and
         # app_exchange's Yes or No and then its Done (the one option "Done": no pop-up, the app is on
@@ -266,8 +314,8 @@ class ControllerView:
         shell tool runs its commands through AgentScreenShell (tool/shell.rs),
         so `open` opens an app, a file or a link there and an AppleScript
         (`osascript`) works on the apps there, a screen tool does its work there by
-        the Agent screen branch in the tool itself (left_click, right_click, input, typewrite, scroll and
-        drag_drop; hotkey by ControllerService.hotkey_on_agent_screen, screenshot by
+        the Agent screen branch in the tool itself (left_click, right_click, input, typewrite, scroll,
+        drag_drop, ground_click and ground_drag; hotkey by ControllerService.hotkey_on_agent_screen, screenshot by
         ControllerService.screenshot_on_agent_screen and switch_app by
         ControllerService.switch_app_on_agent_screen), and the
         person's pointer, keys and buttons are never touched, on Stop either."""
@@ -851,6 +899,14 @@ class ControllerView:
             idx += 1
             time.sleep(0.5)
     
+    def _call_starts(self, place: int):
+        """Tell the app's tool line that call number `place` (from 0) of this step starts now: it shows the one that runs."""
+        if self.tool_callback:
+            try:
+                self.tool_callback("running", {"index": place})
+            except Exception as e:
+                logger.error(f"tool_callback(running) failed: {e}")
+
     def _safe_cli_emit(self, event_type: str, *args):
         """Invoke self.cli_callback safely; never let a callback exception bubble up."""
         if self.cli_callback:
@@ -1333,6 +1389,124 @@ class ControllerView:
             self._safe_cli_emit("await_end")
             self._cli_await_active = False
         
+    def _end_shell_card(self, card):
+        """The app's terminal card shows the result of a shell command for 2
+        seconds and then fades (screenshot slides up), while the agent works
+        on: no tool waits for it. A newer command has the card by then: it
+        stays."""
+        time.sleep(2)
+        if card == self._shell_card:
+            self.shell_callback("end")
+
+    def _elements_of(self, action):
+        """The elements the tool call `action` works on, by their ids: those of
+        Accessibility."""
+        kind, known = action.get("type"), self.controller_service.elements_mapping
+        ids = (str(action.get("value")).split(" to ") if kind == "drag_drop"
+               else [str(action.get("id"))] if kind in ("left_click", "right_click", "input", "scroll") else [])
+        found = {i.strip(): known.get(i.strip()) or {} for i in ids}
+        return {i: info for i, info in found.items() if info.get("ax_element") is not None}
+
+    def _note_places(self, actions):
+        """Before the first tool of a step: what takes a press at the place of
+        each element that a later one works on (what_takes), for the watchdog.
+        About 1 ms an element, 0.3 s at most. Chrome, Brave and Electron apps
+        can answer with an old place first: when it is not the element that is
+        named, it is asked again two frames later, twice at most."""
+        self._takes, late, service = {}, time.monotonic() + 0.3, self.controller_service
+        for action in actions[1:]:
+            for i, info in self._elements_of(action).items() if action.get("type") != "scroll" else ():
+                element = info["ax_element"]
+                for rest in (0.0, 0.03, 0.03) if i not in self._takes else ():
+                    if time.monotonic() < late and self._takes.get(i) != element and frame_now(element, 0.3):
+                        time.sleep(rest)
+                        self._takes[i] = what_takes(element, *service._get_click_coords_for_element(info))
+
+    def watchdog(self, action, before, ended, scrolled=False):
+        """The tools of a step run one after another. The one `before`, done at
+        `ended`, can move the element that the next one, `action`, works on (a
+        part of the page opens, the page scrolls), or leave something on top of
+        it (a menu that fades out). So right before `action` starts, its element
+        is looked at live, through Accessibility, until a press lands on it:
+          - it stands, or moves so slowly that the press stays on it. The press
+            takes its place at that very moment, and follows it until the button
+            is let go (_live_rects and _let_go in service.py).
+          - its app names it as what is at that place. What took a press there
+            before the step began (_note_places) will do after 0.6 s: a link
+            laid over it stays, a list that closes is gone by then. Where the
+            app names nothing, it goes after 0.3 s.
+        A look takes about 1 ms, and after 1 s nothing more is waited for. A
+        key or a point has no element: only _rest_between. Text
+        goes where the cursor is, so for it the cursor is looked at
+        (_wait_for_cursor).
+
+        Gives None, or the error of a tool that is not to run: its element is
+        out of view or covered by now, and a press would land on something
+        else. So is one that is gone after a scroll in this step (`scrolled`):
+        a long list drops the rows that leave the view."""
+        after, service = action.get("type"), self.controller_service
+        elements, began = self._elements_of(action), time.monotonic()
+        rest = _rest_between(before, after, bool(elements))
+        for i, info in elements.items() if not before == after == "scroll" else ():
+            element, takes, there, still = info["ax_element"], self._takes.get(i), False, False
+            at, seen, since, point = frame_now(element), None, 0.0, None
+            while at and not (self.stop_event and self.stop_event.is_set()):
+                now = time.monotonic()
+                if at != seen or point is None:
+                    point = service._get_click_coords_for_element(info)
+                there = is_at(element, *point)
+                still = not there and (takes is None or (takes != element and is_at(takes, *point)))
+                near = min(10, (at.right - at.left) / 4, (at.bottom - at.top) / 4)
+                if seen is None or max(abs(at.left - seen.left), abs(at.top - seen.top)) > near:
+                    seen, since = at, now
+                elif now - since >= 0.03 and now - ended >= rest and (
+                        there or after == "scroll" or (still and now - began >= (0.3 if takes is None else 0.6))):
+                    break
+                if now - began > 1.0:
+                    there = there or still or service.nothing_new_over(info, *point)
+                    break
+                time.sleep(0.005)
+                at = frame_now(element)
+            if after != "scroll" and (not (there or still) if at else scrolled):
+                return {"status": "error", "action": after, "index": i,
+                        "message": f"Element {i} is not in view any more: the tools before it scrolled it away or "
+                                   "covered it. Nothing was done on it. Scroll to make it visible first."}
+        time.sleep(max(0.0, ended + rest - time.monotonic()))
+        if after == "typewrite":
+            self._wait_for_cursor(before, ended)
+        elif before == "right_click" and after == "hotkey" and not service.agent_screen:
+            service.wait_for_context_menu(ended + 1.0)
+        return None
+
+    def _clicked_field(self, ended):
+        """Before an input into the element that the tool before it, done at
+        `ended`, clicked: the text field that has the cursor since then, or
+        None. input writes there and does not click again: what the first
+        click opened can lie over the element by now, with the cursor in a box
+        of its own (the calendar of Google Flights: the second click chose a
+        day in it)."""
+        time.sleep(max(0.0, ended + _rest_between("left_click", "typewrite", False) - time.monotonic()))
+        field = self.controller_service.cursor_field()
+        new = field is not None and (field != self._cursor[0] or self.controller_service.was_clicked(field))
+        return field if new else None
+
+    def _wait_for_cursor(self, before, ended):
+        """Before typewrite: until a text field has the cursor. After a click,
+        1 s at most: the field clicked, or another one than had it before
+        (`_cursor`): a box that opens takes it when it is there, and until then
+        the text would go into the field it was in. After a key, 0.5 s at most:
+        any field, when one had it before or the key is a combination (Cmd+F).
+        A calculator and a spreadsheet have none: a plain key is not waited
+        for there."""
+        clicked, service = before in ("left_click", "right_click"), self.controller_service
+        field, keys = self._cursor
+        late = ended + (1.0 if clicked else 0.5 if before == "hotkey" and (field is not None or "+" in keys) else 0.0)
+        while time.monotonic() < late and not (self.stop_event and self.stop_event.is_set()):
+            now = service.cursor_field()
+            if now is not None and (not clicked or now != field or service.was_clicked(now)):
+                break
+            time.sleep(0.01)
+
     def route_action(self, action_data):
         """
         Route actions to appropriate service based on action type
@@ -1344,13 +1518,18 @@ class ControllerView:
             dict: Result of the action execution
         """
         acting = False           # `_acting` is held: a step that sends input to the Agent screen is in flight
+        sent = None              # the last tool of this step that worked on the screen or ran a command, and when it was done
+        scrolled = False         # one of them was a scroll
+        menu = False             # the last one closes the menu that is open, if one is
         try:
             # Kept on the controller too: a turn that ends early (a failed action, Stop) returns that
             # one result, and the loop gives the other calls theirs from here (each_result, computer/service.rs).
             results = self.turn_results = []
             skip_reason = None   # set by agent_wait: the rest of the turn is not run
+            self._cursor = (None, "")
+            self._note_places(action_data)
 
-            for action_item in action_data:
+            for place, action_item in enumerate(action_data, 1):
                 if acting:       # the step before this one is over
                     self._acting.release()
                     acting = False
@@ -1381,7 +1560,7 @@ class ControllerView:
                     # A step that sends input waits while one leaves, and holds `_acting` so the next
                     # one to leave waits for it. Once an app has left, this step and the rest of the
                     # turn were planned on the old look: not run, and their reply says why.
-                    if action_type in _AGENT_SCREEN_INPUT:
+                    if action_type in _SCREEN_INPUT:
                         late = time.monotonic() + 2 * _TAKE_BACK_WAIT
                         while not acting:
                             if self.stop_event and self.stop_event.is_set():
@@ -1399,6 +1578,26 @@ class ControllerView:
                         results.append({"status": "skipped", "action": action_type, "message": skip_reason})
                         continue
 
+                self._call_starts(place - 1)
+
+                # One after another: the app has taken the tool before this one, and what this one works on is there
+                field = None
+                if sent and (action_type in _SCREEN_INPUT or action_type in ("shell", "screenshot")):
+                    if menu and self.controller_service.wait_for_menu():
+                        sent = (sent[0], time.monotonic())       # the app hears of the choice only now
+                    if _input_after_click(action_data, place - 1):
+                        field = self._clicked_field(sent[1])
+                    lost = self.watchdog(action_item, *sent, scrolled) if field is None else None
+                    if self.stop_event and self.stop_event.is_set():
+                        self.controller_service.release_all_inputs()
+                        return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
+                    if lost:
+                        results.append(lost)
+                        return lost
+                if _input_after_click(action_data, place) or action_type in ("left_click", "right_click", "hotkey") and any(
+                        later.get("type") == "typewrite" for later in action_data[place:]):
+                    self._cursor = (self.controller_service.cursor_field(), str(action_item.get("value")))
+
                 if action_type == "left_click":
                     element_id = action_item.get("id")
                     clicks = action_item.get("clicks", 1)
@@ -1415,7 +1614,7 @@ class ControllerView:
                 elif action_type == "input":
                     element_id = action_item.get("id")
                     text_value = action_item.get("value")
-                    result = self.controller_service.input(element_id, text_value)
+                    result = self.controller_service.input(element_id, text_value, field)
                     results.append(result)
                     if result.get("status") == "error":
                         return {
@@ -1542,6 +1741,21 @@ class ControllerView:
                     if result.get("status") == "error":
                         return result
 
+                # The two for what has no element: no watchdog, as nothing there can be followed.
+                elif action_type == "ground_click":
+                    result = self.controller_service.ground_click(action_item.get("x"), action_item.get("y"),
+                                                                  action_item.get("button"), action_item.get("clicks", 1))
+                    results.append(result)
+                    if result.get("status") == "error":
+                        return result
+
+                elif action_type == "ground_drag":
+                    result = self.controller_service.ground_drag(action_item.get("from_x"), action_item.get("from_y"),
+                                                                 action_item.get("to_x"), action_item.get("to_y"))
+                    results.append(result)
+                    if result.get("status") == "error":
+                        return result
+
                 elif action_type == "wait":
                     wait_time = float(action_item.get("value", "1"))
                     logger.info(f"Waiting for {wait_time} seconds...")
@@ -1555,6 +1769,7 @@ class ControllerView:
                     logger.info(f"Wait completed")
                     result = {"status": "success", "action": "tool", "tool": "wait", "duration": wait_time}
                     results.append(result)
+                    sent = ("wait", 0.0)     # the step had its wait: the next tool only looks where its element is
                         
                 elif action_type == "scan":
                     # Set here, as the call runs: a later action of the batch
@@ -1603,8 +1818,6 @@ class ControllerView:
 
                         if self.web_callback:
                             self.web_callback("end")
-                            # Wait for CSS fade-out to complete before next action
-                            time.sleep(0.7)
 
                     # The browser-agent fallback can run for minutes and honours
                     # stop by returning early — take the normal stopped path.
@@ -2119,6 +2332,7 @@ class ControllerView:
                     
                     # Signal frontend: terminal card appears, screenshot slides down
                     if self.shell_callback:
+                        self._shell_card += 1
                         self.shell_callback("start", command)
                     
                     if "osascript" in str(command):
@@ -2133,12 +2347,7 @@ class ControllerView:
                         shell_status = result.get("status", "failed")
                         shell_output = result.get("output", result.get("error", ""))
                         self.shell_callback("result", {"status": shell_status, "output": shell_output or ""})
-                        # Hold result on screen for 2 seconds
-                        time.sleep(2)
-                        # Signal frontend: terminal card fades out, screenshot slides up
-                        self.shell_callback("end")
-                        # Wait for CSS fade-out to complete before next action
-                        time.sleep(0.7)
+                        threading.Thread(target=self._end_shell_card, args=(self._shell_card,), daemon=True).start()
                     
                     results.append(result)
                     if result.get("status") == "error" and result.get("error"):
@@ -2148,6 +2357,12 @@ class ControllerView:
                 if results and results[-1].get("status") == "stopped":
                     self.controller_service.release_all_inputs()
                     return results[-1]
+                if action_type in _SCREEN_INPUT or action_type == "shell":
+                    sent = (action_type, time.monotonic())
+                    scrolled = scrolled or action_type == "scroll"
+                    menu = (str(action_item.get("value")).strip().lower() in _CLOSES_MENU if action_type == "hotkey"
+                            else any(str(info.get("type")).startswith("MenuItem")
+                                     for info in self._elements_of(action_item).values()))
 
             if len(results) == 0:
                 return {"status": "error", "message": "No valid action found"}
@@ -2162,6 +2377,12 @@ class ControllerView:
         finally:
             if acting:
                 self._acting.release()
+            # The one wait of the step (_STEP_WAIT). None with the scan off: nothing is looked at after it.
+            last = results[-1] if results else {}
+            typed = last.get("action") == "input" and last.get("status") == "success"
+            while (sent and self.scan_on and not typed and time.monotonic() < sent[1] + _STEP_WAIT
+                   and not (self.stop_event and self.stop_event.is_set())):
+                time.sleep(0.02)
 
     def set_elements(self, elements_mapping, application_name=""):
         """Set the elements mapping in controller service"""

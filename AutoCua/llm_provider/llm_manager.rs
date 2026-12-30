@@ -90,7 +90,7 @@ const TOOL_LISTS: [&str; 7] = [
 ];
 
 /// _PROVIDER_CLASSES: each provider and the class its service.py holds.
-const PROVIDER_CLASSES: [(&str, &str); 13] = [
+const PROVIDER_CLASSES: [(&str, &str); 14] = [
     ("openrouter", "OpenRouterProvider"),
     ("groq", "GroqProvider"),
     ("openai", "OpenAIProvider"),
@@ -103,6 +103,7 @@ const PROVIDER_CLASSES: [(&str, &str); 13] = [
     ("xindu", "XinduProvider"),
     ("aws", "AWSProvider"),
     ("hcompany", "HCompanyProvider"),
+    ("inco", "IncoProvider"),
     ("ollama", "OllamaProvider"),
 ];
 
@@ -123,9 +124,9 @@ const CLI_FALLBACK_CANDIDATES: [(&str, &[&str]); 10] = [
     ("openai", &["gpt-6.3-astra"]),
     ("openrouter", &["gemini-3.6-flash", "gpt-6.3-astra"]),
     ("anthropic", &["claude-haiku-5.5", "claude-sonnet-5.6"]),
-    ("google", &["gemini-3.6-flash", "gemini-4-argon"]),
+    ("google", &["gemini-3.6-flash", "gemini-4-neon"]),
     ("perplexity", &["gemini-3.8-flash", "gpt-6.2-sol"]),
-    ("together", &["minimax-m3", "inkling"]),
+    ("together", &["deepseek-v4.1-flash-1214", "glm-5.3-flash"]),
     // Single entry, like groq: one registered model, so nothing to fall back TO.
     ("cerebras", &["qwen-3.8-27b"]),
     // Non-Claude on purpose, for the Claude entries too: a fallback keeps the
@@ -1418,6 +1419,10 @@ fn build_provider<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, Py
         let missing = "H Company API key not provided, not in .env, and not saved in the app's Settings";
         return keyed(py, "hcompany", &model_short_name, "HCOMPANY_API_KEY", missing, &api_key, positional);
     }
+    if is("inco")? {
+        let missing = "Inco API key not provided, not in .env, and not saved in the app's Settings";
+        return keyed(py, "inco", &model_short_name, "INCO_API_KEY", missing, &api_key, positional);
+    }
     if is("ollama")? {
         g(py, "_ensure_tls_works")?.call1((&provider, &model_short_name))?;
         // A model on this machine (or the Ollama at OLLAMA_HOST) needs no
@@ -2029,13 +2034,13 @@ fn build(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // The coder/minion transcript carries an optional per-turn `provider_meta` on
     // assistant messages — the provider's OWN metadata for that turn (Gemini 3
-    // thought signatures, OpenRouter reasoning blocks), needed to echo the turn
+    // thought signatures, OpenRouter reasoning blocks, the reasoning_content of Inco and Together), needed to echo the turn
     // back exactly as the model produced it. Only these providers translate it;
     // for everyone else the key is stripped before the request is built, because
-    // openai/groq/perplexity/together forward the message dicts to their API
+    // openai/groq/perplexity forward the message dicts to their API
     // verbatim and an unknown key there is a 400.
     store(m, "_META_KEY", PyString::intern(py, "provider_meta"))?;
-    store(m, "_META_PROVIDERS", names(py, &["openrouter", "google"])?)?;
+    store(m, "_META_PROVIDERS", names(py, &["openrouter", "google", "inco", "together"])?)?;
 
     // Output cap for the memory-compression handoff agent (mode="text"), the
     // same on every provider. It writes one long structured document, and the

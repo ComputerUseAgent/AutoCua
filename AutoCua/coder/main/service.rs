@@ -694,10 +694,7 @@ impl AgentService {
                 self.save_conversation_snapshot(messages, &normalized, lp.step_number)?;
                 am.append(&normalized)?;
                 // A plain string slot: it replays as a user turn.
-                tr.append(format!(
-                    "<Tool_response>\n{}\n</Tool_response>",
-                    dumps_pretty(&json!({"message": "no tool called"}))
-                ))?;
+                tr.append(crate::no_tool_reminder("exit"))?;
                 lp.is_first = false;
                 return Ok(Flow::Continue);
             }

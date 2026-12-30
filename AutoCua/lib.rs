@@ -41,6 +41,34 @@ pub fn native_dir(py: Python<'_>) -> PyResult<&'static PathBuf> {
     Ok(DIR.get_or_init(|| dir))
 }
 
+/// What an agent's loop answers when the model wrote plain text and called
+/// no tool: a model that cannot be forced to call one does that at times.
+/// It is a reminder and not a tool result, because no tool ran. `finish` is
+/// the tool that ends a run of that agent. The `<reminder` tag is in the
+/// agents' BARE_SLOT_PREFIXES, so it goes to the model as it stands here.
+pub fn no_tool_reminder(finish: &str) -> String {
+    format!(
+        "<reminder>\n\
+         You replied with plain text and called no tool. Nothing ran, and plain text does not count as your answer.\n\
+         Choose the correct tool and call it now:\n\
+         - The task is not finished: call the tool for your next action.\n\
+         - The text above was your answer or your final result: call `{finish}` with that text.\n\
+         </reminder>"
+    )
+}
+
+/// Tells the app's tool line that call number `index` (from 0) of this step
+/// starts now, so the line shows the call that runs (`running`,
+/// ui/container/tool_line/tool_line.js). `callback` is the agent's
+/// tool_callback, or None. A line that cannot be told never stops the call.
+pub fn call_starts(callback: &Bound<'_, PyAny>, index: usize) {
+    if callback.is_none() {
+        return;
+    }
+    let told = pyo3::types::PyDict::new(callback.py());
+    let _ = told.set_item("index", index).and_then(|()| callback.call1(("running", &told)));
+}
+
 /// The browser agent (AutoCua/browser): the agent, the browser session, the
 /// page scanner and the tools. AutoCua.agent_native.browser for Python.
 pub mod browser {
@@ -1840,6 +1868,9 @@ pub mod mac {
         /// iPhone sub-agent, whose phone is paired through Xcode.
         #[cfg(target_os = "macos")]
         pub mod tool {
+            /// drag: the mouse events of a drag on the Agent screen (service.py
+            /// uses it).
+            pub mod drag;
             /// ios_agent: the ios_agent sub-agent tool, the request's phone
             /// link and the runs on the phone (view.py and the computer
             /// agent use it).
@@ -1870,7 +1901,7 @@ pub mod mac {
     pub const NATIVE: &str = "AutoCua.agent_native.mac";
 
     /// Fills the mac part: what every system has, then on a Mac the
-    /// controller's hotkey service and its ios_agent, ios_agent_child,
+    /// controller's hotkey service and its drag, ios_agent, ios_agent_child,
     /// screenshot, shell and switch_app files, also put in sys.modules under their full
     /// names (mac/controller/hotkey/__init__.py, mac/controller/tool/__init__.py
     /// and ios_agent_child.py take them from there). The hotkey service and
@@ -1909,6 +1940,8 @@ pub mod mac {
                 "controller.tool.ios_agent_child",
                 controller::tool::ios_agent_child::register,
             )?;
+            let drag = PyModule::new(py, &format!("{NATIVE}.controller.tool.drag"))?;
+            controller::tool::drag::register(&drag)?;
             let screenshot = PyModule::new(py, &format!("{NATIVE}.controller.tool.screenshot"))?;
             controller::tool::screenshot::register(&screenshot)?;
             let shell = PyModule::new(py, &format!("{NATIVE}.controller.tool.shell"))?;
@@ -1916,6 +1949,7 @@ pub mod mac {
             let switch_app = PyModule::new(py, &format!("{NATIVE}.controller.tool.switch_app"))?;
             controller::tool::switch_app::register(&switch_app)?;
             let tool = PyModule::new(py, &format!("{NATIVE}.controller.tool"))?;
+            tool.add("drag", &drag)?;
             tool.add("ios_agent", &ios_agent)?;
             tool.add("ios_agent_child", &ios_agent_child)?;
             tool.add("screenshot", &screenshot)?;
@@ -1927,6 +1961,7 @@ pub mod mac {
                 ("hotkey", &hotkey),
                 ("hotkey.service", &hotkey_service),
                 ("tool", &tool),
+                ("tool.drag", &drag),
                 ("tool.ios_agent", &ios_agent),
                 ("tool.ios_agent_child", &ios_agent_child),
                 ("tool.screenshot", &screenshot),
@@ -2008,8 +2043,8 @@ pub mod windows {
 }
 
 /// Linux's pieces that moved from Python (AutoCua/linux), its own files in
-/// its own folders: the controller's scratchpad, todo list and shell file,
-/// and the tool registry.
+/// its own folders: the controller's scratchpad, todo list and its mouse and
+/// keyboard, screenshot, shell and switch_app files, and the tool registry.
 pub mod linux {
     use pyo3::prelude::*;
 
@@ -2026,10 +2061,21 @@ pub mod linux {
         /// Linux's own calls.
         #[cfg(target_os = "linux")]
         pub mod tool {
+            /// mouse_keyboard: Full control's mouse and keyboard on the
+            /// person's own screen, through the desktop's RemoteDesktop
+            /// portal (service.py, hotkey/service.py and the run recorder
+            /// use it).
+            pub mod mouse_keyboard;
+            /// screenshot: the `screenshot` tool, the picture of one element
+            /// saved as a PNG file (view.py uses it).
+            pub mod screenshot;
             /// shell: what the shell tool runs its commands through on the
             /// Agent screen, and the program of the gtk-launch, gtk4-launch,
             /// gio and xdg-open its commands get there (view.py uses it).
             pub mod shell;
+            /// switch_app: an app window of <switch_app> on top of the Agent
+            /// screen (view.py calls it).
+            pub mod switch_app;
         }
     }
     /// Every tool the computer-use agent can call on Linux, and its
@@ -2042,8 +2088,10 @@ pub mod linux {
     pub const NATIVE: &str = "AutoCua.agent_native.linux";
 
     /// Fills the linux part: what every system has, then on Linux the
-    /// controller's shell file, also put in sys.modules under its full name
-    /// (view.py and the Agent screen's launchers import it from there).
+    /// controller's mouse and keyboard, screenshot, shell and switch_app
+    /// files, also put in sys.modules under their full names (the tool
+    /// folder's __init__.py and the Agent screen's launchers import them from
+    /// there).
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         crate::system_part::register(
             m,
@@ -2055,13 +2103,28 @@ pub mod linux {
         #[cfg(target_os = "linux")]
         {
             let py = m.py();
+            let mouse_keyboard = PyModule::new(py, &format!("{NATIVE}.controller.tool.mouse_keyboard"))?;
+            controller::tool::mouse_keyboard::register(&mouse_keyboard)?;
+            let screenshot = PyModule::new(py, &format!("{NATIVE}.controller.tool.screenshot"))?;
+            controller::tool::screenshot::register(&screenshot)?;
             let shell = PyModule::new(py, &format!("{NATIVE}.controller.tool.shell"))?;
             controller::tool::shell::register(&shell)?;
+            let switch_app = PyModule::new(py, &format!("{NATIVE}.controller.tool.switch_app"))?;
+            controller::tool::switch_app::register(&switch_app)?;
             let tool = PyModule::new(py, &format!("{NATIVE}.controller.tool"))?;
+            tool.add("mouse_keyboard", &mouse_keyboard)?;
+            tool.add("screenshot", &screenshot)?;
             tool.add("shell", &shell)?;
+            tool.add("switch_app", &switch_app)?;
             m.getattr("controller")?.setattr("tool", &tool)?;
             let modules = py.import("sys")?.getattr("modules")?;
-            for (name, module) in [("tool", &tool), ("tool.shell", &shell)] {
+            for (name, module) in [
+                ("tool", &tool),
+                ("tool.mouse_keyboard", &mouse_keyboard),
+                ("tool.screenshot", &screenshot),
+                ("tool.shell", &shell),
+                ("tool.switch_app", &switch_app),
+            ] {
                 modules.set_item(format!("{NATIVE}.controller.{name}"), module)?;
             }
         }
@@ -2095,7 +2158,7 @@ pub mod vault {
 /// every agent sends its requests through, its provider builder and its
 /// tool-call parser; the Responses endpoint the providers share
 /// (AutoCua/llm_provider/responses.rs); and the providers anthropic, aws
-/// (Amazon Bedrock), cerebras, google, groq, hcompany, ollama, openai,
+/// (Amazon Bedrock), cerebras, google, groq, hcompany, inco, ollama, openai,
 /// openrouter, perplexity, requesty, together and xindu, each in its own folder
 /// (AutoCua/llm_provider/<provider>: view.rs, service.rs). The other
 /// providers stay Python. llm_provider/__init__.py
@@ -2145,6 +2208,12 @@ pub mod llm_provider {
     /// The H Company provider: its models' table (view.rs) and the provider
     /// class that sends the requests (service.rs).
     pub mod hcompany {
+        pub mod service;
+        pub mod view;
+    }
+    /// The Inco provider: its models' table (view.rs) and the provider class
+    /// that sends the requests (service.rs).
+    pub mod inco {
         pub mod service;
         pub mod view;
     }
@@ -2199,7 +2268,7 @@ pub mod llm_provider {
     /// Python has always known them by: AutoCua.llm_provider.llm_manager,
     /// AutoCua.llm_provider.responses and
     /// AutoCua.llm_provider.<provider>.view / .service for anthropic, aws,
-    /// cerebras, google, groq, hcompany, ollama, openai, openrouter,
+    /// cerebras, google, groq, hcompany, inco, ollama, openai, openrouter,
     /// perplexity, requesty, together and xindu.
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         let py = m.py();
@@ -2264,6 +2333,15 @@ pub mod llm_provider {
         modules.set_item(format!("{NATIVE}.hcompany"), &package)?;
         modules.set_item(format!("{NATIVE}.hcompany.view"), &view)?;
         modules.set_item(format!("{NATIVE}.hcompany.service"), &service)?;
+        let view = crate::system_part::python_module(py, "llm_provider", "inco.view", inco::view::register)?;
+        let service = crate::system_part::python_module(py, "llm_provider", "inco.service", inco::service::register)?;
+        let package = PyModule::new(py, &format!("{NATIVE}.inco"))?;
+        package.add("view", &view)?;
+        package.add("service", &service)?;
+        m.add("inco", &package)?;
+        modules.set_item(format!("{NATIVE}.inco"), &package)?;
+        modules.set_item(format!("{NATIVE}.inco.view"), &view)?;
+        modules.set_item(format!("{NATIVE}.inco.service"), &service)?;
         let view = crate::system_part::python_module(py, "llm_provider", "ollama.view", ollama::view::register)?;
         let service = crate::system_part::python_module(py, "llm_provider", "ollama.service", ollama::service::register)?;
         let package = PyModule::new(py, &format!("{NATIVE}.ollama"))?;

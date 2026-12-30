@@ -29,8 +29,6 @@ opencv-python
 imageio-ffmpeg
 numpy
 scipy
-ocrmac
-pyobjc-framework-Vision
 
 # HTTP Requests & API clients
 requests

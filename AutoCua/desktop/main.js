@@ -58,6 +58,9 @@ let page = null;       // the app, in a view of the window
 let titleBar = null;   // the strip above it, in the app's colour
 let backend = null;
 let quitting = false;
+// The backend made the window full screen (handle: 'full_screen'), so it is
+// the one to end that again.
+let fullScreenByBackend = false;
 let relaunching = false;
 let stopping = null;
 let pageReady = false;
@@ -196,6 +199,22 @@ function handle(event) {
       break;
     case 'relaunch':
       relaunch();
+      break;
+    // push_screen on Linux's Agent screen (ask_in_page in AutoCua/ui/service.py):
+    // the page shows the Agent screen to the person, and the window is as big
+    // as their screen for it. A window they had made full screen themselves
+    // stays as it is, before and after.
+    case 'full_screen':
+      if (!win.isFullScreen()) {
+        fullScreenByBackend = true;
+        win.setFullScreen(true);
+      }
+      break;
+    case 'leave_full_screen':
+      if (fullScreenByBackend) {
+        fullScreenByBackend = false;
+        win.setFullScreen(false);
+      }
       break;
   }
 }

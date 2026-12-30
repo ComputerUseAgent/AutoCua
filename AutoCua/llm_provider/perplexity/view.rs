@@ -168,14 +168,6 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("coder_effort", Text("medium")),
     ]),
     // Google: the Gemini 4 family and 3.8 Flash, nothing older (owner, 2026-12-24).
-    ("gemini-4-argon", &[
-        ("api_name", Text("google/gemini-4-argon")),
-        ("vision", Flag(true)),
-        ("display_name", Text("Gemini 4 Argon")),
-        ("max_tokens", Number(65536)),
-        ("effort", Text("low")),
-        ("coder_effort", Text("medium")),
-    ]),
     ("gemini-4-carbon", &[
         ("api_name", Text("google/gemini-4-carbon")),
         ("vision", Flag(true)),

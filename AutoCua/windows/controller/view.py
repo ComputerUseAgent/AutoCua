@@ -359,6 +359,7 @@ class ControllerView:
         self.daisy_chain = False      # Daisy chain mode: the phone sub-agent is reachable; set by the main driver (off = This PC)
         self.speed = None             # The main agent's speed, so a browser agent runs the same way
         self.scan_on = True           # The `scan` tool's switch; the main driver reads it each step
+        self.tool_callback = None     # The app's tool line hears each call as it starts (_call_starts); set by the main driver
         self._control = 'full'        # Agent screen or your own screen: the main driver sets `control`
         # push_screen's question to the user, Yes or No, and ask_user's, which has no options (they write
         # the answer): ask(tool, question, options) gives (row picked, its words), None once the run is
@@ -492,6 +493,14 @@ class ControllerView:
             idx += 1
             time.sleep(0.5)
     
+    def _call_starts(self, place: int):
+        """Tell the app's tool line that call number `place` (from 0) of this step starts now: it shows the one that runs."""
+        if self.tool_callback:
+            try:
+                self.tool_callback("running", {"index": place})
+            except Exception as e:
+                logger.error(f"tool_callback(running) failed: {e}")
+
     def _safe_cli_emit(self, event_type: str, *args):
         """Invoke self.cli_callback safely; never let a callback exception bubble up."""
         if self.cli_callback:
@@ -881,7 +890,7 @@ class ControllerView:
             results = self.turn_results = []
             skip_reason = None   # set by agent_wait: the rest of the turn is not run
 
-            for action_item in action_data:
+            for place, action_item in enumerate(action_data):
                 # Check stop before every action
                 if self.stop_event and self.stop_event.is_set():
                     self.controller_service.release_all_inputs()
@@ -905,6 +914,8 @@ class ControllerView:
                     refused = self._not_on_agent_screen(action_item)
                     if refused:
                         return refused
+
+                self._call_starts(place)
 
                 if action_type == "left_click":
                     element_id = action_item.get("id")

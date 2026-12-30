@@ -14,24 +14,24 @@ class ProviderSetupTest(unittest.TestCase):
             patch("AutoCua.read_env", return_value={}),
             patch.object(llm_manager, "_ensure_tls_works") as probe,
         ):
-            for provider in ("openai", "requesty", "groq"):
+            for provider in ("openai", "requesty", "groq", "inco", "xindu"):
                 with self.subTest(provider=provider):
                     with self.assertRaisesRegex(ValueError, "API key not provided"):
                         llm_manager.build_provider(provider, "model", {})
                     probe.assert_not_called()
 
     def test_configured_provider_probes_before_session_creation(self):
-        calls = Mock()
-        with (
-            patch.object(llm_manager, "_ensure_tls_works", calls.probe),
-            patch("requests.Session", calls.session),
-        ):
-            provider = llm_manager.build_provider(
-                "requesty", "model", {}, api_key="test"
-            )
-        self.assertEqual(provider.api_key, "test")
-        self.assertEqual([c[0] for c in calls.mock_calls], ["probe", "session"])
-        calls.probe.assert_called_once_with("requesty", "model")
+        for name in ("requesty", "inco"):
+            calls = Mock()
+            with (
+                self.subTest(provider=name),
+                patch.object(llm_manager, "_ensure_tls_works", calls.probe),
+                patch("requests.Session", calls.session),
+            ):
+                provider = llm_manager.build_provider(name, "model", {}, api_key="test")
+                self.assertEqual(provider.api_key, "test")
+                self.assertEqual([c[0] for c in calls.mock_calls], ["probe", "session"])
+                calls.probe.assert_called_once_with(name, "model")
 
     def test_windows_probe_stops_before_construction_on_failure(self):
         from AutoCua import llm_provider

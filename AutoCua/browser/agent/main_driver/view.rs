@@ -192,11 +192,13 @@ pub fn encode_step(text: &str, calls: &Value, meta: Option<&Value>) -> String {
 }
 
 /// Slot strings that must replay BARE (not re-wrapped): run-boundary request
-/// markers, already-wrapped legacy results, and the compression note.
+/// markers, already-wrapped legacy results, the compression note, and the
+/// reminder after a turn with no tool call.
 const BARE_SLOT_PREFIXES: &[&str] = &[
     "<updated_user_request",
     "<tool_response",
     "<history_compressed",
+    "<reminder",
 ];
 
 /// Persisted results -> the `role: "tool"` messages for one step. A legacy
@@ -609,7 +611,7 @@ pub fn compression_dump(
                 out.push(String::new());
                 out.push("--- USER ---".to_string());
                 out.push(tr.clone());
-            } else if trimmed.starts_with("<tool_response") {
+            } else if trimmed.starts_with("<tool_response") || trimmed.starts_with("<reminder") {
                 out.push(String::new());
                 out.push("--- USER ---".to_string());
                 out.push(tr.clone());
@@ -646,21 +648,25 @@ pub fn compression_entry(
 /// Before the folder, on the last line of a compressed stretch's slot.
 pub const SCRAPES_FOLDER_LINE: &str = "scrapes folder: ";
 
-/// The slot of a compressed stretch: the note, then the indexes this run's
-/// scrapes have stored so far, kept as they stand in the history (one line
+/// The slot of a compressed stretch: the note, the skills loaded at the time
+/// (a line of names: their texts are never compressed, they stand at the top
+/// of the history from then on, main_driver place_skills), then the indexes this
+/// run's scrapes have stored so far, kept as they stand in the history (one line
 /// each, controller/run_script `index`), with their folder on a last line,
 /// so a compressed chat still has its indexes and resumes into them
-/// (main_driver seeded_scrapes_dir). The note alone before the first index.
+/// (main_driver seeded_scrapes_dir). The note alone without any of these.
 fn compression_slot() -> String {
     use crate::browser::controller::run_script::service::window;
-    let lines = window::index_lines();
-    match window::run_dir() {
-        Some(dir) if !lines.is_empty() => {
-            let kept: Vec<String> = lines.iter().map(|l| format!("stored at index {l}")).collect();
-            format!("{COMPRESSION_NOTE}\n{}\n{SCRAPES_FOLDER_LINE}{}", kept.join("\n"), dir.display())
-        }
-        _ => COMPRESSION_NOTE.to_string(),
+    let mut slot = COMPRESSION_NOTE.to_string();
+    if let Some(skills) = crate::browser::controller::skills::service::loaded_line() {
+        slot += &format!("\n{skills}");
     }
+    let lines = window::index_lines();
+    if let Some(dir) = window::run_dir().filter(|_| !lines.is_empty()) {
+        let kept: Vec<String> = lines.iter().map(|l| format!("stored at index {l}")).collect();
+        slot += &format!("\n{}\n{SCRAPES_FOLDER_LINE}{}", kept.join("\n"), dir.display());
+    }
+    slot
 }
 
 // ---------------------------------------------------------------------------

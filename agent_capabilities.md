@@ -37,7 +37,7 @@ run_agent(
 | Argument | What it is |
 |---|---|
 | `mode` | Which agent runs: `"computer use"` drives this desktop (Windows, macOS or Linux, detected automatically), `"computer use, daisy chain"` does the same and can also hand work to the phone sub-agents when a phone is connected (Android everywhere, iPhone on macOS; plain `"computer use"` lists them offline), `"coder"` runs the coding agent straight in your terminal, `"browser"` drives Chrome, `"mobile use, ios"` drives an iPhone/iPad or an iOS Simulator, `"mobile use, android"` an Android emulator or your Android phone. Case, underscores and commas don't matter; hyphens do: `"computer-use"` raises `ValueError`. |
-| `provider` | `"openrouter"`, `"groq"`, `"openai"`, `"anthropic"`, `"google"`, `"perplexity"`, `"together"`, `"cerebras"`, `"requesty"`, `"xindu"`, `"aws"`, `"hcompany"` or `"ollama"`. The key comes from `<PROVIDER>_API_KEY` in the environment or `.env` (e.g. `OPENROUTER_API_KEY`, or `AWS_API_KEY` for a Bedrock API key), or from `api_key=` (Part 9). Google's `-vertex` models take no key: they use `VERTEX_PROJECT_ID` / `VERTEX_LOCATION` and your Google Cloud credentials. `"ollama"` takes none either: it runs a model on this machine (Part 5). |
+| `provider` | `"openrouter"`, `"groq"`, `"openai"`, `"anthropic"`, `"google"`, `"perplexity"`, `"together"`, `"cerebras"`, `"requesty"`, `"xindu"`, `"aws"`, `"hcompany"`, `"inco"` or `"ollama"`. The key comes from `<PROVIDER>_API_KEY` in the environment or `.env` (e.g. `OPENROUTER_API_KEY`, or `AWS_API_KEY` for a Bedrock API key), or from `api_key=` (Part 9). Google's `-vertex` models take no key: they use `VERTEX_PROJECT_ID` / `VERTEX_LOCATION` and your Google Cloud credentials. `"ollama"` takes none either: it runs a model on this machine (Part 5). |
 | `model` | A model name from [model_list.txt](model_list.txt), copied exactly. It isn't checked up front: an unknown name is sent to the provider as-is and fails at the first request. |
 | `task` | What the agent should do. |
 
@@ -170,7 +170,7 @@ run_agent(
 ```
 
 Use it when something else already owns `9222`. Avoid `9333`: that is the
-headless browser behind the `web` tool on Together, Cerebras, Requesty, AWS, H Company and Ollama (Part 5). A
+headless browser behind the `web` tool on Together, Cerebras, Requesty, AWS, H Company, Inco and Ollama (Part 5). A
 parallel run (Part 2) launches its one shared Chrome on this port too.
 
 ## Chrome profile (`browser_profile`)
@@ -595,9 +595,9 @@ Settings → API Keys is used too, after `.env`.
 
 | `model=` | Together model id |
 |---|---|
-| `inkling` | `thinkingmachines/Inkling` |
+| `deepseek-v4.1-flash-1214` | `deepseek-ai/DeepSeek-V4.1-Flash-1214` |
+| `glm-5.3-flash` | `zai-org/GLM-5.3-Flash` |
 | `muse-glimmer-30b` | `meta-models/Muse-Glimmer-30B` |
-| `minimax-m3` | `MiniMaxAI/MiniMax-M3` |
 
 ## How the `web` tool works on Together
 
@@ -635,7 +635,7 @@ saved in the app's Settings → API Keys is used too, after `.env`.
 | `qwen-3.8-27b` | `qwen-3.8-27b` |
 
 Every request sends `temperature` 1, `top_p` 0.95, `seed` 42 and `max_completion_tokens` 32768 (10000 for the memory-compression handoff).
-`reasoning_effort` is `high` for the coder and its minions and `low` for every other agent.
+`reasoning_effort` is `low`, for the coder too, unless you pick another level (`off`, `medium` or `high`).
 
 ## Xindu (`provider="xindu"`)
 
@@ -658,11 +658,14 @@ after `.env`.
 | `claude-sonnet-5.6` | `anthropic/claude-sonnet-5-6` |
 | `claude-haiku-5.5` | `anthropic/claude-haiku-5-5` |
 | `gemini-3.6-flash` | `google/gemini-3.6-flash` |
-| `gemini-4-argon` | `vertex/gemini-4-argon` |
+| `gemini-4-carbon` | `vertex/gemini-4-carbon` |
+| `gemini-4-hydrogen` | `vertex/gemini-4-hydrogen` |
+| `gemini-4-neon` | `vertex/gemini-4-neon` |
+| `gemini-4-helium` | `vertex/gemini-helium` |
 | `gpt-6.3-astra` | `openai/gpt-6.3-astra` |
 | `grok-4.7` | `xai/grok-4.7` |
 | `particle-1` | `particle/particle-1` |
-| `minimax-m3.1-flash` | `minimaxi/minimax-m3.1-flash` |
+| `minimax-m3.1-flash` | `fireworks/minimax-m3.1-flash` |
 | `deepseek-v4.1-flash-1017` | `deepseek/deepseek-v4.1-flash-1017` |
 
 Any other id from https://router.requesty.ai/v1/models can be passed as `model=` and is sent as is.
@@ -732,6 +735,29 @@ example `45000`) in the environment makes compression start earlier for computer
 agents and most browser and coder steps. It does not reach the browser agent's scrape mode or the
 coder's sub-agents, which never compress: long scrapes and long coding tasks need a Holo4 model.
 
+## Inco (`provider="inco"`)
+
+[Inco](https://inco.ai) serves a few open models through an OpenAI-compatible endpoint
+(`https://api.inco.ai/v1`). AutoCua has the quick version of DeepSeek's newest model there, with
+native tool calling and image input on every platform. Inco has no web search of its own, so the
+`web` tool also goes to the headless browser agent described above. Set `INCO_API_KEY` in `.env`
+for a terminal run (keys at https://platform.inco.ai/keys); a key saved in the app's Settings →
+API Keys is used too, after `.env`.
+
+| `model=` | Inco model id | Account | Context |
+|---|---|---|---|
+| `deepseek-v4.1-flash:fast` | `deepseek-v4.1-flash:fast` | paid | 1,048,576 |
+
+Inco is prepaid. Per million tokens this model costs $0.60 in, $0.012 for input it has read before
+and $2.40 out (December 2026). With no credit left it answers `402 credit_balance_exhausted` until
+you add some at https://platform.inco.ai/billing.
+
+Thinking is `low` unless you pick another level (`off`, `low`, `high` or `max`). Every step has to
+be a tool call, also while the model thinks, and what it thought is sent back with every later step,
+as DeepSeek asks. Every request sends `max_tokens` 65536 (10000 for the memory-compression handoff)
+and no sampling parameter. Over Inco's rate limit the API answers `429` with the seconds to wait:
+the request waits that long, a minute at most, and is sent again, up to three times.
+
 ## Ollama (`provider="ollama"`)
 
 A model running on your own machine through [Ollama](https://ollama.com): no API key and nothing
@@ -741,11 +767,13 @@ billed per call. Start the Ollama app (or `ollama serve`), pull a model, and pas
 URL) to use an Ollama elsewhere, and `OLLAMA_API_KEY` only if that one sits behind a key. It has
 no native web search, so its `web` tool also goes to the headless browser agent described above.
 
-| `model=` | thinking | coder |
+| `model=` | thinking, for the coder too | levels you can pick |
 |---|---|---|
-| `qwen3.8:27b` | off (`none`) | `medium` |
-| `qwen3.6:35b-a3b-nvfp4` | off (`none`) | `medium` |
-| `ornith-1.5:35b` | off (`none`) | `medium` |
+| `qwen3.8:27b` | `low` | `off`, `low`, `medium`, `xhigh` |
+| `qwen3.6:35b-a3b-nvfp4` | `on` | `off`, `on` |
+| `ornith-1.5:35b` | `on` | `off`, `on` |
+| `qwen4:35b-a3b` | `low` | `off`, `low`, `high`, `xhigh` |
+| `qwen4:35b-a3b-dflash2-nvfp4` | `low` | `off`, `low`, `high`, `xhigh` |
 
 `qwen3.6:35b-a3b-nvfp4` and `ornith-1.5:35b` are mixtures of experts (about 3B of their 35-36B
 parameters active per token) and read a prompt about four times as fast as `qwen3.8:27b`: on an
@@ -772,7 +800,7 @@ tokens). Each call may therefore take up to 15 minutes instead of the usual 3. O
 call at a time and keeps one prompt read: two agents on it at once (the coder's subagents, a
 parallel run, the `web` tool's browser agent) wait for each other, and each makes the other read
 its whole prompt again. Ollama takes `tool_choice` `required` without enforcing it, so a model can
-answer in text; the agents answer that with a "no tool called" nudge to act, and stop after three
+answer in text; the agents answer that with a reminder to use the right tool, and stop after three
 in a row.
 
 A run's prompt grows until memory compression starts at 110k tokens, so the model's context window
@@ -1482,9 +1510,10 @@ both need a few distro packages that pip cannot install. See [Linux, from pip](#
 
 ## Why it holds up on real software
 
-**No pixel guessing.** The model never sees a coordinate. It picks a numbered element from a
-view that fuses the operating system's accessibility tree with OCR, and a number it was never
-shown is rejected before anything moves.
+**No pixel guessing.** The model picks a numbered element from the operating system's
+accessibility tree (fused with OCR on Windows and Linux), and a number it was never shown is
+rejected before anything moves. On macOS it can name a point of the picture too, only for what
+has no number: a canvas, a map, a drawing.
 
 **No debugging port on your desktop.** Input goes in at the operating system's own input
 layer. Mouse events posted at `kCGHIDEventTap` on macOS, pywinauto's real input path on
@@ -1689,18 +1718,14 @@ both.
    separately, so a sheet on top of a window does not hide what owns it.
 2. **Wake the app up.** `AXEnhancedUserInterface` is set when it is not already on, so apps
    publish their full tree, then the scanner waits 0.3 s for it to settle.
-3. **OCR whatever the tree missed.** Apple Vision runs at the accurate level with a confidence
-   floor of 0.4, on worker threads, while the accessibility walk is still running. Recognising
-   at 1x logical resolution instead of 2x took a 2940 px capture from 1.17 s to 0.78 s with no
-   loss in hit rate.
-4. **Drop what cannot be clicked.** Every element is re-tested against the real window stack
+3. **Drop what cannot be clicked.** Every element is re-tested against the real window stack
    with a 20x20 grid of sample points. Anything under 1 percent visible is thrown away, so the
    model is never handed a number that sits behind another window.
-5. **Draw the numbers.** The capture is downscaled first to fit inside full HD (1920 x 1080,
-   aspect kept, never upscaled), then 13 px magenta labels with a 2 px black rim are stamped on
-   from cached tiles, and the frame is encoded as a **4:4:4 JPEG at quality 85**. That chroma
-   choice is deliberate. Default subsampling smears thin magenta digits into mush, and this is a
-   tenth of PNG's bytes.
+4. **Draw the numbers.** The capture is downscaled first to fit inside 720p (1280 x 720,
+   aspect kept, never upscaled), then 9 px magenta labels with a 1 px black rim are stamped on
+   from cached tiles, each inside its box at the top left, and the frame is encoded as a
+   **4:4:4 JPEG at quality 85**. That chroma choice is deliberate. Default subsampling smears
+   thin magenta digits into mush, and this is a tenth of PNG's bytes.
 
 ### Windows
 
@@ -1784,6 +1809,7 @@ runtime changes behaviour:
 | Click | `left_click` (1, 2 or 3 clicks), `right_click` | same |
 | Type | `input`, `typewrite` | same |
 | Navigate | `scroll`, `hotkey`, `screenshot`, `drag_drop` | `scroll`, `hotkey`, `screenshot` |
+| No element there | `ground_click` (a point of the screenshot, left or right, 1, 2 or 3 clicks), `ground_drag` (hold at one point, release at another) | - |
 | System | `open_app`, `shell` (zsh), `applescript` | `open_app`, `shell` (PowerShell) |
 | Delegate | `sub_agent` (coder_agent, browser_agent, ios_agent, android_agent), `agent_wait`, `web` | `sub_agent` (coder_agent, browser_agent, android_agent), `agent_wait`, `web` |
 | State | `todo_list`, `update_todo`, `scratchpad`, `wait`, `done` | same |
@@ -2484,11 +2510,11 @@ Swap the model by editing two strings. Nothing else changes.
 ```python
 run_agent(..., provider="anthropic",  model="claude-sonnet-5.6")
 run_agent(..., provider="openrouter", model="gemini-3.8-flash")
-run_agent(..., provider="google",     model="gemini-4-argon")
+run_agent(..., provider="google",     model="gemini-4-helium")
 run_agent(..., provider="openai",     model="gpt-6.3-astra")
 ```
 
-Twelve providers, all supported on every surface.
+Thirteen providers, all supported on every surface.
 
 | Provider | Desktop, macOS | Desktop, Windows | Browser | iOS | Android |
 |---|:--:|:--:|:--:|:--:|:--:|
@@ -2498,6 +2524,7 @@ Twelve providers, all supported on every surface.
 | Google, including Vertex | yes | yes | yes | yes | yes |
 | Groq | yes | yes | yes | yes | yes |
 | H Company | yes | yes | yes | yes | yes |
+| Inco | yes | yes | yes | yes | yes |
 | Ollama, on your own machine | yes | yes | yes | yes | yes |
 | OpenAI | yes | yes | yes | yes | yes |
 | OpenRouter | yes | yes | yes | yes | yes |
@@ -2505,7 +2532,7 @@ Twelve providers, all supported on every surface.
 | Requesty | yes | yes | yes | yes | yes |
 | Together AI | yes | yes | yes | yes | yes |
 
-77 model names are listed in **[model_list.txt](https://github.com/ComputerUseAgent/AutoCua/blob/main/model_list.txt)**. Copy them exactly. A name
+98 model names are listed in **[model_list.txt](https://github.com/ComputerUseAgent/AutoCua/blob/main/model_list.txt)**. Copy them exactly. A name
 that is not on the list gets no validation. It is forwarded verbatim and comes back as a 404.
 
 Ollama runs the model on your own machine, with no key and nothing billed per call: start the
@@ -2526,7 +2553,7 @@ search tool, Gemini grounding, Groq's compound model, OpenRouter's Exa plugin ru
 chosen model, and Perplexity Sonar. It is one shared Rust tool, in `AutoCua/web`, used by every
 agent: computer use on macOS, Windows and Linux, the iPhone and Android agents, and the coder.
 
-> Together AI, Cerebras, Requesty, AWS Bedrock, H Company and Ollama have no native web search. Under any of them the `web` tool hands the query to the
+> Together AI, Cerebras, Requesty, AWS Bedrock, H Company, Inco and Ollama have no native web search. Under any of them the `web` tool hands the query to the
 > browser agent running headless on its own dedicated port and profile, capped at 15 minutes,
 > and returns its report. Expect that step to take minutes rather than seconds.
 > Set the key of a search service in `.env` or Settings to send those `web` calls there instead: [SpecStream](https://specstream.ai) (`SPECSTREAM_API_KEY`), [Sofya](https://sofya.co) (`SOFYA_API_KEY`) or [SearchApi](https://www.searchapi.io) (`SEARCHAPI_API_KEY`). With several keys set, the first one in this order is used.
@@ -2825,7 +2852,7 @@ AutoCua/
   computer/                computer use, Rust: the one desktop loop for macOS, Windows and Linux, and its skills; mac/, windows/, linux/ hold each system's prompts
   mac/  windows/  linux/   computer use, each system's own parts: controller, tree, sandbox, tool_registry
     controller/tool/         open_app, screenshot, applescript, kernel_input
-    tree/                    accessibility scanner and OCR
+    tree/                    accessibility scanner, with OCR on Windows and Linux
   browser/                 the Rust browser agent; connector/AutoCuaBridge/ is the AutoCua Chrome extension
   universal_tool/          the tools every OS shares
     web/                     the web search tool, Rust, one copy shared by every agent
@@ -2855,7 +2882,7 @@ through AT-SPI2, captures the screen through the XDG portal, is tested on GNOME 
 wakes up Electron and Chromium trees that publish nothing, and pulls whole application trees in
 one D-Bus call (1,952 GNOME Shell nodes in 29 ms). Text the toolkit never publishes (an
 editor's lines, a canvas, a label-less control, a Flutter app such as App Center) is filled in
-by OCR, the way macOS and Windows do it with their native engines: Linux has none, so it runs
+by OCR, the way Windows does it with its native engine: Linux has none, so it runs
 PaddlePaddle's PP-OCRv6 models locally through onnxruntime (downloaded on first use) and merges
 only the text that lands outside every element the tree already names. It emits the same numbered tree and annotated screenshot the other platforms
 consume.

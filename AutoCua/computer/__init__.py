@@ -130,8 +130,7 @@ def _bind_linux():
                                                MAIN_ACTION_DEFAULTS_CLAUDE,
                                                MAIN_REASONING_FIELDS, MAIN_NOTES_FIELDS_FAST,
                                                CLAUDE_REASONING_FIELDS, NOTE_TOOLS,
-                                               SCREEN_TOOLS)
-    AGENT_SCREEN_TOOLS = ()          # The Linux Agent screen has no tools of its own
+                                               SCREEN_TOOLS, AGENT_SCREEN_TOOLS)
     from ..memory_compression.controller import CompressionController
     _bind_view()
     from .view import (AgentResponseFormatter, decode_step, encode_step,

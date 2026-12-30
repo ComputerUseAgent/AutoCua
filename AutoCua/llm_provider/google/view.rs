@@ -50,11 +50,10 @@ use Value::{Flag, Number, Text};
 // in service.py so this table stays plain data; the value is coerced
 // case-insensitively, so "low" here is the same as the enum's LOW.
 //
-// Argon, Carbon and Hydrogen are set to `medium` (raised from `low` on
+// Carbon and Hydrogen are set to `medium` (raised from `low` on
 // 2026-11-24, for the web agent), Neon to `xhigh` (raised from `high` on
 // 2026-11-26) and the Flash models to `low`. A level means a different
 // thing on each, because their ladders and defaults differ:
-//   gemini-4-argon          `low` accepted (probed 2026-11-04)
 //   gemini-4-carbon         low/medium/high (no `minimal` - it errors,
 //   gemini-4-hydrogen       probed 2026-11-14) -> one above floor
 //   gemini-4-neon           low/medium/high/xhigh (no `minimal`, probed
@@ -67,9 +66,6 @@ use Value::{Flag, Number, Text};
 //                                                                      above
 //                                                                      floor
 //   gemini-3.8-flash        low/medium/high (no `minimal` - it errors) -> floor
-// Gemini 4 Argon replaced Gemini 3.1 Pro Preview on 2026-11-04, here and in
-// the openrouter and perplexity tables: probed with the real driver, coder and
-// minion prompts, `low` batches the notes call with the actions.
 //
 // The `-vertex` entries are the SAME models reached through a different
 // client — Vertex AI keeps the bare model ID rather than renaming it — so
@@ -87,15 +83,6 @@ use Value::{Flag, Number, Text};
 // Flag(true) for vertex. The app rebuilds this file by itself on its next
 // start.
 const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
-    ("gemini-4-argon", &[
-        ("api_name", Text("gemini-4-argon")),
-        ("vision", Flag(true)),
-        ("display_name", Text("Gemini 4 Argon")),
-        ("max_tokens", Number(32768)),
-        ("vertex", Flag(false)),
-        ("thinking_level", Text("medium")),
-        ("coder_thinking_level", Text("medium")),
-    ]),
     ("gemini-4-carbon", &[
         ("api_name", Text("gemini-4-carbon")),
         ("vision", Flag(true)),
@@ -124,9 +111,9 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("coder_thinking_level", Text("high")),
     ]),
     // Gemini 4 Helium (added 2026-12-19): takes minimal/low/medium/high/xhigh
-    // (probed on Google's API).
+    // (probed on Google's API). Google's id for it has no 4, on Vertex too.
     ("gemini-4-helium", &[
-        ("api_name", Text("gemini-4-helium")),
+        ("api_name", Text("gemini-helium")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Helium")),
         ("max_tokens", Number(65536)),
@@ -150,15 +137,6 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("max_tokens", Number(65536)),
         ("vertex", Flag(false)),
         ("thinking_level", Text("low")),
-        ("coder_thinking_level", Text("medium")),
-    ]),
-    ("gemini-4-argon-vertex", &[
-        ("api_name", Text("gemini-4-argon")),
-        ("vision", Flag(true)),
-        ("display_name", Text("Gemini 4 Argon (Vertex)")),
-        ("max_tokens", Number(32768)),
-        ("vertex", Flag(true)),
-        ("thinking_level", Text("medium")),
         ("coder_thinking_level", Text("medium")),
     ]),
     ("gemini-4-carbon-vertex", &[
@@ -189,7 +167,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("coder_thinking_level", Text("high")),
     ]),
     ("gemini-4-helium-vertex", &[
-        ("api_name", Text("gemini-4-helium")),
+        ("api_name", Text("gemini-helium")),
         ("vision", Flag(true)),
         ("display_name", Text("Gemini 4 Helium (Vertex)")),
         ("max_tokens", Number(65536)),

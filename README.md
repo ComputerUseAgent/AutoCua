@@ -21,7 +21,9 @@ pip install AutoCua
 </tr>
 </table>
 
-<a href="https://trendshift.io/repositories/303619?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-303619" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/303619/daily?language=Rust" alt="ComputerUseAgent%2FAutoCua | Trendshift" width="250" height="55"/></a>
+<a href="https://trendshift.io/repositories/303619?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-303619" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/303619/daily?language=Rust" alt="ComputerUseAgent%2FAutoCua | Trendshift" width="250" height="55"/></a>&nbsp;
+<a href="https://trendoday.com/hacker-news/story/50365294-show-hn-autocua-one-prompt-drives-computer-browser-phones" title="Trendoday ranking badge for Show HN: AutoCua, one prompt drives computer, browser, phones, code at same time"><img src="https://trendoday.com/badge/hacker-news/story/50365294-show-hn-autocua-one-prompt-drives-computer-browser-phones.svg?v=rank-history-4" alt="Trendoday ranking badge for Show HN: AutoCua, one prompt drives computer, browser, phones, code at same time" height="54"/></a>&nbsp;
+<a href="https://trendoday.com/github/repo/computeruseagent/autocua" title="Trendoday ranking badge for computeruseagent/autocua"><img src="https://trendoday.com/badge/github/repo/computeruseagent/autocua.svg?v=rank-history-4" alt="Trendoday ranking badge for computeruseagent/autocua" height="54"/></a>
 
 <table>
 <tr>
@@ -186,12 +188,12 @@ Pick one in the app, or name it in `autocua.py`:
 | | `provider` | `model`, for example |
 |---|---|---|
 | OpenRouter | `"openrouter"` | `"gemini-3.8-flash"` |
-| Google | `"google"` | `"gemini-4-argon"` |
+| Google | `"google"` | `"gemini-4-helium"` |
 | OpenAI | `"openai"` | `"gpt-6.3-astra"` |
 | Anthropic | `"anthropic"` | `"claude-opus-5.6"` |
 
-Also Perplexity, AWS Bedrock, Requesty, Xindu, Together AI, Cerebras, Groq and H Company, or a model on your
-own computer with Ollama. Every name: **[model_list.txt](https://github.com/ComputerUseAgent/AutoCua/blob/main/model_list.txt)**.
+Also Perplexity, AWS Bedrock, Requesty, Xindu, Together AI, Cerebras, Groq, H Company and Inco, or a model
+on your own computer with Ollama. Every name: **[model_list.txt](https://github.com/ComputerUseAgent/AutoCua/blob/main/model_list.txt)**.
 
 To use Xindu, [get an API key](https://xindu.xyz), save it in **Settings → API Keys** or set
 `XINDU_API_KEY`, then select `xindu` and a model such as `gpt-6.3-astra`. This sends the conversation,
