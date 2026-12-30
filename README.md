@@ -25,6 +25,16 @@ pip install AutoCua
 <a href="https://trendoday.com/hacker-news/story/50365294-show-hn-autocua-one-prompt-drives-computer-browser-phones" title="Trendoday ranking badge for Show HN: AutoCua, one prompt drives computer, browser, phones, code at same time"><img src="https://trendoday.com/badge/hacker-news/story/50365294-show-hn-autocua-one-prompt-drives-computer-browser-phones.svg?v=rank-history-4" alt="Trendoday ranking badge for Show HN: AutoCua, one prompt drives computer, browser, phones, code at same time" height="54"/></a>&nbsp;
 <a href="https://trendoday.com/github/repo/computeruseagent/autocua" title="Trendoday ranking badge for computeruseagent/autocua"><img src="https://trendoday.com/badge/github/repo/computeruseagent/autocua.svg?v=rank-history-4" alt="Trendoday ranking badge for computeruseagent/autocua" height="54"/></a>
 
+[![PyPI](https://img.shields.io/pypi/v/AutoCua?color=1f2328&label=pypi)](https://pypi.org/project/AutoCua/)
+[![WebVoyager](https://img.shields.io/badge/WebVoyager-99.84%25-1f2328)](https://github.com/ComputerUseAgent/Benchmark)
+[![License](https://img.shields.io/badge/license-MIT-1f2328)](https://github.com/ComputerUseAgent/AutoCua/blob/main/LICENSE)
+[![macOS](https://img.shields.io/badge/macOS-1f2328?logo=apple&logoColor=white)](#installation)
+[![Windows](https://img.shields.io/badge/Windows-1f2328?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2ZmZiI%2BPHBhdGggZD0iTTEgMWgxMC40djEwLjRIMXpNMTIuNiAxSDIzdjEwLjRIMTIuNnpNMSAxMi42aDEwLjRWMjNIMXpNMTIuNiAxMi42SDIzVjIzSDEyLjZ6Ii8%2BPC9zdmc%2B)](#installation)
+[![Linux](https://img.shields.io/badge/Linux-1f2328?logo=linux&logoColor=white)](#installation)
+
+<a href="https://github.com/ComputerUseAgent/Benchmark"><img src="assets/benchmarks/webvoyager_accuracy.png" alt="WebVoyager accuracy, top ten agents: AutoCua 99.84% with Gemini 4 Neon (Alumnium vanilla judge on GPT-5.5), the highest." width="49%"/></a>
+<a href="https://github.com/ComputerUseAgent/Benchmark"><img src="assets/benchmarks/online_mind2web_accuracy.png" alt="Online-Mind2Web accuracy, top ten agents: AutoCua 98.7% (Browser Use judge prompt)." width="49%"/></a>
+
 <table>
 <tr>
 <td width="50%" align="center"><b>Full control</b></td>
@@ -62,10 +72,6 @@ pip install AutoCua
 <tr><td><video src="https://github.com/user-attachments/assets/3c22eb45-d939-4742-9053-22ecc75b416f" controls muted></video></td></tr>
 </table>
 </details>
-
-[![PyPI](https://img.shields.io/pypi/v/AutoCua?color=1f2328&label=pypi)](https://pypi.org/project/AutoCua/)
-[![WebVoyager](https://img.shields.io/badge/WebVoyager-99.84%25-1f2328)](https://github.com/ComputerUseAgent/Benchmark)
-[![License](https://img.shields.io/badge/license-MIT-1f2328)](https://github.com/ComputerUseAgent/AutoCua/blob/main/LICENSE)
 
 </div>
 
