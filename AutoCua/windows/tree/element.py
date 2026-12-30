@@ -13,6 +13,13 @@ warnings.filterwarnings("ignore", category=SyntaxWarning, module=r".*pywinauto.*
 from pywinauto import Desktop, Application
 from pywinauto.controls.uiawrapper import UIAWrapper
 from pywinauto import uia_element_info
+try:
+    from pywinauto import __version__ as _pywinauto_version
+    from pywinauto.controls.uiawrapper import UiaMeta
+    if _pywinauto_version != "0.6.9":
+        UiaMeta = None  # _uia_wrapper's steps are 0.6.9's
+except Exception:
+    UiaMeta = None  # another pywinauto: _uia_wrapper makes the plain call
 import comtypes.client
 import time
 from win32api import RGB
@@ -222,6 +229,20 @@ def _get_scan_cache_request():
         _scan_cache_request = cache
     return _scan_cache_request
 
+def _uia_wrapper(element):
+    """pywinauto's wrapper for an element: what
+    UIAWrapper(UIAElementInfo(element)) gives, by pywinauto's own steps, each
+    made once. The plain call asks the app for the control type up to twice to pick
+    the wrapper's class, and sets the wrapper up twice (0.4 ms an element,
+    measured). Anything unexpected: the plain call."""
+    info = uia_element_info.UIAElementInfo(element)
+    try:
+        wrapper = object.__new__(UiaMeta.control_type_to_cls.get(info.control_type, UIAWrapper))
+        wrapper.__init__(info)
+        return wrapper
+    except Exception:
+        return UIAWrapper(info)
+
 # The agent's own edge glow (AutoCua/utils/agent_glow.py): four click-through
 # layered strips over the screen edges, all of this one window class. They hide
 # nothing and are no app, popup or overlay, so every window scan below skips
@@ -230,6 +251,25 @@ def _get_scan_cache_request():
 _AGENT_GLOW_CLASS = "LavenderScreenGlow"
 
 # ========== LAYER DETECTION FUNCTIONS ==========
+def _core_window_on_show():
+    """Whether any top-level CoreWindow is on the screen: visible and not
+    cloaked. The overlays detect_windows_overlay knows are CoreWindows; a
+    closed one keeps its window, cloaked (measured: Start, Search, the
+    Notification Center), and UI Automation does not list it. Asked of Win32,
+    in microseconds. True when the answer cannot be had, so the caller asks
+    UI Automation as before."""
+    try:
+        hwnd = win32gui.FindWindowEx(None, None, "Windows.UI.Core.CoreWindow", None)
+        for _ in range(1000):
+            if not hwnd:
+                return False
+            if win32gui.IsWindowVisible(hwnd) and not is_window_cloaked(hwnd):
+                return True
+            hwnd = win32gui.FindWindowEx(None, hwnd, "Windows.UI.Core.CoreWindow", None)
+    except Exception:
+        pass
+    return True
+
 def detect_windows_overlay():
     """Check root UIA children for Windows overlays (Start, Search, Notifications, etc.)"""
     
@@ -242,6 +282,13 @@ def detect_windows_overlay():
         "quick settings": "Quick Settings",
         "windows shell experience host": "Windows Shell",
     }
+    
+    # The walk below asks UI Automation for the desktop's windows, and with
+    # no overlay open it goes through all of them: 0.2 to 0.5 s (measured, the
+    # time goes after the last window it lists). An overlay it can find is a
+    # CoreWindow on the screen: with none there, the answer is None.
+    if not _core_window_on_show():
+        return None
     
     try:
         root = _uia.GetRootElement()
@@ -978,6 +1025,22 @@ BROWSER_CONFIG = {
         # Brave uses FullDescription check ("Stop loading this page" = loading) - same as Chrome
     }
 }
+
+def _taskbar_window():
+    """The taskbar's wrapper, by its window handle. pywinauto's search for it
+    asks UI Automation for the desktop's windows first (0.2 to 0.5 s,
+    measured); the handle gives the same element in 2 ms. When there is not
+    exactly one taskbar on show that way, the search as before."""
+    try:
+        hwnd = win32gui.FindWindow("Shell_TrayWnd", None)
+        if (hwnd and not win32gui.FindWindowEx(None, hwnd, "Shell_TrayWnd", None)
+                and win32gui.IsWindowVisible(hwnd) and not is_window_cloaked(hwnd)):
+            info = uia_element_info.UIAElementInfo(hwnd)
+            if info.class_name == "Shell_TrayWnd" and info.visible:
+                return UIAWrapper(info)
+    except Exception:
+        pass
+    return Desktop(backend="uia").window(class_name="Shell_TrayWnd").wrapper_object()
 
 # ========== SCANNER CLASS ==========
 class UIElementScanner:
@@ -2101,7 +2164,7 @@ class UIElementScanner:
         if not self.taskbar_visible:
             return  # Off screen - scan_elements never starts it then; guards future callers
         try:
-            taskbar = Desktop(backend="uia").window(class_name="Shell_TrayWnd").wrapper_object()
+            taskbar = _taskbar_window()
             self._scan_element_recursive(taskbar, self.taskbar_tree, 0, skip_visibility=True)
         except Exception:
             pass  # Silent fail - scan_elements falls back to a serial scan
@@ -2862,7 +2925,7 @@ class UIElementScanner:
                     # before the value so rich-text reads can reuse it.
                     wrapped_element = None
                     try:
-                        wrapped_element = UIAWrapper(uia_element_info.UIAElementInfo(element))
+                        wrapped_element = _uia_wrapper(element)
                     except Exception:
                         wrapped_element = None
 
