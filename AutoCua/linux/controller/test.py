@@ -27,7 +27,7 @@ from ..tree import element as E
 from ..tree.element import _STATE, iter_children, acc_states, _safe_name, Rect
 from .service import ControllerService
 from .hotkey.service import HotkeyService
-from .tool.input_portal import get_input, PortalInputError
+from .tool.mouse_keyboard import get_input, PortalInputError
 
 
 def _editor_app(deadline=12.0):

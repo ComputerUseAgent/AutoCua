@@ -110,17 +110,8 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("display_name", Text("Gemini 3.6 Flash")),
         ("max_tokens", Number(65535)),
     ]),
-    // Requesty serves Argon through Vertex only.
-    ("gemini-4-argon", &[
-        ("api_name", Text("vertex/gemini-4-argon")),
-        ("vision", Flag(true)),
-        ("display_name", Text("Gemini 4 Argon")),
-        ("max_tokens", Number(65536)),
-        ("effort", Text("low")),
-        ("coder_effort", Text("medium")),
-    ]),
-    // Carbon only on Vertex here too; Hydrogen also has google/, but vertex/
-    // keeps the three alike.
+    // Carbon only on Vertex here; Hydrogen also has google/, but vertex/ keeps
+    // the two alike.
     ("gemini-4-carbon", &[
         ("api_name", Text("vertex/gemini-4-carbon")),
         ("vision", Flag(true)),
@@ -137,7 +128,7 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
-    // Neon only on Vertex here, like Argon and Carbon (listed 2026-11-25);
+    // Neon only on Vertex here, like Carbon (listed 2026-11-25);
     // at the top of its ladder, `xhigh` (probed here 2026-11-26); the coder
     // at `high`.
     ("gemini-4-neon", &[
@@ -180,10 +171,11 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         ("effort", Text("low")),
         ("coder_effort", Text("medium")),
     ]),
-    // MiniMax's own route (minimaxi/): with "required" it acts in the first
-    // turn; "auto" gave the notes call first.
+    // Through Fireworks: MiniMax's own route (minimaxi/) is gone here (404,
+    // 2026-12-28). A first turn is now and then the notes call alone, then it
+    // acts: two real runs came out right.
     ("minimax-m3.1-flash", &[
-        ("api_name", Text("minimaxi/minimax-m3.1-flash")),
+        ("api_name", Text("fireworks/minimax-m3.1-flash")),
         ("vision", Flag(true)),
         ("display_name", Text("MiniMax M3.1 Flash")),
         ("max_tokens", Number(32768)),

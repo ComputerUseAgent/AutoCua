@@ -18,7 +18,7 @@
 //! (every probe turn). The action tools carry only their own fields. tool_choice is
 //! forced (required / {"type": "any"} / mode="ANY") except for a Claude model
 //! that thinks, which runs on auto (a forced call skips its thinking); a
-//! text-only step from it gets the "no tool called" nudge.
+//! text-only step from it gets a reminder to call the right tool.
 //!
 //! One prompt and one tool list for every model: there is no Claude variant.
 //!
@@ -43,10 +43,10 @@ use crate::coder::{py_strip, truthy};
 /// signatures, OpenRouter reasoning blocks), needed to echo the turn back
 /// exactly as the model produced it. Only these providers translate it; for
 /// everyone else the key is stripped before the request is built, because
-/// openai/groq/perplexity/together forward the message dicts to their API
+/// openai/groq/perplexity forward the message dicts to their API
 /// verbatim and an unknown key there is a 400.
 pub const META_KEY: &str = "provider_meta";
-pub const META_PROVIDERS: [&str; 2] = ["openrouter", "google"];
+pub const META_PROVIDERS: [&str; 4] = ["openrouter", "google", "inco", "together"];
 
 /// The notes tools, the coder's and the subagent's: `insight` and
 /// `next_goal`. Each loop answers a call to one of them `ok` itself and never

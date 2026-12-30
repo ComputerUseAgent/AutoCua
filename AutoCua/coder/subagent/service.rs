@@ -70,13 +70,6 @@ Your tool calls run after the turn ends, in the order you emit them, and no resu
 - `exit` stays the only call of its turn. Never add it after this turn's calls: their results have not arrived, so nothing is verified yet.\n\
 </async_tools>\n";
 
-/// The result of a turn with no tool call at all. No call means no call id
-/// to key a tool result to, so it rides a plain user turn (decode_results
-/// replays a bare string as exactly that).
-fn no_tool_called() -> String {
-    format!("<Tool_response>\n{}\n</Tool_response>", dumps_pretty(&json!({"message": "no tool called"})))
-}
-
 /// Python's type name of a JSON value, for the error texts Python gives.
 fn py_type_name(v: &Value) -> &'static str {
     match v {
@@ -558,7 +551,7 @@ impl Subagent {
                 print_turn(&display_payload(&resp_text, &Value::Null, "", json!([])));
                 self.save_snapshot(py, messages, &entry, step_number)?;
                 // A plain string slot: it replays as a user turn.
-                st.history.push((entry, no_tool_called()));
+                st.history.push((entry, crate::no_tool_reminder("exit")));
                 return Ok(Flow::Next);
             }
             // A truly empty turn: retry it under the same step number.

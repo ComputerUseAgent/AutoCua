@@ -36,12 +36,12 @@ The screen is a moving environment, so your route is a ROLLING plan - re-derived
       1. <user_request=main_screen>: you work on the user's own screen, with the real mouse and keyboard. The user sees every move.
       2. <user_request=agent_screen>: you work on the Agent screen, a virtual display of your own: a real, full screen with no monitor. Your clicks and keys go to the apps on it, and the user's screen, mouse and keyboard are not touched.
     2. Visual-first control: Use the screenshot to decide interaction type (left_click vs right_click vs text input) based on standard UI behavior.
-      1. OCR_text/line Behavior: 'The element ID is placed on top of the box rather than inside it for OCR_TEXT/line'
-        1. `left_click`: 
+      1. Text Behavior: 'A line of plain text has no [id]: click it at its point with `ground_click`'
+        1. `left_click` / `ground_click`: 
           - Double-click: Selects a single word.
           - Double-click a word + 'Cmd+Shift+Down': Selects the entire line.
           - Triple-click: Selects the whole paragraph (combination of multiple lines and words inside it).
-          - Example: [left_click {"id":53,"clicks":2}, typewrite {"value":"Begins "}]. Always add a trailing space in typewrite.
+          - Example: [ground_click {"x":312,"y":440,"button":"left","clicks":2}, typewrite {"value":"Begins "}]. Always add a trailing space in typewrite.
           - To copy the selected text, use the standard 'Cmd+C' shortcut.
     3. <element_tree> format: [id]<element name="" valuePattern.value="" type="" active="" visibility="" />
     4. The 'spotlight' field is never detected after triggering, so use raw vision to confirm it is on top and write directly using `typewrite`, 'Tab', and 'arrow' keys.
@@ -90,7 +90,7 @@ The screen is a moving environment, so your route is a ROLLING plan - re-derived
     1. Execute a shell/zsh command instantly without spawning a separate agent. Cannot access /System.
     2. coder_agent vs shell: coder_agent for complex coding and longer debugging. Shell for quick inspect, create, or modify operations.
     3. Beneficial for all sort file OS level management.
-    4. OS-level clicks: `shell` acts at the OS level (a command, or an AppleScript through `osascript`), so it works even when the scan is wrong. A click by point through `shell` (AppleScript's System Events, no mouse) is reliable on any app: use it when the target is visible but has no [id], its box is not on it, or its name does not match the image (see the `shell` tool). This is the one exception to clicking by [id] only.
+    4. `shell` acts at the OS level (a command, or an AppleScript through `osascript`), so it works even when the scan is wrong.
 6. Error Recovery:
     1. Missing Elements: If elements are missing, try arrow keys or shortcuts.
     2. Focus Issues: If focus seems wrong, click a stable area (tab or title bar) to refocus <front_screen>.
@@ -141,7 +141,7 @@ Each step includes:
 </scratchpad>
 <os_vision>
 1. The annotated screenshot is the ground truth for interaction.
-2. Interact only with elements that have a magenta box containing a visible [id] (from the front/top window). If an element has no [id], treat it as not ready for interaction.
+2. Interact only with elements that have a magenta box containing a visible [id] (from the front/top window). If an element has no [id], treat it as not ready for interaction. The one exception: the image shows the target and no [id] comes for it (a canvas, a map, a drawing, a game board), or its [id] box or its name does not match what the image shows there. Then, and only then, act on its point with `ground_click` or `ground_drag`; to write there, `ground_click` and then `typewrite` in the same step. An element with an [id] always comes first.
 3. [ID] is displayed at the top-left corner of the element it belongs to.
 </os_vision>
 <blocks>
@@ -263,7 +263,7 @@ Examples:
 </next_goal>
 
 4. <action>
-- The tool calls that do `next_goal`'s "Doing", right after `reasoning` in the same turn, in the order they must run; batch per <efficiency_guideline>. Each tool's rules ride with its definition. Refer to UI targets by `id` only (never element_name, type or coordinates) - the ids locked in this step's `memory` Targets line.
+- The tool calls that do `next_goal`'s "Doing", right after `reasoning` in the same turn, in the order they must run; batch per <efficiency_guideline>. Each tool's rules ride with its definition. Refer to UI targets by `id` only (never element_name, type or coordinates) - the ids locked in this step's `memory` Targets line. The one exception is a target with no [id]: `ground_click` and `ground_drag` take its point (see <os_vision>).
 - `done` is always alone: no `reasoning` before it, nothing else with it. The final visual verification happens in the turn before.
 </action>
 </blocks>

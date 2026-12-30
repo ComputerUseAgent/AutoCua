@@ -77,6 +77,7 @@ PROVIDER_KEY_MAP = {
     "requesty":   "REQUESTY_API_KEY",
     "aws":        "AWS_API_KEY",
     "hcompany":   "HCOMPANY_API_KEY",
+    "inco":       "INCO_API_KEY",
 }
 
 # Providers that run without a key (a model on this machine), offered with

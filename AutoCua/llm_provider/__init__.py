@@ -119,6 +119,7 @@ _TLS_PROBE_URLS = {
     "cerebras": "https://api.cerebras.ai/",
     "requesty": "https://router.requesty.ai/",
     "hcompany": "https://api.hcompany.ai/",
+    "inco": "https://api.inco.ai/",
 }
 
 
@@ -252,7 +253,7 @@ def _probe_tls(probe: str) -> bool:
 # place of llm_manager.py and responses.py), in the llm_provider part of the
 # one Rust extension, AutoCua.agent_native (the crate is AutoCua/Cargo.toml,
 # and AutoCua/utils/rust.py builds it). The providers beside them stay Python,
-# except anthropic, aws, cerebras, google, groq, hcompany, ollama, openai,
+# except anthropic, aws, cerebras, google, groq, hcompany, inco, ollama, openai,
 # openrouter, perplexity, requesty and together, whose own __init__.py files load their
 # Rust (view.rs, service.rs).
 #

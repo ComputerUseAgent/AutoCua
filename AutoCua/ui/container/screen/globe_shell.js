@@ -48,6 +48,7 @@
     let shellCmdStream = null;     // active command stream handle ({ stop })
     let shellOutStream = null;     // active output stream handle
     let shellCmdFull = '';         // full command text (to force-complete on result)
+    let shellClear = null;         // the faded terminal's lines are cleared a moment later (shellEnd)
 
     // Smooth char-by-char streamer — a port of coder_card.js makeLineStreamer's
     // per-letter fade: each character is appended as a span that fades opacity
@@ -125,6 +126,7 @@
     };
 
     window.shellStart = (command, label) => {
+        clearTimeout(shellClear);  // not these lines: the agent works on while the last ones fade
         resetShellTerminal();
         if (!shellTerminalContainer) return;
         watchOverflow();
@@ -173,6 +175,6 @@
     window.shellEnd = () => {
         resolveShellEls();
         setShellPanel(false);
-        setTimeout(resetShellTerminal, 700);
+        shellClear = setTimeout(resetShellTerminal, 700);
     };
 })();

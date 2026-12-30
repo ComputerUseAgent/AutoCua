@@ -15,7 +15,12 @@ The Agent screen (service.py) is an X server of its own (Xvfb) with no window
 manager. Its apps are on the person's accessibility bus, beside the person's
 own apps, and are told apart by process: X says which process each window there
 is of (see AgentScreen.windows). X also says where each window is, so its
-windows are the actors, in place of GNOME Shell's on the person's screen."""
+windows are the actors, in place of GNOME Shell's on the person's screen.
+
+The scanner also lists the app windows there for the agent, as <switch_app>
+(switch_app_text): with no window manager nothing but the switch_app tool
+(linux/controller/tool/switch_app.rs) brings a window on top of another."""
+import json
 import os
 import time
 
@@ -153,6 +158,7 @@ def prepare_agent_screen_scan(windows, screen):
             apps.setdefault(pid, app)
         else:
             others.append((pid, app))
+    ctx["apps"] = apps      # for <switch_app>: each of them by its name (switch_app_text)
     found, app = None, None
     for actor in reversed(tops):
         app = apps.get(actor["pid"])
@@ -219,15 +225,39 @@ def prepare_agent_screen_scan(windows, screen):
     return ctx
 
 
+def _main(window, app_windows):
+    """The window `window` belongs to, of `app_windows` (the apps' windows on
+    show, by id): the one it says it is a dialog of (`owner`), and that
+    one's own, up to a window that belongs to none of them. A dialog and the
+    window under it are one to <switch_app>: they come on top together
+    (`main_of` in linux/controller/tool/switch_app.rs follows the same line)."""
+    main, passed = window, set()
+    while True:
+        passed.add(main["id"])
+        owner = app_windows.get(main["owner"])
+        if owner is None:
+            return main
+        if owner["id"] in passed:
+            return window           # its owners go round in a circle: it belongs to itself
+        main = owner
+
+
 class AgentScreenScanner(element.UIElementScanner):
     """The agent loop's scanner in an Agent screen run: what can be clicked or
     typed in on the Agent screen, and its picture, in the form UIElementScanner
     gives them for the person's screen, by its own code. Nothing of the
     person's screen is read: not their apps, not the top bar, not the dock."""
 
+    # <switch_app> in the agent's packet (computer/service.rs puts it right before <element_tree>): the app
+    # windows on the Agent screen, front to back. The switch_app tool brings one of them on top by its id in
+    # the last list sent (_switch_ids: id -> (its X window, its name in the list); tool/switch_app.rs).
+    _switch_ids = {}
+
     def __init__(self, config=None, frontend_callback=None):
         super().__init__(config or element.ELEMENT_CONFIG, frontend_callback=frontend_callback)
         self.agent_screen = agent_screen()
+        self._read = None           # the X window the last scan is of: None when it is of none
+        self._apps = {}             # the apps on the accessibility bus with a window there, by process
 
     def get_screen(self):
         return dict(self.agent_screen.screen)
@@ -236,4 +266,41 @@ class AgentScreenScanner(element.UIElementScanner):
         return self.agent_screen.shot(), 1.0     # its own picture: one pixel a unit
 
     def prepare_scan(self, screen):
-        return prepare_agent_screen_scan(self.agent_screen.windows, screen)
+        ctx = prepare_agent_screen_scan(self.agent_screen.windows, screen)
+        self._read = (ctx.get("actor") or {}).get("id")
+        self._apps = ctx.get("apps") or {}
+        return ctx
+
+    def switch_app_text(self):
+        """<switch_app>'s body, after scan_elements: {"selected": the app this
+        scan is of, by the tree's name for it}, then the other app windows on
+        the Agent screen, from [2] front to back, each by its app's name (the
+        one the tree gives it when it is the one scanned) and its title. A
+        dialog is not listed: it goes with the window it belongs to, which
+        lies where its top dialog does. The window scanned has a line of its
+        own only when it is not the one in front (a window that cannot be
+        read lies over it): switch_app is the one way to bring it over that
+        one. Its ids are kept for the switch_app tool (_switch_ids). One look
+        at the screen's windows, and one name asked of each app listed."""
+        windows = {w["id"]: w for w in self.agent_screen.windows() if not w["popup"]}   # bottom one first
+        front = list(reversed(windows.values()))       # front one first
+        read = windows.get(self._read)
+        lines = [json.dumps({"selected": self.application_name}, ensure_ascii=False)]
+        self._switch_ids.clear()                       # this list's ids, for the switch_app tool
+        seen = set()
+        if read and _main(front[0], windows)["id"] == _main(read, windows)["id"]:
+            seen.add(_main(read, windows)["id"])       # the one scanned, in front: `selected` says it
+        for window in front:
+            main = _main(window, windows)
+            if main["id"] in seen:
+                continue
+            seen.add(main["id"])
+            app = self._apps.get(main["pid"])
+            name = element._safe_name(app) if app is not None else ""
+            title = " ".join(main["title"].split())
+            label = f"{name} - {title}" if name and title and title != name else name or title
+            if label:
+                number = len(lines) + 1
+                self._switch_ids[number] = (main["id"], label)
+                lines.append(f"[{number}]: {label}")
+        return "\n".join(lines)

@@ -222,6 +222,8 @@ pub struct ControllerView {
     /// callbacks for the frontend's animations.
     web_callback: Option<Py<PyAny>>,
     shell_callback: Option<Py<PyAny>>,
+    /// The app's tool line: hears each call as it starts.
+    tool_callback: Option<Py<PyAny>>,
     /// For stopping actions mid-execution.
     stop_event: Option<Py<PyAny>>,
     /// The one instance the scanner feeds element mappings into.
@@ -240,6 +242,7 @@ impl ControllerView {
         model: &str,
         web_callback: Option<Py<PyAny>>,
         shell_callback: Option<Py<PyAny>>,
+        tool_callback: Option<Py<PyAny>>,
         api_key: Option<String>,
         stop_event: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
@@ -252,6 +255,7 @@ impl ControllerView {
             api_key,
             web_callback,
             shell_callback,
+            tool_callback,
             stop_event,
             controller_service: controller_service(),
             task_tracker,
@@ -413,6 +417,9 @@ impl ControllerView {
                 eprintln!("Action item missing 'type' field: {action_item}");
                 continue;
             };
+            if let Some(cb) = &self.tool_callback {
+                crate::call_starts(cb.bind(py), index);
+            }
             let get = |key: &str| action_item.get(key).cloned().unwrap_or(Value::Null);
 
             // After typing in this batch the screen may have moved: a call

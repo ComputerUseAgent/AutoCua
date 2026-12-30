@@ -476,8 +476,8 @@ fn start(entry: &Entry, files: &[String], how: &str) -> i32 {
         eprintln!(
             "{how}: {name} is open on the person's own screen, so a start from here would open its window there: \
              it was not started, and nothing changed on their screen. Go on without {name} if you can (the shell, \
-             or another app). If you need it, end the task with done and ask the person to close {name} on their \
-             screen; then it opens here."
+             or another app). If you need it, ask the user with ask_user: either they close {name} on their \
+             screen, so that you can start it here, or they do this step in it themselves, on their own screen."
         );
         return 1;
     }

@@ -44,10 +44,10 @@ use Value::{Flag, Number, Text};
 // Three models, all image+text in / text out, all with native (OpenAI-format)
 // tool calling — the two things this loop needs on every step.
 //
-// Reasoning is deliberately left unset. Together exposes `reasoning_effort`
-// (low|medium|high) — Inkling's "controllable inference effort" knob — but
-// with no field on the request each model keeps Together's own default, the
-// same choice groq/ makes. Temperature is handled once in service.py (0.2).
+// effort: the thinking level every agent sends; coder_effort: the coder's. The
+// run's own level (llm_provider/thinking.json) is written over both. A model
+// that has it gets no temperature: DeepSeek and GLM are made for their own.
+// Muse Glimmer has none: it keeps Together's default and the 0.2 of service.rs.
 
 // One block per model, in the table's order, and in each block the entry's
 // keys in their order. To add a Together model, copy a block and change its
@@ -55,11 +55,25 @@ use Value::{Flag, Number, Text};
 // Number(10000) for a whole number. The api name is Together's own model id.
 // The app rebuilds this file by itself on its next start.
 const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
-    ("inkling", &[
-        ("api_name", Text("thinkingmachines/Inkling")),
+    // DeepSeek's version of 2026-12-14. Its levels: none, low, high, max.
+    ("deepseek-v4.1-flash-1214", &[
+        ("api_name", Text("deepseek-ai/DeepSeek-V4.1-Flash-1214")),
         ("vision", Flag(true)),
-        ("display_name", Text("Inkling")),
-        ("max_tokens", Number(32768)),
+        ("display_name", Text("DeepSeek V4.1 Flash 1214")),
+        ("max_tokens", Number(65536)),
+        ("effort", Text("low")),
+        ("coder_effort", Text("low")),
+    ]),
+    // Its thinking cannot be turned off: low, high or max. clear_thinking
+    // false keeps what it thought on every earlier turn (Together's GLM page).
+    ("glm-5.3-flash", &[
+        ("api_name", Text("zai-org/GLM-5.3-Flash")),
+        ("vision", Flag(true)),
+        ("display_name", Text("GLM 5.3 Flash")),
+        ("max_tokens", Number(65536)),
+        ("effort", Text("low")),
+        ("coder_effort", Text("low")),
+        ("clear_thinking", Flag(false)),
     ]),
     ("muse-glimmer-30b", &[
         ("api_name", Text("meta-models/Muse-Glimmer-30B")),
@@ -69,12 +83,6 @@ const MODEL_MAPPINGS: &[(&str, &[(&str, Value)])] = &[
         // over it. An agent compresses its memory at 110,000, so this stays
         // at 10,000 (32,768 would fail every step past 98,304).
         ("max_tokens", Number(10000)),
-    ]),
-    ("minimax-m3", &[
-        ("api_name", Text("MiniMaxAI/MiniMax-M3")),
-        ("vision", Flag(true)),
-        ("display_name", Text("MiniMax M3")),
-        ("max_tokens", Number(32768)),
     ]),
 ];
 

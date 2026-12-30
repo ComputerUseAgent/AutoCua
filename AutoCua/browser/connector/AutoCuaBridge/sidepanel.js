@@ -95,8 +95,8 @@ const label = () => {
   paintThink(false);
 };
 
-// Google's models are in pairs, one on its API key and one on Vertex ("gemini-4-argon",
-// "gemini-4-argon-vertex"), each `ready` when its own is saved: the model `id`, or with
+// Google's models are in pairs, one on its API key and one on Vertex ("gemini-4-carbon",
+// "gemini-4-carbon-vertex"), each `ready` when its own is saved: the model `id`, or with
 // `half` ("api", "vertex") its twin on that one, and the other of the two while only that
 // one can run. Any other provider's model as it is.
 const paired = (p, id, half) => {
