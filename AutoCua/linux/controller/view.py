@@ -144,6 +144,12 @@ class ControllerView:
         self.speed = None             # The main agent's speed, so a browser agent runs the same way
         self.scan_on = True           # The `scan` tool's switch; the main driver reads it each step
         self.tool_callback = None     # The app's tool line hears each call as it starts (_call_starts); set by the main driver
+        # push_screen's question to the user, Yes or No, then its Done (the one option "Done": no pop-up,
+        # the Agent screen is with them), and ask_user's, which has no options (they write the answer):
+        # ask(tool, question, options) gives (row picked, its words), None once the run is stopped, or
+        # "paused". Set by the app (ui/service.py ask_in_page) on the Agent screen only; None where nobody
+        # can answer (a terminal run).
+        self.ask = None
 
     @property
     def control(self):
@@ -155,7 +161,8 @@ class ControllerView:
         input, typewrite, scroll, hotkey and screenshot do their work there,
         by the Agent screen branch in the tool itself (ControllerService,
         HotkeyService, ScreenshotService). switch_app is a tool of the Agent
-        screen alone (tool/switch_app.rs)."""
+        screen alone (tool/switch_app.rs), and so are push_screen and
+        ask_user, the two that reach the user (the methods below)."""
         return self._control
 
     @control.setter
@@ -166,6 +173,86 @@ class ControllerView:
         self.screenshot_service.agent_screen = self._control == 'agent_screen'
         self.shell_service.sandbox = (AgentScreenShell(self._full_shell) if self._control == 'agent_screen'
                                       else self._full_shell)
+
+    def push_screen(self, what):
+        """push_screen, on the Agent screen only: the user does one thing there that the agent cannot (`what`,
+        the model's value), asked Yes or No in the question box of the app (`ask`). Yes: the app's window
+        shows them the Agent screen, as big as their screen, and they work there with their own mouse and
+        keyboard (service.py _agent_screen_push) till they click the white button there, which hands it back.
+        No: nothing is done, and the agent is to recommend Full control."""
+        from ...agent_screen.linux.service import running
+        from .service import _agent_screen_push, _agent_screen_push_way, _NotDone
+
+        def refused(message):
+            return {"status": "error", "action": "push_screen", "message": message}
+
+        what = str(what or "").strip()
+        if self._control != 'agent_screen':
+            return refused("push_screen is for the Agent screen only.")
+        if not what:
+            return refused("Nothing to ask: write in `value` exactly what the user is to do on the Agent screen.")
+        if self.ask is None:
+            return refused("Not asked: nobody is here to take the screen in this run. End with `done`: this cannot "
+                           "be done on the Agent screen, and Full control is recommended for it.")
+        if running() is None:
+            return refused("Not asked: the Agent screen is not on.")
+        question = f"{what}\n\n{_agent_screen_push_way()}"
+        answer = self.ask("push_screen", question, ["Yes", "No"])
+        if answer is None:
+            return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
+        if answer == "paused":     # left waiting (ui/service.py ask_in_page): the answer is the chat's next request
+            return {"status": "stopped", "action": "push_screen", "message":
+                    "The user has not answered yet: the run paused here, and their answer comes as the next request. "
+                    "If it is Yes, call push_screen again with the same value: their screen then goes to the Agent screen at once."}
+        if answer[0] != 1:
+            logger.info("push_screen: the user said No")
+            return refused("The user said No. End with `done`: tell them this cannot be done on the Agent screen, "
+                           "and recommend Full control (their own screen) for it, to avoid mistakes.")
+        try:
+            back = _agent_screen_push(self.ask, question)
+        except _NotDone as e:
+            logger.warning(f"push_screen: not switched: {e}")
+            return refused(f"The user said Yes, but their screen could not be put on the Agent screen: {e}. End with "
+                           "`done`: tell them this cannot be done on the Agent screen, and recommend Full control "
+                           "(their own screen) for it.")
+        if back is None:
+            return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
+        if back == "paused":       # they left the chat while the screen was with them: it is the agent's again
+            return {"status": "stopped", "action": "push_screen", "message":
+                    "The user has not handed the Agent screen back yet: the run paused here. Their answer comes as "
+                    "the next request. If it is Yes, call push_screen again with the same value."}
+        logger.info("push_screen: the user handed the screen back")
+        return {"status": "success", "action": "push_screen",
+                "message": "The user had the Agent screen and handed it back. Look at the screen again and check that "
+                           "it was done before going on."}
+
+    def ask_user(self, question):
+        """ask_user, on the Agent screen only: a question to the user (`question`, the model's value), asked
+        as the browser agent's ask_user is (`ask`): the app shows it above the chat box and opens the chat
+        box, and what they write there is the answer. Nothing runs, and the run holds, with no time limit,
+        till they answer. The reply is "User replied: ..."."""
+        def refused(message):
+            return {"status": "error", "action": "ask_user", "message": message}
+
+        question = str(question or "").strip()
+        if self._control != 'agent_screen':
+            return refused("ask_user is for the Agent screen only.")
+        if not question:
+            return refused("Nothing to ask: write the question in `value`.")
+        if self.ask is None:
+            return refused("Not asked: nobody is here to answer in this run.")
+        answer = self.ask("ask_user", question, [])     # no options: the app opens its chat box for the answer
+        if answer is None:
+            return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
+        if answer == "paused":     # left waiting (ui/service.py ask_in_page): the answer is the chat's next request
+            return {"status": "stopped", "action": "ask_user", "message":
+                    "The user has not answered yet: the run paused here, and their answer comes as the next request."}
+        reply = str(answer[1] or "").strip()
+        if not reply:
+            return refused("The user sent no answer.")
+        logger.info("ask_user: the user answered the question")
+        return {"status": "success", "action": "ask_user",
+                "message": f'User replied: "{reply}". Keep this answer in mind.'}
 
     def _web_loading_animation(self):
         """Display animated loading indicator for web search.
@@ -735,6 +822,24 @@ class ControllerView:
                     results.append(result)
                     if result.get("status") == "error":
                         return result
+
+                elif action_type == "push_screen":
+                    # The Agent screen only: the user does one thing there themselves (the method push_screen).
+                    result = self.push_screen(action_item.get("value"))
+                    results.append(result)
+                    if result.get("status") in ("error", "stopped"):
+                        return result
+                    # The user changed the screen meanwhile: the rest of the turn is not run on the old look.
+                    skip_reason = "Not run: the user had the Agent screen meanwhile. Look at it again first."
+
+                elif action_type == "ask_user":
+                    # The Agent screen only: a question the user answers in the app (the method ask_user).
+                    result = self.ask_user(action_item.get("value"))
+                    results.append(result)
+                    if result.get("status") in ("error", "stopped"):
+                        return result
+                    # The rest of the turn was chosen before the answer: held, and decided again with it.
+                    skip_reason = "Not run: the user was asked meanwhile. Decide it again with their answer."
 
                 elif action_type == "wait":
                     wait_time = float(action_item.get("value", "1"))

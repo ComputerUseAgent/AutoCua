@@ -8,14 +8,17 @@ Windows), its picture (`shot`), what a program needs to open
 on it (`environment`), and its film for the app's big live view, with the
 agent's mouse drawn into it (`film`). `mouse_to`, `mouse_drag_to` and
 `mouse_up` are for the click tools, as on the Mac and Windows: a click sends
-the agent's mouse to its point first. `windows` lists its windows for the
+the agent's mouse to its point first. `hand_over` is for push_screen: while
+the person has the screen, the film leaves the agent's mouse out and looks
+at the screen more often. `windows` lists its windows for the
 scan (AgentScreenScanner, in scan.py beside this file). Not here: what the
 controller's tools do on it. That is theirs (linux/controller): the shell
 opens apps on it (tool/shell.rs), left_click, right_click, input, typewrite,
 scroll and hotkey click, type, scroll and press keys on it (service.py,
 hotkey/service.py), screenshot saves an element's piece of its picture
-(tool/screenshot.rs), and switch_app brings one of its windows on top
-(tool/switch_app.rs).
+(tool/screenshot.rs), switch_app brings one of its windows on top
+(tool/switch_app.rs), and push_screen puts the person's own mouse and keys
+on it for one thing they do there themselves (service.py).
 
 The screen is Xvfb, the X server that keeps its screen in memory and shows it
 on no monitor. It is a display server of its own, beside the person's desktop
@@ -146,6 +149,10 @@ _MOUSE_TRAVEL = 0.35
 _MOUSE_PRESS = 0.15
 _MOUSE_EASE = (0.22, 0.61, 0.36, 1.0)
 _MOUSE_PACE = 1.0 / 60.0
+# While the person has the screen (push_screen, `hand_over`), the film looks at
+# it this many seconds apart, so what they do there shows soon. Their own
+# pointer is over the film then, so the agent's mouse is left out of it.
+_HANDED_PACE = 1.0 / 20.0
 
 # Around the arrow: a soft violet glow round its whole shape that pulses lightly
 # in the film, the line kept sharp and the inside dark, so it stands out on any
@@ -514,6 +521,7 @@ class AgentScreen:
         self._travel = None           # while it travels: (the point it set off from, when)
         self._down = None             # while it presses: when it goes (or went) down
         self._up = None               # while it comes up again: when it began to
+        self._handed = False          # while the person has the screen (hand_over)
 
     def alive(self):
         """Whether this Agent screen is up: the one Rust keeps is this one, by
@@ -593,6 +601,10 @@ class AgentScreen:
                     self._came.wait(max(0.0, due - time.monotonic()))
             at, zoom, moves = self._mouse()
             glow, due = _glow(time.monotonic())
+            if self._handed:
+                # The person has the screen (hand_over): no agent's mouse, no glow, and a look
+                # at the screen every _HANDED_PACE seconds.
+                at, zoom, moves, glow, due = None, 1.0, False, 0.0, time.monotonic() + _HANDED_PACE
             frame = None                     # a new picture of the screen, when one is taken
             # The screen is looked at while the mouse stands still (that takes longer than the
             # mouse's pace, and its pictures would come unevenly), and for the first picture.
@@ -631,6 +643,16 @@ class AgentScreen:
             drawn = (at, zoom, glow)
             if sent is not None:
                 yield sent
+
+    def hand_over(self, on):
+        """push_screen: the person has the Agent screen now (`on`), or has
+        handed it back. While they have it, the film shows no agent's mouse,
+        since their own pointer is over it, and looks at the screen every
+        _HANDED_PACE seconds, so what they do there shows soon. The film
+        hears of it at once."""
+        with self._came:
+            self._handed = bool(on)
+            self._came.notify_all()
 
     def mouse_to(self, x, y, press=True):
         """Send the agent's mouse to a point of the screen (its pixels, as a

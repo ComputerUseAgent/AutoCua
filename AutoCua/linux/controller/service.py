@@ -11,12 +11,15 @@
 #
 # In an Agent screen run, left_click, right_click, input, scroll and typewrite
 # (and hotkey, in hotkey/service.py) act on the Agent screen instead, with its
-# own pointer and keyboard: see "Agent screen" below.
+# own pointer and keyboard: see "Agent screen" below. push_screen hands that
+# screen to the user for one thing they do there themselves: their own mouse
+# and keys reach it from the app's page (see "push_screen" below).
 
 import logging
 import select
 import socket
 import struct
+import threading
 import time
 from collections import deque
 
@@ -646,6 +649,263 @@ def _agent_screen_scroll(x, y, notches, horizontal=False, stop=None):
     with _AgentScreenInput() as inp:
         inp.scroll(x, y, notches, horizontal=horizontal)
     return True
+
+
+# -- push_screen: the Agent screen with the user
+#
+# push_screen (ControllerView.push_screen, view.py) hands the Agent screen to
+# the user for one thing they do there with their own hands. An app that runs
+# there cannot come onto their own screen, and their own screen cannot be
+# switched to it as on Windows: the two are different display servers. So the
+# app's page shows them the Agent screen's film, as big as their screen
+# (ui/container/screen/live_view.js screenHands), and what their mouse and
+# keyboard do on that picture is done here, on the Agent screen, with its own
+# pointer and keyboard: the page sends it (/api/agent_screen/hands,
+# ui/service.py) and `_agent_screen_hand` takes it, while the screen is with
+# them and only then. Their own pointer and keyboard are never taken: they
+# work in the app's window as in any other.
+
+_agent_screen_hands = None               # while the user has the Agent screen: their _AgentScreenHands
+_agent_screen_hands_lock = threading.Lock()
+# The page's mouse buttons (0 left, 1 middle, 2 right) by X's numbers.
+_AGENT_SCREEN_HAND_BUTTONS = {0: _X_LEFT_BUTTON, 1: 2, 2: _X_RIGHT_BUTTON}
+# The page's names for the keys that make no character (KeyboardEvent.key),
+# by the names a hotkey has for them (keysym_for). F1 to F24 are read as they
+# are, and a space is "space" when it is pressed with Ctrl or Alt.
+_AGENT_SCREEN_HAND_KEYS = {
+    "Enter": "enter", "Tab": "tab", "Backspace": "backspace", "Delete": "delete", "Escape": "escape",
+    "ArrowUp": "up", "ArrowDown": "down", "ArrowLeft": "left", "ArrowRight": "right",
+    "Home": "home", "End": "end", "PageUp": "pageup", "PageDown": "pagedown", "Insert": "insert",
+    "ContextMenu": "menu", " ": "space",
+}
+_AGENT_SCREEN_HAND_HELD = ("ctrl", "shift", "alt")   # the keys the page says are held with a press
+_AGENT_SCREEN_HAND_NOTCHES = 10          # the most notches one turn of their wheel is taken as
+_AGENT_SCREEN_HAND_TYPED = 200           # the longest text of their keys that is typed key by key; a longer one is pasted
+_AGENT_SCREEN_HAND_TEXT = 100_000        # the longest text of their clipboard that is pasted, in characters
+
+
+class _NotDone(RuntimeError):
+    """push_screen could not hand the Agent screen over: why, in words."""
+
+
+class _AgentScreenHands:
+    """The user's own mouse and keyboard on the Agent screen, while it is with
+    them: one connection to its X server, open for the whole visit, and what
+    they hold down there. `take` does what the page sends; `close` lets go of
+    what is still held and ends the connection."""
+
+    def __init__(self, screen):
+        self.inp = _AgentScreenInput()
+        self.wide, self.high = screen.screen["width"], screen.screen["height"]
+        self.down = {}                   # the buttons they hold down: X's number -> the keys held with it
+
+    def close(self):
+        try:
+            for button in list(self.down):
+                self.inp._fake(_X_BUTTON_RELEASE, button)
+                self._let_go(self.down.pop(button))
+            self.inp.settle()
+        except RuntimeError:
+            pass                         # the Agent screen has ended: nothing is held any more
+        finally:
+            self.inp.sock.close()
+
+    def _point(self, x, y):
+        """The point of the Agent screen, in its pixels, that the page names by
+        its shares of the picture's width and height (0 to 1)."""
+        return (round(min(max(float(x), 0.0), 1.0) * (self.wide - 1)),
+                round(min(max(float(y), 0.0), 1.0) * (self.high - 1)))
+
+    def _hold(self, held):
+        """Presses the keys the page says are held with a press of a button
+        or a turn of the wheel (Ctrl, Shift, Alt). Gives the keys that went
+        down, for _let_go."""
+        keys = []
+        for name in _AGENT_SCREEN_HAND_HELD:
+            if name in held:
+                found = self.inp._key(keysym_for(name))
+                if found and found[0] not in keys and not any(found[0] in others for others in self.down.values()):
+                    keys.append(found[0])
+        for key in keys:
+            self.inp._fake(_X_KEY_PRESS, key)
+        return keys
+
+    def _let_go(self, keys):
+        for key in reversed(keys):
+            self.inp._fake(_X_KEY_RELEASE, key)
+
+    def _press(self, key, code, held):
+        """One press of a key of theirs that writes nothing by itself: Enter,
+        an arrow, F5, or any key pressed with Ctrl or Alt. It is pressed with
+        what they hold, as a hotkey is. A letter is the one their keyboard
+        writes with that key (Ctrl+Z is Ctrl+Z on every Latin keyboard,
+        wherever its Z is); where it writes a letter of another alphabet, it
+        is the key's own Latin letter, as apps read a shortcut there. The
+        window in front there has the keyboard, as for a hotkey."""
+        held = [name for name in _AGENT_SCREEN_HAND_HELD if name in held]
+        name = _AGENT_SCREEN_HAND_KEYS.get(key)
+        if name is None and len(key) > 1 and key[0] == "F" and key[1:].isdigit():
+            name = key.lower()
+        if name is None:
+            if len(key) != 1:
+                return                   # Shift or Ctrl by itself, or a key no keyboard here has
+            if key.isascii():
+                name = key.lower()
+            elif len(code) == 4 and code.startswith("Key"):
+                name = code[3].lower()
+            elif len(code) == 6 and code.startswith("Digit"):
+                name = code[5]
+            else:
+                name = key
+        keysym = keysym_for(name)
+        if keysym is not None and self.inp.keyboard_to_front():
+            self.inp.chord([keysym_for(each) for each in held], keysym)
+
+    def _type(self, text):
+        """What their keys wrote. The page collects it in a text box, so a
+        character their keyboard puts together from two keys (a dead key), or
+        an input method writes, comes whole. It is typed as typewrite types:
+        the Agent screen's keyboard makes those very characters, whatever
+        keys their own keyboard needs for them."""
+        if len(text) > _AGENT_SCREEN_HAND_TYPED:
+            self._paste(text)
+        elif text and self.inp.keyboard_to_front():
+            self.inp.type_text(text, 0)
+
+    def _paste(self, text):
+        """The text of their own clipboard, which they pasted with Ctrl+V:
+        the Agent screen has a clipboard of its own, so the text is carried
+        over to it and pasted there, as the input tool pastes."""
+        if text and len(text) <= _AGENT_SCREEN_HAND_TEXT and self.inp.keyboard_to_front():
+            self.inp.paste_text(text)
+
+    def take(self, events):
+        """Does what the user's mouse and keyboard did on the page's picture
+        of the Agent screen, in the order the page sends it:
+          ["move", x, y]                         the pointer went to a point
+          ["down", x, y, button, held]           a button went down there
+          ["up", x, y, button]                   and came up
+          ["wheel", x, y, right, down, held]     the wheel turned, in notches
+          ["type", text]                         their keys wrote this
+          ["key", key, code, held]               a key that writes nothing was pressed, or one with Ctrl or Alt
+                                                 (one a press, a held key again and again)
+          ["text", text]                         they pasted their own clipboard's text
+        x and y are shares of the picture (0 to 1), button the page's number
+        (0 left, 1 middle, 2 right), held the keys held with it ("ctrl",
+        "shift", "alt"), key and code the page's own (KeyboardEvent). A click
+        gives the window it lands in the keyboard, as the agent's click does.
+        Whatever is not such an event is passed over, and so is one the
+        Agent screen did not do (a window that closed under their hand, a
+        paste that nothing took), while the Agent screen still answers."""
+        global _agent_screen_seen
+        inp = self.inp
+        for event in events if isinstance(events, list) else ():
+            try:
+                kind = event[0]
+                if kind == "move":
+                    inp._fake(_X_MOTION, 0, *self._point(event[1], event[2]))
+                elif kind == "down":
+                    button, point, held = _AGENT_SCREEN_HAND_BUTTONS[event[3]], self._point(event[1], event[2]), list(event[4])
+                    if button in self.down:      # its release never came: it comes up first
+                        inp._fake(_X_BUTTON_RELEASE, button)
+                        self._let_go(self.down.pop(button))
+                    inp._fake(_X_MOTION, 0, *point)
+                    window = struct.unpack_from("<I", inp._ask(_x_request(_X_QUERY_POINTER, 0, struct.pack("<I", inp.root))), 12)[0]
+                    if window and inp.give_keyboard(window):
+                        inp.settle()
+                        time.sleep(_AGENT_SCREEN_KEYBOARD_REST)
+                    _agent_screen_seen = frozenset(inp._app_windows())
+                    self.down[button] = self._hold(held)
+                    inp._fake(_X_BUTTON_PRESS, button)
+                elif kind == "up":
+                    button = _AGENT_SCREEN_HAND_BUTTONS[event[3]]
+                    if button in self.down:
+                        try:
+                            inp._fake(_X_MOTION, 0, *self._point(event[1], event[2]))
+                        finally:                 # it comes up, also where the page named no point for it
+                            inp._fake(_X_BUTTON_RELEASE, button)
+                            self._let_go(self.down.pop(button))
+                elif kind == "wheel":
+                    most = _AGENT_SCREEN_HAND_NOTCHES
+                    point, held = self._point(event[1], event[2]), list(event[5])
+                    right, down = (max(-most, min(most, int(turn))) for turn in (event[3], event[4]))
+                    inp._fake(_X_MOTION, 0, *point)
+                    keys = self._hold(held)
+                    for turn, back, on in ((down, _X_WHEEL_UP, _X_WHEEL_DOWN), (right, _X_WHEEL_LEFT, _X_WHEEL_RIGHT)):
+                        for _ in range(abs(turn)):
+                            inp._fake(_X_BUTTON_PRESS, on if turn > 0 else back)
+                            inp._fake(_X_BUTTON_RELEASE, on if turn > 0 else back)
+                    self._let_go(keys)
+                elif kind == "type":             # (+ "": a text, or it is no event of the page's)
+                    self._type(event[1] + "")
+                elif kind == "key":
+                    self._press(event[1] + "", event[2] + "", list(event[3]))
+                elif kind == "text":
+                    self._paste(event[1] + "")
+            except (IndexError, KeyError, TypeError, ValueError, OverflowError):
+                continue                 # not an event of the page's
+            except RuntimeError as why:
+                inp.settle()             # the Agent screen is lost when this fails too: that goes up
+                logger.info(f"push_screen: the Agent screen did not do what the user did there: {why}")
+        inp.settle()
+
+
+def _agent_screen_hand(events):
+    """What the user's own mouse and keyboard did on the app's picture of the
+    Agent screen (the page sends it, ui/service.py /api/agent_screen/hands):
+    done on the Agent screen, in that order (_AgentScreenHands.take). False
+    when the Agent screen is not with them (no push_screen holds it, or it
+    was lost): nothing is done then, so the page drives it at no other
+    time."""
+    with _agent_screen_hands_lock:
+        hands = _agent_screen_hands
+        if hands is None:
+            return False
+        try:
+            hands.take(events)
+        except RuntimeError as why:
+            logger.warning(f"push_screen: the user's mouse and keyboard did not reach the Agent screen: {why}")
+            return False
+        return True
+
+
+def _agent_screen_push_way():
+    """What push_screen's question tells the user will happen on Yes: Windows' own sentence."""
+    return "Take the screen, and click the white button at the bottom there once you are done."
+
+
+def _agent_screen_push(ask, question):
+    """push_screen, after the user's Yes: the Agent screen is with them. The
+    app's page shows it to them, as big as their screen, and their mouse and
+    keyboard work there (_agent_screen_hand) until they click the white
+    button at its bottom: `ask`, the app's question box (ui/service.py
+    ask_in_page), is asked `question` once more with the one option Done,
+    which is that button, and holds till then. The film shows no agent's
+    mouse meanwhile (AgentScreen.hand_over). Gives ask's answer: (1, "Done"),
+    None once the run is stopped, or "paused" when they left the chat.
+    However it ends, what they still held down there is let go and the
+    screen is the agent's again. Raises _NotDone when it could not be handed
+    over: nothing was shown then."""
+    global _agent_screen_hands
+    from ...agent_screen.linux.service import running
+    screen = running()
+    if screen is None:
+        raise _NotDone("the Agent screen is not on")
+    try:
+        hands = _AgentScreenHands(screen)
+    except RuntimeError as why:
+        raise _NotDone(str(why)) from None
+    with _agent_screen_hands_lock:
+        _agent_screen_hands = hands
+    screen.hand_over(True)
+    logger.info("push_screen: the Agent screen is with the user")
+    try:
+        return ask("push_screen", question, ["Done"])
+    finally:
+        with _agent_screen_hands_lock:
+            _agent_screen_hands = None
+        screen.hand_over(False)
+        hands.close()
 
 
 class ControllerService:
