@@ -36,6 +36,7 @@ document.addEventListener('DOMContentLoaded', () => {
         requesty: null,
         aws: null,
         hcompany: null,
+        inco: null,
         ollama: null
     };
 
@@ -467,7 +468,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const input = row.querySelector('.settings-provider-input');
         const deleteBtn = row.querySelector('.settings-delete-btn');
         const provider = row.dataset.provider;
-        const placeholders = { openrouter: 'sk-or-...', groq: 'gsk_...', openai: 'sk-...', anthropic: 'sk-ant-...', google: 'AIza...', cerebras: 'csk-...', aws: 'ABSK...', hcompany: 'hk-...' };
+        const placeholders = { openrouter: 'sk-or-...', groq: 'gsk_...', openai: 'sk-...', anthropic: 'sk-ant-...', google: 'AIza...', cerebras: 'csk-...', aws: 'ABSK...', hcompany: 'hk-...', inco: 'sk-inco-...' };
         input.value = '';
         input.placeholder = placeholders[provider] || 'Enter API key...';
         input.disabled = false;

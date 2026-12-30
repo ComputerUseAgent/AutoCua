@@ -683,8 +683,9 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
     // The callbacks: the agent's responses to the frontend, the globe and the
     // terminal animations, the CLI agent's output, the tool-flow chain
     // (tool_callback(event, payload); events: run_start | turn{hasImage} |
-    // received{tools:[{name,clicks?}]} | run_end) and the memory bar, called
-    // after each LLM call with the provider's exact token usage.
+    // received{tools:[{name,clicks?}]} | running{index} | run_end) and the
+    // memory bar, called after each LLM call with the provider's exact token
+    // usage.
     me.setattr("text_callback", &args.text_callback)?;
     me.setattr("web_callback", &args.web_callback)?;
     me.setattr("shell_callback", &args.shell_callback)?;
@@ -713,6 +714,8 @@ fn init<'py>(me: &Obj<'py>, args: &Args<'py>) -> PyResult<()> {
     // Agent screen: the screen tools act on the agent's own desktop
     let control = me.getattr("control")?;
     me.getattr("controller")?.setattr("control", control)?;
+    // The tool line: the controller tells it each call as it starts (`running`)
+    me.getattr("controller")?.setattr("tool_callback", &args.tool_callback)?;
 
     // Initialize Domain Knowledge Service
     me.setattr("skills", g(py, "DomainKnowledgeService")?.call0()?)?;
@@ -2140,9 +2143,10 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
 
         // <switch_app> right before it, as the browser agent's <all_tabs>: the app this scan is of and the
         // other apps the agent worked in (switch_app_text in windows/tree/element.py), on the Mac the other
-        // apps with a window on the screen, front to back (switch_app_text in mac/tree/element.py); the
-        // other scanners keep no such list. It rides with the tree, so a step with no tree has none. A
-        // failure there only leaves it out: it must never end a run.
+        // apps with a window on the screen, front to back (switch_app_text in mac/tree/element.py), on the
+        // Linux Agent screen the other app windows there, front to back (switch_app_text in
+        // agent_screen/linux/scan.py); the other scanners keep no such list. It rides with the tree, so a
+        // step with no tree has none. A failure there only leaves it out: it must never end a run.
         let scanner = me.getattr("scanner")?;
         if scanner.hasattr("switch_app_text")? {
             if let Ok(apps) = scanner.call_method0("switch_app_text") {
@@ -2549,8 +2553,8 @@ fn ask<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>
 
     // Get raw response from LLM, with the annotated image. The screen tools
     // ride only while the scan is on, and the Agent screen's own tools
-    // (AGENT_SCREEN_TOOLS: ask_user, app_exchange; Windows' ask_user, push_screen)
-    // only in an Agent screen run.
+    // (AGENT_SCREEN_TOOLS: ask_user, app_exchange; Windows' ask_user, push_screen;
+    // Linux's switch_app) only in an Agent screen run.
     let hidden = PySet::empty(py)?;
     if !step.scan_on.is_truthy()? {
         hidden.call_method1("update", (g(py, "SCREEN_TOOLS")?,))?;
@@ -2771,9 +2775,9 @@ fn ask<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>
         // REPAIR, not exit: `done` is an explicit dedicated final call, so a
         // message with NO tool calls is always a dropped-calls mistake: the
         // model narrated its move instead of making it. Keep the turn so the
-        // reasoning isn't lost, answer it with a corrective result turn, and
-        // let the model continue. The strike counter still bounds a model
-        // that keeps talking without acting.
+        // reasoning isn't lost, answer it with a reminder, and let the model
+        // continue. The strike counter still bounds a model that keeps
+        // talking without acting.
         run.json_fail_count += 1;
         if reply.resp_text.is_truthy()? {
             say_text(
@@ -2791,12 +2795,9 @@ fn ask<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>
             save_conversation(me, &step.messages, &reply.resp_text, &image_sent, &step_number)?;
             run.assistant_messages.call_method1("append", (&run.normalized,))?;
             tie_image_text(me, run, PyList::empty(py).as_any())?;
-            // Feedback in the SAME envelope every real result uses: the
-            // environment reporting "nothing ran", not an instruction
-            // breaking the loop's rhythm.
-            let append = run.tool_responses.getattr("append")?;
-            let nothing = dumps_pretty(py, || dict_of(py, &[("message", &txt(py, "no tool called"))]))?;
-            append.call1((txt(py, "<tool_response>\n").add(nothing)?.add("\n</tool_response>")?,))?;
+            // No tool ran, so this is no tool result: a reminder to send the
+            // text again in the right tool.
+            run.tool_responses.call_method1("append", (crate::no_tool_reminder("done"),))?;
             run.is_first_iteration = false;
             return Ok(Flow::Next);
         }

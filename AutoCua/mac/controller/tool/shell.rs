@@ -339,7 +339,7 @@ fn answer_permission_questions<'py>(py: Python<'py>, work: Bound<'py, PyAny>) ->
 
 /// Why a call was not done on the Agent screen, as the model reads it.
 const NO_TYPING: &str = "Not run: keystroke and key code type into the app in front, on the person's own screen. On the Agent screen a script works through an app's own commands (tell application \"<App>\" ...) or presses a button by its name (tell application \"System Events\" to tell process \"<App>\" to click button \"<name>\" of window 1).";
-const NO_POINT: &str = "Not run: a click by point presses what is at that point of the person's own screen. On the Agent screen name the app and the button: tell application \"System Events\" to tell process \"<App>\" to click button \"<name>\" of window 1";
+const NO_POINT: &str = "Not run: a click by point presses what is at that point of the person's own screen. On the Agent screen click a point with ground_click, or name the app and the button: tell application \"System Events\" to tell process \"<App>\" to click button \"<name>\" of window 1";
 const NO_INNER_SHELL: &str = "Not run: on the Agent screen a script does not take `do shell script`: what that command opens would come up on the person's own screen. Run the command in the shell itself.";
 const NO_OPEN_LOCATION: &str = "Not run: `open location` opens the link with the person's own browser. On the Agent screen open it with the shell: open \"<link>\"";
 const NO_COMPILED: &str = "Not run: on the Agent screen a script is read before it runs, so it is given as text: osascript -e '...' or a text file.";

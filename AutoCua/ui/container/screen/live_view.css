@@ -299,8 +299,133 @@
     white-space: nowrap;
 }
 
+/* push_screen on Linux's Agent screen (live_view.js screenHands): the Agent
+   screen is with the user. It fills the page, over everything in it, as a
+   film of its own, its picture as big as fits the room above the button
+   (live_view.js sizes it), and takes their mouse and keyboard. The white
+   button is their Done: it stands in a strip of its own under the picture,
+   at the bottom middle, so it covers nothing of the Agent screen. */
+.live-hands {
+    position: fixed;
+    inset: 0;
+    z-index: 100000;
+    display: flex;
+    flex-direction: column;
+    background: #0e0b1a;
+}
+.live-hands-stage {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+.live-hands-film {
+    display: block;
+    flex: 0 0 auto;
+    max-width: none;
+    background: #000;
+    cursor: default;
+    user-select: none;
+    -webkit-user-drag: none;
+}
+/* The glow of a visit, as on Windows: the soft lavender light along the
+   screen's four edges that Full control shows while an agent works
+   (utils/agent_glow.py: its colours, 6% of the short edge deep, strongest at
+   the edge, and its slow breath). A click goes through it. */
+.live-hands-glow {
+    --live-hands-edge: max(16px, 6vmin);
+    --live-hands-light: rgba(143, 123, 201, 0.32), rgba(164, 145, 221, 0.18) 25%, rgba(184, 167, 240, 0.08) 50%,
+                        rgba(198, 185, 245, 0.02) 75%, rgba(212, 203, 250, 0);
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+        linear-gradient(to bottom, var(--live-hands-light)) top / 100% var(--live-hands-edge) no-repeat,
+        linear-gradient(to top, var(--live-hands-light)) bottom / 100% var(--live-hands-edge) no-repeat,
+        linear-gradient(to right, var(--live-hands-light)) left / var(--live-hands-edge) 100% no-repeat,
+        linear-gradient(to left, var(--live-hands-light)) right / var(--live-hands-edge) 100% no-repeat;
+    animation: live-hands-breath 5s ease-in-out infinite;
+}
+@keyframes live-hands-breath {
+    0%, 100% { opacity: 0.45; }
+    50% { opacity: 1; }
+}
+.live-hands-bar {
+    position: relative;
+    flex: 0 0 auto;
+    display: flex;
+    justify-content: center;
+    padding: 8px 0 12px;
+}
+/* The text box that has the keyboard while the Agent screen is with them:
+   what their keys write goes into it and on to the Agent screen. Nobody sees it. */
+.live-hands-keys {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    outline: none;
+    resize: none;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+}
+/* push_screen's button, Windows' own (windows/controller/service.py) and the
+   Mac's (agent_screen/mac/done_bar.rs): white, a light grey under the mouse,
+   a thin grey ring, corners of 8, 40 high with 22 of room at each side of its
+   words, which are grey with the app's text shimmer (thinking_orb/shimmer.css).
+   All its lines lie in one place, so it is as wide as its longest line needs,
+   and one is on show: the next comes up from below while it leaves upward,
+   over 0.55 of the button's height, both fading. */
+.live-hands-done {
+    display: grid;
+    align-items: center;
+    justify-items: center;
+    box-sizing: border-box;
+    height: 40px;
+    margin: 0;
+    padding: 0 22px;
+    border: 1px solid #d0d0d0;
+    border-radius: 8px;
+    background: #fff;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    cursor: pointer;
+}
+.live-hands-done:hover:not(:disabled) { background: #f5f5f5; }
+.live-hands-done:disabled { cursor: default; }
+.live-hands-done:focus { outline: none; }
+.live-hands-line {
+    grid-area: 1 / 1;
+    visibility: hidden;
+}
+.live-hands-line.is-on, .live-hands-line.is-off { visibility: visible; }
+.live-hands-line.is-on { animation: live-hands-come 0.7s ease-in-out both; }
+.live-hands-line.is-off { animation: live-hands-go 0.7s ease-in-out both; }
+.live-hands-line.is-first { animation: none; }
+@keyframes live-hands-come {
+    from { transform: translateY(22px); opacity: 0; }
+    to { transform: none; opacity: 1; }
+}
+@keyframes live-hands-go {
+    from { transform: none; opacity: 1; }
+    to { transform: translateY(-22px); opacity: 0; }
+}
+
 @media (prefers-reduced-motion: reduce) {
     .chat-turn.live.agent-screen-live.agent-screen-shot .live-dot { animation: none; }
     .chat-turn.live.agent-screen-open > .agent-container:not(.show-reply) > .live-opened { animation: none; }
     .strip-run > .live-done, .strip-run > .live-backs { animation: none; }
+    .live-hands-glow, .live-hands-line.is-on { animation: none; }
+    .live-hands-line.is-off { animation: none; visibility: hidden; }
 }

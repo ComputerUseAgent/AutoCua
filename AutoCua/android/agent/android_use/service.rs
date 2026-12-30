@@ -44,7 +44,7 @@
 //!     NOTE_TOOLS: the notes tools' names.
 //!   crate::android::controller::view
 //!     ControllerView::new(py, provider, model, web_callback, shell_callback,
-//!       api_key, stop_event) -> PyResult<ControllerView>, Send + Sync (it is
+//!       tool_callback, api_key, stop_event) -> PyResult<ControllerView>, Send + Sync (it is
 //!       held by value in a frozen pyclass: a Mutex around whatever changes);
 //!     route_action(py, &Value) -> PyResult<Value>;
 //!     pub task_tracker.todo_file: PathBuf;
@@ -390,9 +390,9 @@ pub struct AgentService {
     text_callback: Option<Py<PyAny>>,
     /// The bottom "Tool response" chain animation. Signature:
     /// tool_callback(event: str, payload: dict|None); events: run_start |
-    /// turn{hasImage} | received{tools:[{name,clicks?}]} | run_end. The
-    /// per-turn tools come straight from the parsed action block (this
-    /// driver), so the controller needs no per-action plumbing.
+    /// turn{hasImage} | received{tools:[{name,clicks?}]} | running{index} |
+    /// run_end. The per-turn tools come straight from the parsed action block
+    /// (this driver); the controller sends `running` as each of them starts.
     tool_callback: Option<Py<PyAny>>,
     /// Memory bar: called after each LLM call with the provider's exact token
     /// usage (llm_manager.last_usage). The agent only forwards; accumulation +
@@ -823,6 +823,7 @@ impl AgentService {
             &llm_manager.get().model_short_name,
             web_callback,
             shell_callback,
+            tool_callback.as_ref().map(|cb| cb.clone_ref(py)),
             api_key_str.clone(),
             stop_event.as_ref().map(|e| e.clone_ref(py)),
         )?;
@@ -1799,8 +1800,8 @@ impl AgentService {
             // so a message with NO tool calls is always a dropped-calls
             // mistake - the model narrated its move instead of making it.
             // Keep the turn so the reasoning isn't lost, answer it with a
-            // corrective result turn, and let the model continue. The strike
-            // counter still bounds a model that keeps talking without acting.
+            // reminder, and let the model continue. The strike counter still
+            // bounds a model that keeps talking without acting.
             *json_fail_count += 1;
             if !resp_text.is_empty() {
                 println!("message had no tool calls - asking the model to act ({}/3)", json_fail_count);
@@ -1814,13 +1815,9 @@ impl AgentService {
                 self.save_conversation_files(py, messages, &resp_text, image_sent, *step_number);
                 am.append(&normalized)?;
                 self.tie_image_text(am, &[])?;
-                // Feedback in the SAME envelope every real result uses: the
-                // environment reporting "nothing ran", not an instruction
-                // breaking the loop's rhythm.
-                tr.append(format!(
-                    "<tool_response>\n{}\n</tool_response>",
-                    view::dumps_pretty(&json!({"message": "no tool called"}))
-                ))?;
+                // No tool ran, so this is no tool result: a reminder to send
+                // the text again in the right tool.
+                tr.append(crate::no_tool_reminder("done"))?;
                 *is_first_iteration = false;
                 return Ok(Flow::Continue);
             }

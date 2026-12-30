@@ -213,7 +213,6 @@ fn switch_app<'py>(py: Python<'py>, app_id: &Bound<'py, PyAny>) -> PyResult<Boun
     if !py.detach(move || bring_to_front(pid)) {
         return reply(py, "error", app_id, Some(&name), format!("'{name}' did not come on top."));
     }
-    py.detach(|| thread::sleep(Duration::from_millis(500))); // it has drawn itself in front by the next look
     py.import("logging")?
         .call_method1("getLogger", (LOGGER,))?
         .call_method1("info", (format!("switch_app: [{app_id}] '{name}' is on top"),))?;

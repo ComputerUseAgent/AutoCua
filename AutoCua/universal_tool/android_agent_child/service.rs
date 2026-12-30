@@ -155,7 +155,7 @@ impl LiveView {
         Ok(())
     }
 
-    /// tool_callback: run_start, turn, received, error or run_end
+    /// tool_callback: run_start, turn, received, running, error or run_end
     #[pyo3(signature = (event, payload = None))]
     fn flow(slf: &Bound<'_, Self>, event: &Bound<'_, PyAny>, payload: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
         let py = slf.py();

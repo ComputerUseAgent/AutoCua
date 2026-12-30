@@ -14,7 +14,7 @@
 //! service.py did its work when it was imported; here that is two steps.
 //! register() gives the module _build. Then the loader binds what
 //! service.py's import lines bound (json, requests, Dict, Any, Optional,
-//! http_timeout, out_cap, screenshots) and calls _build(), which runs the
+//! entry_value, http_timeout, out_cap, screenshots) and calls _build(), which runs the
 //! rest of service.py's lines in their order: the class, then the function.
 //!
 //! Every global a line reads (json, requests, http_timeout, out_cap,
@@ -377,6 +377,15 @@ impl TogetherProvider {
             messages.get_item(-1)?.set_item("content", content)?;
         }
 
+        // The level of a model that thinks; one without it has no `effort`.
+        let effort = {
+            let model_info = attr(me, "model_info")?;
+            g(py, "entry_value")?.call1((model_info, "effort", attr(me, "cli_agent")?))?
+        };
+        let has_level = effort.is_truthy()?;
+        let off = effort.eq("none")?;
+        let messages = with_thoughts(&messages, &model, has_level && !off)?;
+
         // headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         let auth = Fmt::new(py).s("Bearer ").v(&attr(me, "api_key")?)?.done()?;
         let headers = dict(py, &[("Authorization", &auth), ("Content-Type", &lit(py, "application/json"))])?;
@@ -402,6 +411,21 @@ impl TogetherProvider {
                 ("max_tokens", &max_tokens),
             ],
         )?;
+        if has_level {
+            data.del_item("temperature")?;
+            // Off has a field of its own: Together takes an effort it does not
+            // know without a word, and the model would think.
+            if off {
+                let enabled = PyBool::new(py, false).to_owned().into_any();
+                data.set_item("reasoning", dict(py, &[("enabled", &enabled)])?)?;
+            } else {
+                data.set_item("reasoning_effort", &effort)?;
+            }
+        }
+        let clear_thinking = get(&attr(me, "model_info")?, "clear_thinking")?;
+        if !clear_thinking.is_none() {
+            data.set_item("chat_template_kwargs", dict(py, &[("clear_thinking", &clear_thinking)])?)?;
+        }
 
         // No tools (mode="text") -> plain text: omit the tool params entirely.
         if attr(me, "tools")?.is_truthy()? {
@@ -435,8 +459,8 @@ impl TogetherProvider {
             {
                 // Retry once with "auto". Remember it ONLY if that works — an
                 // unrelated 400 falls through and raises with its own body.
-                // The agent loop repairs the odd text-only turn ("no tool
-                // called"), so "auto" degrades gracefully.
+                // The agent loop answers the odd text-only turn with a
+                // reminder, so "auto" degrades gracefully.
                 data.set_item("tool_choice", "auto")?;
                 let retry = post()?;
                 if retry.getattr("ok")?.is_truthy()? {
@@ -447,7 +471,11 @@ impl TogetherProvider {
             response.call_method0("raise_for_status")?;
             let result = response.call_method0("json")?;
             if attr(me, "tools")?.is_truthy()? {
-                return g(py, "_normalize_tool_response")?.call1((result,));
+                let reply = g(py, "_normalize_tool_response")?.call1((&result,))?;
+                if has_level {
+                    keep_thought(&result, &reply, &model)?;
+                }
+                return Ok(reply);
             }
             Ok(result)
         })();
@@ -479,6 +507,48 @@ impl TogetherProvider {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// The thoughts of a model that thinks
+// ---------------------------------------------------------------------------
+
+/// The messages to send, each one a copy. A turn's `provider_meta` comes off,
+/// and what this same model thought on it goes back as `reasoning_content`:
+/// GLM wants it back as it was given (Together's page on it). With `every_turn`
+/// a turn that has none, one of another model, gets an empty one: DeepSeek's
+/// own API answers 400 without.
+fn with_thoughts<'py>(messages: &Obj<'py>, model: &Obj<'py>, every_turn: bool) -> PyResult<Obj<'py>> {
+    let py = messages.py();
+    let sent = PyList::empty(py);
+    for message in messages.try_iter()? {
+        let message = message?.call_method0("copy")?;
+        let meta = message.call_method1("pop", ("provider_meta", py.None()))?;
+        if get(&message, "role")?.eq("assistant")? {
+            let own = meta.is_truthy()? && get(&meta, "provider")?.eq("together")? && get(&meta, "model")?.eq(model)?;
+            if own {
+                message.set_item("reasoning_content", meta.get_item("reasoning_content")?)?;
+            } else if every_turn {
+                message.set_item("reasoning_content", "")?;
+            }
+        }
+        sent.append(message)?;
+    }
+    Ok(sent.into_any())
+}
+
+/// What the model thought, kept on the reply as `provider_meta`: the loop
+/// stores it with the step, and it goes back on that turn (with_thoughts).
+fn keep_thought<'py>(result: &Obj<'py>, reply: &Obj<'py>, model: &Obj<'py>) -> PyResult<()> {
+    let py = result.py();
+    let choices = or(get(result, "choices")?, || list1(empty_dict(py)))?;
+    let message = or(get(&choices.get_item(0)?, "message")?, || Ok(empty_dict(py)))?;
+    let thought = or(get(&message, "reasoning_content")?, || get(&message, "reasoning"))?;
+    if thought.is_truthy()? {
+        let meta = dict(py, &[("provider", &lit(py, "together")), ("model", model), ("reasoning_content", &thought)])?;
+        reply.get_item("choices")?.get_item(0)?.get_item("message")?.set_item("provider_meta", meta)?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

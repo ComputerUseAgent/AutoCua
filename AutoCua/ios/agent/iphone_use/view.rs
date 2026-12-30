@@ -52,9 +52,10 @@ use crate::image_to_text::service::with_seen;
 use crate::memory_compression::{format_value, global, is_exception, join_str};
 
 /// Slot strings that must replay BARE, not wrapped again: the request
-/// markers at a run's start, results that are wrapped already, and the
-/// compression note.
-const BARE_SLOT_PREFIXES: [&str; 3] = ["<updated_user_request", "<tool_response", "<history_compressed"];
+/// markers at a run's start, results that are wrapped already, the
+/// compression note, and the reminder after a turn with no tool call.
+const BARE_SLOT_PREFIXES: [&str; 4] =
+    ["<updated_user_request", "<tool_response", "<history_compressed", "<reminder"];
 
 /// What the snapshot shows for `thinking` on a step that had none. The model
 /// never writes this word: a route step leaves the field out (or passes ""),
@@ -723,7 +724,7 @@ fn compression_dump<'py>(
                 // The step numbers start again after every new task.
                 step_no = 0;
                 out.extend([text(""), text("--- USER ---"), raw]);
-            } else if starts_with(&raw, &text("<tool_response"))? {
+            } else if starts_with(&raw, &text("<tool_response"))? || starts_with(&raw, &text("<reminder"))? {
                 out.extend([text(""), text("--- USER ---"), raw]);
             } else {
                 out.extend([text(""), text("--- USER ---"), tool_response(&raw)?]);

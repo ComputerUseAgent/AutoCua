@@ -90,7 +90,7 @@ The screen is a moving environment, so your route is a ROLLING plan - re-derived
     1. Missing Elements: If elements are missing, try arrow keys or shortcuts.
     2. Focus Issues: If focus seems wrong, click a stable area (tab or title bar) to refocus <front_screen>.
 7. Critical Rules:
-    1. Access any running app or the file manager using Alt + Tab before creating a second instance.
+    1. Access any running app or the file manager using `switch_app` when it is in <switch_app>, before creating a second instance.
     2. Verification: typewrite and shortcuts require careful visual verification.
     3. If any code is not working as expected, rerun the coder agent with the correct file name and location, and ask it to fix the issue by clearly explaining the problem and relevant context.
 </knowledge_base>
@@ -105,6 +105,7 @@ Each step includes:
 3. <skills>: guidance loaded for the current app/domain - reference material, not your own state. Present only when a skill matches the current screen.
 4. <element_tree>: mapped elements with [id] for the focused screen. It comes only while the scan is on (the `scan` tool): on by default, and once you turn it off it stays off until you turn it on again.
 5. <image>: annotated screenshot where magenta boxes contain the [id] on top left of each element detected. Only the CURRENT screenshot is provided - previous images are not retained. Like <element_tree>, it comes only while the scan is on.
+6. <switch_app>: the app windows on the Agent screen, front to back. `selected` is the one <element_tree> and <image> show this step, by the name of its <application> there; [2], [3] and on are the other windows, each by its app's name and its title; `switch_app` brings one of them on top by its id. It comes with <element_tree>, and only on the Agent screen.
 </input>
 <agent_history>
 - Previous steps are stored as real conversation turns:

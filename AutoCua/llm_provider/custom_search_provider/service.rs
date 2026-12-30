@@ -1,6 +1,6 @@
 //! Web search services for the `web` tool: every one of them, in this file.
 //!
-//! Together AI, Cerebras, Requesty, AWS Bedrock, H Company and Ollama have no
+//! Together AI, Cerebras, Requesty, AWS Bedrock, H Company, Inco and Ollama have no
 //! web search of their own. Under them the `web` tool
 //! (universal_tool/web/service.rs) uses the first service below whose key is
 //! set, in the .env or in the app's Settings. With no key set nothing here

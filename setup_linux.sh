@@ -92,7 +92,7 @@ as_root() {
 #       empty, which reads like a scanner bug and is not one.
 #   xdg-desktop-portal xdg-desktop-portal-gnome
 #       org.freedesktop.portal.RemoteDesktop — the ONLY way to move the
-#       pointer or press a key on Wayland (input_portal.py explains why every
+#       pointer or press a key on Wayland (mouse_keyboard.rs explains why every
 #       other route is dead). Without the GNOME backend the portal exists but
 #       answers nothing, and the agent can see the screen yet never click it.
 #       KDE users want xdg-desktop-portal-kde instead.

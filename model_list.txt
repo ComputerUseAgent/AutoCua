@@ -11,183 +11,204 @@ In autocua.py, pass them straight to run_agent:
     )
 
 Copy the names exactly as written below (case-sensitive).
-`thinking` is the reasoning level the agents send; `coder` is the level
-Coder mode sends instead (set per model as coder_effort in each
-provider's view.py, next to the normal one).
+`thinking` is the level a run gets when you pick none, in Coder mode too: the
+lowest one that thinks. `levels` are the ones you can pick, with Thinking next
+to the model in the app or with thinking="high" in run_agent. "default": the
+model thinks as its provider sets it, and there is no level to pick.
 A name that is not on this list is NOT validated - it is sent to the
 provider verbatim and comes back as a 404 model_not_found.
 
-
---------------------------------------------------------------
+-----------------------------------------------------------------------------
 provider="openrouter"
---------------------------------------------------------------
-model name                thinking  coder     vision
---------------------------------------------------------------
-gemini-3.6-flash          minimal   low       yes
-gemini-3.8-flash          low       medium    yes
-gemini-4-argon            low       medium    yes
-gpt-6.3-astra             medium    high      yes
-gpt-6-luna                low       medium    yes
-gpt-6.2-sol               low       medium    yes
-gpt-6.1-terra             low       medium    yes
-gpt-6.2-astra             medium    high      yes
-gpt-6.1-sol               low       medium    yes
-gpt-6-astra               medium    high      yes
-gpt-6-sol                 low       medium    yes
-claude-opus-5.6           low       medium    yes
-claude-sonnet-5.6         low       medium    yes
-claude-haiku-5.5          low       medium    yes
-grok-4.7                  low       medium    yes
-mimo-v2.6-pro-ultraspeed  low       low       yes
-deepseek-v4.1-flash       low       medium    yes
-deepseek-v4.1-flash-1017  low       low       yes
-deepseek-v4.1-flash-1214  low       low       yes
-minimax-m3.1-flash        low       medium    yes
-muse-wonder               low       medium    yes
-mistral-5-flash           low       high      yes
-mistral-5-nano            low       high      yes
-mistral-medium-3.5        none      none      yes
-qwen4-max                 low       high      yes
-qwen4-35b-a3b             low       high      yes
-qwen3.8-max-0902          low       medium    yes
+-----------------------------------------------------------------------------
+model name                   thinking  levels                             vision
+-----------------------------------------------------------------------------
+gemini-3.6-flash             minimal   minimal low medium high            yes
+gemini-3.8-flash             low       low medium high                    yes
+gemini-4-carbon              low       low medium high                    yes
+gemini-4-hydrogen            low       low medium high xhigh              yes
+gemini-4-neon                low       low medium high xhigh              yes
+gemini-4-helium              minimal   minimal low medium high xhigh      yes
+gpt-6.3-astra                low       low medium high xhigh max          yes
+gpt-6-luna                   low       off low medium high xhigh max      yes
+gpt-6.2-sol                  low       low medium high xhigh max          yes
+gpt-6.1-terra                low       off low medium high xhigh max      yes
+gpt-6.2-astra                low       low medium high xhigh max          yes
+gpt-6.1-sol                  low       low medium high xhigh max          yes
+gpt-6-astra                  low       low medium high xhigh max          yes
+gpt-6-sol                    low       off low medium high xhigh max      yes
+claude-opus-5.6              low       low medium high xhigh max          yes
+claude-sonnet-5.6            low       low medium high xhigh max          yes
+claude-haiku-5.5             low       off low medium high xhigh max      yes
+grok-4.7                     low       low medium high xhigh              yes
+mimo-v2.6-pro-ultraspeed     on        off on                             yes
+deepseek-v4.1-flash          low       off low high max                   yes
+deepseek-v4.1-flash-1017     low       off low high max                   yes
+deepseek-v4.1-flash-1214     low       off low high max                   yes
+minimax-m3.1-flash           low       low medium high xhigh max          yes
+muse-wonder                  minimal   minimal low medium high xhigh max  yes
+mistral-5-flash              low       low high max                       yes
+mistral-5-nano               low       low high max                       yes
+mistral-medium-3.5           high      off high                           yes
+qwen4-max                    low       off low high xhigh                 yes
+qwen4-35b-a3b                low       off low high xhigh                 yes
+qwen3.8-max-0902             minimal   minimal low medium high xhigh      yes
 
 
---------------------------------------------------------------
+-----------------------------------------------------------------------------
 provider="groq"
---------------------------------------------------------------
-model name                thinking  coder     vision
---------------------------------------------------------------
-qwen3.8-27b               -         medium    yes
+-----------------------------------------------------------------------------
+model name                   thinking  levels                             vision
+-----------------------------------------------------------------------------
+qwen3.8-27b                  low       off low medium high                yes
 
 
---------------------------------------------------------------
+-----------------------------------------------------------------------------
 provider="openai"
---------------------------------------------------------------
-model name                thinking  coder     vision
---------------------------------------------------------------
-gpt-6.3-astra             medium    high      yes
-gpt-6.2-sol               low       medium    yes
-gpt-6.1-terra             low       medium    yes
-gpt-6-luna                low       medium    yes
+-----------------------------------------------------------------------------
+model name                   thinking  levels                             vision
+-----------------------------------------------------------------------------
+gpt-6.3-astra                low       low medium high xhigh max          yes
+gpt-6.2-sol                  low       low medium high xhigh max          yes
+gpt-6.1-terra                low       off low medium high xhigh max      yes
+gpt-6-luna                   low       off low medium high xhigh max      yes
 
 
---------------------------------------------------------------
+-----------------------------------------------------------------------------
 provider="anthropic"
---------------------------------------------------------------
-model name                thinking  coder     vision
---------------------------------------------------------------
-claude-opus-5.6           low       medium    yes
-claude-sonnet-5.6         low       medium    yes
-claude-haiku-5.5          low       medium    yes
+-----------------------------------------------------------------------------
+model name                   thinking  levels                             vision
+-----------------------------------------------------------------------------
+claude-opus-5.6              low       low medium high xhigh max          yes
+claude-sonnet-5.6            low       low medium high xhigh max          yes
+claude-haiku-5.5             low       off low medium high xhigh max      yes
+claude-opus-5.5-fast         low       low medium high xhigh max          yes
 
 
---------------------------------------------------------------
+-----------------------------------------------------------------------------
 provider="google"
---------------------------------------------------------------
-model name                thinking  coder     vision
---------------------------------------------------------------
-gemini-4-argon            low       medium    yes
-gemini-3.6-flash          low       medium    yes
-gemini-3.8-flash          low       medium    yes
-gemini-4-argon-vertex     low       medium    yes
-gemini-3.6-flash-vertex   low       medium    yes
-gemini-3.8-flash-vertex   low       medium    yes
+-----------------------------------------------------------------------------
+model name                   thinking  levels                             vision
+-----------------------------------------------------------------------------
+gemini-4-carbon              low       low medium high                    yes
+gemini-4-hydrogen            low       low medium high xhigh              yes
+gemini-4-neon                low       low medium high xhigh              yes
+gemini-4-helium              minimal   minimal low medium high xhigh      yes
+gemini-3.6-flash             minimal   minimal low medium high            yes
+gemini-3.8-flash             low       low medium high                    yes
+gemini-4-carbon-vertex       low       low medium high                    yes
+gemini-4-hydrogen-vertex     low       low medium high xhigh              yes
+gemini-4-neon-vertex         low       low medium high xhigh              yes
+gemini-4-helium-vertex       minimal   minimal low medium high xhigh      yes
+gemini-3.6-flash-vertex      minimal   minimal low medium high            yes
+gemini-3.8-flash-vertex      low       low medium high                    yes
 
 
---------------------------------------------------------------
+-----------------------------------------------------------------------------
 provider="perplexity"
---------------------------------------------------------------
-model name                thinking  coder     vision
---------------------------------------------------------------
-claude-opus-5.6           low       medium    yes
-gpt-6.3-astra             medium    high      yes
-gpt-6.2-astra             medium    high      yes
-gpt-6.2-sol               low       medium    yes
-gpt-6.1-sol               low       medium    yes
-gpt-6.1-terra             low       medium    yes
-gpt-6-astra               medium    high      yes
-gpt-6-sol                 low       medium    yes
-gpt-6-luna                low       medium    yes
-gemini-4-argon            low       medium    yes
-gemini-4-carbon           low       medium    yes
-gemini-4-neon             xhigh     high      yes
-gemini-4-helium           low       medium    yes
-gemini-4-hydrogen         low       medium    yes
-gemini-3.8-flash          low       medium    yes
-deepseek-v4.1-flash       low       high      yes
-deepseek-v4.1-flash-1214  low       high      yes
+-----------------------------------------------------------------------------
+model name                   thinking  levels                             vision
+-----------------------------------------------------------------------------
+claude-opus-5.6              low       low medium high xhigh max          yes
+gpt-6.3-astra                low       low medium high xhigh max          yes
+gpt-6.2-astra                low       low medium high xhigh max          yes
+gpt-6.2-sol                  low       low medium high xhigh max          yes
+gpt-6.1-sol                  low       low medium high xhigh max          yes
+gpt-6.1-terra                low       off low medium high xhigh max      yes
+gpt-6-astra                  low       low medium high xhigh max          yes
+gpt-6-sol                    low       off low medium high xhigh max      yes
+gpt-6-luna                   low       off low medium high xhigh max      yes
+gemini-4-carbon              low       low medium high                    yes
+gemini-4-neon                low       low medium high xhigh              yes
+gemini-4-helium              minimal   minimal low medium high xhigh      yes
+gemini-4-hydrogen            low       low medium high xhigh              yes
+gemini-3.8-flash             low       low medium high                    yes
+deepseek-v4.1-flash          low       off low high max                   yes
+deepseek-v4.1-flash-1214     low       off low high max                   yes
 
 
-
---------------------------------------------------------------
+-----------------------------------------------------------------------------
 provider="together"
---------------------------------------------------------------
-model name                thinking  coder     vision
---------------------------------------------------------------
-minimax-m3                default   default   yes
-inkling                   default   default   yes
-muse-glimmer-30b          default   default   yes
+-----------------------------------------------------------------------------
+model name                   thinking  levels                             vision
+-----------------------------------------------------------------------------
+deepseek-v4.1-flash-1214     low       off low high max                   yes
+glm-5.3-flash                low       low high max                       yes
+muse-glimmer-30b             default   -                                  yes
 
 
---------------------------------------------------------------
+-----------------------------------------------------------------------------
 provider="cerebras"
---------------------------------------------------------------
-model name                thinking  coder     vision
---------------------------------------------------------------
-qwen-3.8-27b              low       high      yes
+-----------------------------------------------------------------------------
+model name                   thinking  levels                             vision
+-----------------------------------------------------------------------------
+qwen-3.8-27b                 low       off low medium high                yes
 
 
---------------------------------------------------------------
+-----------------------------------------------------------------------------
 provider="requesty"
---------------------------------------------------------------
-model name                thinking  coder     vision
---------------------------------------------------------------
-claude-opus-5.6           low       medium    yes
-claude-sonnet-5.6         low       medium    yes
-claude-haiku-5.5          low       medium    yes
-gemini-3.6-flash          default   default   yes
-gemini-4-argon            low       medium    yes
-gpt-6.3-astra             default   default   yes
-grok-4.7                  low       medium    yes
-particle-1                low       medium    yes
-minimax-m3.1-flash        low       medium    yes
-deepseek-v4.1-flash-1017  none      none      yes
+-----------------------------------------------------------------------------
+model name                   thinking  levels                             vision
+-----------------------------------------------------------------------------
+claude-opus-5.6              low       low medium high xhigh max          yes
+claude-sonnet-5.6            low       low medium high xhigh max          yes
+claude-haiku-5.5             low       low medium high xhigh max          yes
+gemini-3.6-flash             low       low medium high max                yes
+gemini-4-carbon              low       low medium high                    yes
+gemini-4-hydrogen            low       low medium high xhigh max          yes
+gemini-4-neon                low       low medium high xhigh max          yes
+gemini-4-helium              low       low medium high xhigh              yes
+gpt-6.3-astra                low       low medium high xhigh max          yes
+grok-4.7                     low       low medium high xhigh              yes
+particle-1                   low       off low medium high xhigh max      yes
+minimax-m3.1-flash           low       low medium high xhigh max          yes
+deepseek-v4.1-flash-1017     low       off low medium high xhigh max      yes
 
 
---------------------------------------------------------------
+-----------------------------------------------------------------------------
 provider="aws"
---------------------------------------------------------------
-model name                thinking  coder     vision
---------------------------------------------------------------
-kimi-k3                   low       medium    yes
-grok-4.7                  low       medium    yes
-claude-opus-5.6           low       medium    yes
-claude-sonnet-5.6         low       medium    yes
-claude-haiku-5.5          low       medium    yes
+-----------------------------------------------------------------------------
+model name                   thinking  levels                             vision
+-----------------------------------------------------------------------------
+kimi-k3                      low       off low medium high xhigh max      yes
+grok-4.7                     low       low medium high xhigh              yes
+claude-opus-5.6              low       low medium high xhigh max          yes
+claude-sonnet-5.6            low       low medium high xhigh max          yes
+claude-haiku-5.5             low       off low medium high xhigh max      yes
 
 
---------------------------------------------------------------
+-----------------------------------------------------------------------------
 provider="hcompany"
---------------------------------------------------------------
-model name                thinking  coder     vision
---------------------------------------------------------------
-holo4-27b                 default   default   yes
-holo4-35b-a3b             default   default   yes
-holo3-1-35b-a3b           default   default   yes
+-----------------------------------------------------------------------------
+model name                   thinking  levels                             vision
+-----------------------------------------------------------------------------
+holo4-27b                    low       off low medium xhigh               yes
+holo4-35b-a3b                on        off on                             yes
+holo3-1-35b-a3b              on        off on                             yes
 
 
---------------------------------------------------------------
+-----------------------------------------------------------------------------
+provider="inco"
+-----------------------------------------------------------------------------
+model name                   thinking  levels                             vision
+-----------------------------------------------------------------------------
+deepseek-v4.1-flash:fast     low       off low high max                   yes
+
+
+-----------------------------------------------------------------------------
 provider="ollama"   (on this machine: no API key; OLLAMA_HOST to point
                      elsewhere. Any model `ollama list` shows works if it
                      has tools and vision in `ollama show <model>`)
---------------------------------------------------------------
-model name                thinking  coder     vision
---------------------------------------------------------------
-qwen3.8:27b               none      medium    yes
-qwen3.6:35b-a3b-nvfp4     none      medium    yes
-ornith-1.5:35b            none      medium    yes
+-----------------------------------------------------------------------------
+model name                   thinking  levels                             vision
+-----------------------------------------------------------------------------
+qwen3.8:27b                  low       off low medium xhigh               yes
+qwen3.6:35b-a3b-nvfp4        on        off on                             yes
+ornith-1.5:35b               on        off on                             yes
+qwen4:35b-a3b                low       off low high xhigh                 yes
+qwen4:35b-a3b-dflash2-nvfp4  low       off low high xhigh                 yes
 
 
---------------------------------------------------------------
-66 models across 12 providers.
---------------------------------------------------------------
+-----------------------------------------------------------------------------
+98 models across 13 providers.
+-----------------------------------------------------------------------------
