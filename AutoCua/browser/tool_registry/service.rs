@@ -303,7 +303,7 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
     2. The page scrolls through the 3 screens and is left at the next unread screen. A clean screenshot of each screen (no ids, no overlay) comes with the next input, for that step only: check the records against them.
     3. A read that brings records opens scrape mode: the next step shows no page, only your records and the screenshots, and its tools are `index` (what the task needs from this chunk, stored as a numbered file under AutoCua_data/scrapes/), `more` (the next 3 screens with the same script, with their screenshots), `scratchpad`, `update_todo`, `skills` and `exit_scrape_mode`. Make the scrape the LAST call of its batch.
     4. One read hands back at most 10000 tokens (about 30000 characters). Over that nothing comes back, the page returns to where the read began, and the screenshots still come, so you can narrow the script: fewer fields, shorter text, a narrower selector. A read that matches nothing opens no mode; its screenshots come too.
-  5. How to scrape: before the first scrape of a task, load the scraping skill (`skills`, its [id] in <skills>): the method, the site notes and worked examples there shape the script. Scrape mode shows it too, so from then on it stays in front of you.
+  5. How to scrape: before the first scrape of a task, load the scraping skill (`skills`, its [id] in <skills>): the method, the site notes and worked examples there shape the script. It stays in your history from then on, in scrape mode too, until you remove it.
   6. Negative examples (NEVER emit these):
     1. run_script {"id": 1, "type": "action", "value": "return [...document.querySelectorAll('.price')].map(e => e.innerText)"} - WRONG: the return value is content the task needs, so this is a scrape; as an action it comes back with no screenshots to check it against, no `more` for the rest and no skill, and is cut at the action cap
     2. run_script {"id": 1, "type": "scrape", "value": "document.body.innerText"} - WRONG: the whole page as one blob, past the limit and stripped of its structure; read the records the task needs, field by field
@@ -368,13 +368,15 @@ fn main_tools(track: &[(String, String)], notes: Option<&Value>) -> Vec<Value> {
   4. Example: rewrite_todo {"line": "3", "value": "- [ ] cheapest: no item that meets the other lines shows a lower price on its own page", "reason": "the result cards show no prices"}"#, track),
 
         tool("skills", &[("type", json!({"type": "string", "enum": ["load", "remove"]})), ("id", json!({"type": "integer"}))],
-             r#"Load a skill into <skills>, or remove it. <skills> lists the skill files by [id] with their size; a loaded skill shows its content there every step until you remove it.
+             r#"Load a skill, or offload it. <skills> lists the skill files by [id] with their size. A loaded skill's text comes once into your history, with the result of this call, as <skill name="...">, and stays there for every step until you remove it.
   1. Format: skills {"type": "<load|remove>", "id": <id_from_skills>}
-  2. Examples:
-    1. skills {"type": "load", "id": 1} - the scraping skill, before an in-depth read with `run_script` type "scrape"
-    2. skills {"type": "remove", "id": 1} - once the reading is done, to free the context
-  3. A `run_script` scrape loads the scraping skill itself when it opens scrape mode; remove it when you are done with it.
-  4. <domain_knowledge> is not a skill: it comes with the current tab's site and goes with it on its own, has no id, and this tool does not touch it."#, track),
+  2. Examples, with the scraping skill listed as [4]:
+    1. skills {"type": "load", "id": 4} - before an in-depth read with `run_script` type "scrape"
+    2. skills {"type": "remove", "id": 4} - once the reading is done: its text is dropped from your history and the context is free again
+  3. A loaded skill is never compressed, so offload each one as soon as its part of the work is done. It can be loaded again.
+  4. One 3D skill at a time: loading the one of another site removes the one before it.
+  5. A `run_script` scrape loads the scraping skill itself when it opens scrape mode; remove it when you are done with it.
+  6. <domain_knowledge> is not a skill: it comes with the current tab's site and goes with it on its own, has no id, and this tool does not touch it."#, track),
 
         tool("index_read", &[("id", json!({"type": "integer"}))],
              r#"A stored index back in full: the file `index` wrote in scrape mode, as one JSON text (index, time, title, pending, value).

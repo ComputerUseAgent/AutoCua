@@ -828,8 +828,8 @@ impl ControllerView {
             // screens with the same script, the index that keeps a chunk, and
             // the way out. `index_read` brings a stored index back, on the
             // page steps.
-            // A skill into <skills>, or out of it. Its `type` travels as
-            // `script_type` like run_script's (tool_calls_to_steps).
+            // A skill's text into the history, or out of it. Its `type` travels
+            // as `script_type` like run_script's (tool_calls_to_steps).
             "skills" => skills::service::run(&get("script_type"), &get("id")),
             "more" => run_script::service::more(py, sc),
             "index" => run_script::service::index(py, sc, &get("title"), &get("pending"), &get("value")),

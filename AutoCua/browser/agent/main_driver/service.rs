@@ -146,8 +146,8 @@ fn trim_history_entry(entry: &str) -> String {
 }
 
 /// <persistent_memory>: the agent's OWN live state, rebuilt fresh EVERY step:
-/// the todo, the scratchpad, then <skills> (the skills by id, loaded and
-/// removed only when the agent asks) and <domain_knowledge> (what is known
+/// the todo, the scratchpad, then <skills> (the skills by id and which are
+/// loaded; their texts stand in the history, place_skills) and <domain_knowledge> (what is known
 /// about the current tab's site, there on its own while the tab is on it),
 /// both from controller/skills, then <vault> (the login keys saved for that
 /// site, controller/vault), each left out when empty.
@@ -187,6 +187,44 @@ fn skills_blocks(py: Python<'_>, scanner: &crate::browser::connector::BrowserSca
     (crate::browser::controller::skills::service::block(), crate::browser::controller::skills::service::domain_block())
 }
 
+/// The loaded skills' texts, each once in the history, where the provider caches
+/// it (controller/skills): under the result of the call that loaded it, the newest
+/// one. Without such a call in the history (a compression or the exit of scrape
+/// mode took it along, or the mode loaded the skill itself) under the request at
+/// its top. `messages`: the system prompt and the history, before the live message.
+fn place_skills(messages: &Bound<'_, PyList>) -> PyResult<()> {
+    let mut open = crate::browser::controller::skills::service::loaded();
+    for i in (1..messages.len()).rev() {
+        if open.is_empty() {
+            return Ok(());
+        }
+        let turn = messages.get_item(i)?;
+        if turn.get_item("role")?.extract::<String>()? != "tool" {
+            continue;
+        }
+        let content: String = turn.get_item("content")?.extract()?;
+        let here = crate::browser::controller::skills::service::loaded_by(&content);
+        let (texts, rest): (Vec<_>, Vec<_>) = open.into_iter().partition(|(name, _)| here.contains(name));
+        open = rest;
+        for (_, text) in texts {
+            add_text(&turn, &text)?;
+        }
+    }
+    if messages.len() > 1 {
+        let top = messages.get_item(1)?;
+        for (_, text) in open {
+            add_text(&top, &text)?;
+        }
+    }
+    Ok(())
+}
+
+/// `text` behind what the turn says.
+fn add_text(turn: &Bound<'_, PyAny>, text: &str) -> PyResult<()> {
+    let content: String = turn.get_item("content")?.extract()?;
+    turn.set_item("content", format!("{content}\n\n{text}"))
+}
+
 /// The <vault> block of <persistent_memory> (controller/vault): the key names
 /// saved for the current tab's site, empty when there are none.
 fn vault_block(py: Python<'_>, scanner: &crate::browser::connector::BrowserScanner) -> String {
@@ -221,13 +259,14 @@ enum Flow {
 
 /// In place of <element_tree> on the steps of scrape mode
 /// (RunState::scrape_mode): where the data is and which tools this step has.
-/// The scraping skill is in <skills>, loaded as the mode opened.
+/// The scraping skill's text is in the history, loaded as the mode opened at the latest.
 fn scrape_mode_block() -> String {
     "<scrape_mode>\nYou are in scrape mode. No page was scanned this step: the records your last read \
      returned, attached to that call above, and a clean screenshot of each screen it covered (with this input, \
      top to bottom, after any screenshot of the page) are the whole input. The only tools this step are `index`, \
      `more`, `scratchpad`, `update_todo`, `skills` and `exit_scrape_mode`; there is no notes call and no page \
-     tool. The scraping skill is loaded in <skills>: follow it. Check the records against the screenshots, then, \
+     tool. The scraping skill is loaded, its text stands above in your history: follow it. Check the records \
+     against the screenshots, then, \
      in the same turn: `index` what the task needs from this chunk (title, pending, value), then `more` for the \
      next 3 screens while what the task needs goes on below, or `exit_scrape_mode` once it is met. A chunk with \
      nothing useful gets no index. The records go to `index`, never to `scratchpad`: the scratchpad takes the \
@@ -436,6 +475,25 @@ impl AgentService {
             images.get().added(am.get_item(am.len() - 1)?.cast_into::<PyString>()?, calls);
         }
         Ok(())
+    }
+
+    /// The context size that starts a compression: the one every agent has, and
+    /// on top of it the loaded skills, which no compression makes smaller. At most
+    /// 200,000, so a context of 262,000 still holds the next step. Not for a model
+    /// whose answers are capped at 10,000 tokens: its table entry (llm_provider)
+    /// keeps them that short because its context holds little more than that
+    /// size, so there the skills count like everything else.
+    fn skills_do_not_count(&self, py: Python<'_>) -> PyResult<()> {
+        let agents: i64 = py
+            .import("AutoCua.agent_native.memory_compression.controller")?
+            .getattr("COMPRESS_THRESHOLD")?
+            .extract()?;
+        let answer = self.llm_manager.get().primary_model_info.get("max_tokens").and_then(Value::as_i64);
+        let skills = match answer {
+            Some(cap) if cap <= 10_000 => 0,
+            _ => crate::browser::controller::skills::service::loaded_tokens() as i64,
+        };
+        self.compression.bind(py).setattr("_threshold", (agents + skills).min(agents.max(200_000)))
     }
 
     fn stop_set(&self, py: Python<'_>) -> PyResult<bool> {
@@ -1291,6 +1349,13 @@ impl AgentService {
                 if let Some(dir) = seeded_scrapes_dir(&tr) {
                     crate::browser::controller::run_script::service::window::resume(dir);
                 }
+                // So do the skills that were loaded at its end.
+                let mut results: Vec<String> = Vec::new();
+                for item in tr.iter() {
+                    let Ok(raw) = item.extract::<String>() else { continue };
+                    results.extend(view::decode_results(&raw).iter().filter_map(|r| r["content"].as_str().map(str::to_string)));
+                }
+                crate::browser::controller::skills::service::resume(results.iter().map(String::as_str));
                 is_resumed = true;
                 is_first_iteration = false; // continuation, not a fresh dialogue
                 // The chat's tabs as the last request left them: the first scan
@@ -1620,6 +1685,7 @@ impl AgentService {
             if settled == n_hist {
                 cut = messages.len();
             }
+            place_skills(&messages)?;
 
             let live = PyDict::new(py);
             live.set_item("role", "user")?;
@@ -1814,6 +1880,7 @@ impl AgentService {
         // mode's start. Only the steps up to `settled`: one still waiting for
         // its screenshot's text would be compressed without it.
         if !self.state.lock().map(|st| st.scrape_mode).unwrap_or(false) {
+            self.skills_do_not_count(py)?;
             let done = (am.get_slice(0, settled), tr.get_slice(0, settled), original_task);
             self.compression.bind(py).call_method1("maybe_trigger", done)?;
         }
