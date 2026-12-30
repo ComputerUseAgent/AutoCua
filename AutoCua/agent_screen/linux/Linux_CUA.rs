@@ -12,8 +12,9 @@
 //! so nothing done on it can move or take them.
 //!
 //! This file only makes the Agent screen and keeps it: its folder, the key a
-//! program needs to open on it, Xvfb itself, its wallpaper, its picture, and
-//! the list of its windows, for the scan. Not here yet: the apps on it, its
+//! program needs to open on it, Xvfb itself, its wallpaper, its picture, the
+//! list of its windows, for the scan, and the size of an app's window on it:
+//! each fills the screen (`fill_windows`). Not here yet: the apps on it, its
 //! film, and what the controller's tools do on it (the clicks, typed text,
 //! keys). Where Xvfb comes from, and the yes it is fetched after, is Python's
 //! part (agent_screen/linux/service.py). The switch_app tool, which is Rust
@@ -40,6 +41,7 @@
 //!     running()   the key file of the one that is up, or nothing
 //!     stop()      end it and take its folder away
 //! One thread of the app starts Xvfb and stays for as long as it runs (`keep`).
+//! A second one makes each app's window fill the screen (`fill_windows`).
 //! When the app ends, however it ends, Linux ends Xvfb.
 //!
 //! Light. Seen on Ubuntu 26.04 (2026-12-20), at 1920x1080:
@@ -60,7 +62,11 @@
 //!     library holds for the next one. It does not grow.
 //!   - The film (service.py) while someone watches a still screen: 4% of one
 //!     core on battery. With nobody watching, nothing runs for it.
+//!   - The fill of its windows (seen 2026-12-29): its thread sleeps until a
+//!     window opens. With three apps open it was not woken once in 20
+//!     seconds, and a window that opens and closes costs it 0.3 ms.
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -444,6 +450,9 @@ fn start_screen(xvfb: &Path, width: u32, height: u32) -> Result<Facts, String> {
         let folder = make_folder()?;
         match make(&folder, xvfb, number, width, height) {
             Ok(up) => {
+                // From here on an app's window fills it (`fill_windows`). Where that could not be
+                // set up, the screen is as good: a window then stays as its app opens it.
+                let _ = watch_windows(&up.display, &up.secret, up.layout.width, up.layout.height);
                 let facts = up.facts();
                 *screen = Some(up);
                 return Ok(facts);
@@ -763,8 +772,9 @@ fn answers(x: &mut UnixStream, count: usize) -> io::Result<Vec<Option<Vec<u8>>>>
 
 /// The windows on the Agent screen that are on show, bottom one first: the
 /// root window's children that are mapped. With no window manager on it,
-/// these are the apps' own windows, each where the app put it, and their
-/// menus and tips.
+/// these are the apps' own windows, a main one as big as the screen
+/// (`fill_windows`) and a dialog where its app put it, and their menus and
+/// tips.
 pub(crate) fn list_windows() -> Result<Vec<Window>, String> {
     let (display, secret) = match hold(&SCREEN).as_ref() {
         Some(up) if !up.program.has_ended() => (up.display.clone(), up.secret),
@@ -894,6 +904,219 @@ pub(crate) fn connect(lost: &dyn Fn(io::Error) -> String, refused: &dyn Fn(&str)
     let vendor = number(16, 2)?;
     let root = number(32 + vendor + pad(vendor) + number(21, 1)? * 8, 4)?;
     Ok((x, root as u32))
+}
+
+// ---------------------------------------------------------------- an app's window fills it
+
+// The requests that make a window fill the screen, by their numbers in X's protocol.
+const CONFIGURE_WINDOW: u8 = 12;
+const CHANGE_PROPERTY: u8 = 18;
+// The event X sends when a window comes on show (MapNotify), and the one
+// event that can be longer than 32 bytes (GenericEvent).
+const MAP_NOTIFY: u8 = 19;
+const GENERIC_EVENT: u8 = 35;
+// X's own numbers for a list of names (ATOM), and for what a window says of
+// the sizes it can have (WM_NORMAL_HINTS).
+const ATOM: u32 = 4;
+const WM_NORMAL_HINTS: u32 = 40;
+// The names the fill reads and writes. `fill_windows` gets their numbers in this order.
+const FILL_NAMES: [&[u8]; 5] = [
+    b"_NET_WM_STATE",
+    b"_NET_WM_STATE_MAXIMIZED_VERT",
+    b"_NET_WM_STATE_MAXIMIZED_HORZ",
+    b"_NET_WM_WINDOW_TYPE",
+    b"_NET_WM_WINDOW_TYPE_NORMAL",
+];
+
+/// Has each app's window fill the Agent screen from now on (see `fill_windows`): X is
+/// asked to tell of every window that comes on show, and the thread that
+/// takes it from there is started. `start_screen` does this before it gives
+/// the screen to anyone, so no window is missed.
+fn watch_windows(display: &str, secret: &[u8; 16], width: usize, height: usize) -> Result<(), String> {
+    let lost = |why: io::Error| format!("the Agent screen's windows could not be made to fill it: {why}");
+    let refused = |why: &str| format!("the Agent screen did not let its windows be made to fill it: {why}");
+    let short = || "the Agent screen's answer to the fill of its windows was cut short".to_string();
+    let (mut x, said) = open_x(display, secret, &lost, &refused)?;
+    let number = |at: usize, size: usize| -> Result<usize, String> {
+        said.get(at..at + size)
+            .map(|bytes| bytes.iter().rev().fold(0, |number, byte| number << 8 | *byte as usize))
+            .ok_or_else(short)
+    };
+    // The root window: the first of its first screen, after its picture formats (see `hand_over`).
+    let vendor = number(16, 2)?;
+    let root = number(32 + vendor + pad(vendor) + number(21, 1)? * 8, 4)? as u32;
+    // X tells this connection of what happens to the root window's children
+    // (0x800: the events wanted; 0x80000: SubstructureNotify), and each name
+    // gets its number. It only listens: every request of an app is done as
+    // the app asked, with this thread or without it.
+    let mut asks = request(CHANGE_WINDOW_ATTRIBUTES, 0, &[&root.to_le_bytes(), &0x800u32.to_le_bytes(), &0x8_0000u32.to_le_bytes()]);
+    for name in FILL_NAMES {
+        asks.extend(request(INTERN_ATOM, 0, &[&(name.len() as u16).to_le_bytes(), &[0u8, 0], name, &vec![0u8; pad(name.len())]]));
+    }
+    x.write_all(&asks).map_err(lost)?;
+    let got = answers(&mut x, FILL_NAMES.len()).map_err(lost)?;
+    let mut names = [0u32; FILL_NAMES.len()];
+    for (name, reply) in names.iter_mut().zip(&got) {
+        let bytes = reply.as_ref().and_then(|reply| reply.get(8..12)).ok_or_else(short)?;
+        *name = u32::from_le_bytes(bytes.try_into().unwrap());
+    }
+    x.set_read_timeout(None).map_err(lost)?; // the next window may be hours away
+    let (width, height) = (width as u32, height as u32);
+    let sent = 1 + FILL_NAMES.len() as u16; // the requests so far: X numbers them, and its answers say the number
+    std::thread::Builder::new()
+        .name("agent-screen-fill".to_string())
+        .spawn(move || fill_windows(x, root, width, height, names, sent))
+        .map(|_| ())
+        .map_err(|why| format!("the Agent screen's windows could not be made to fill it: {why}"))
+}
+
+/// The next thing X sends on the fill's connection: an event, an answer or an
+/// error, 32 bytes, and the rest of it when it is longer.
+fn heard(x: &mut UnixStream) -> io::Result<Vec<u8>> {
+    let mut packet = vec![0u8; 32];
+    x.read_exact(&mut packet)?;
+    if matches!(packet[0] & 0x7F, 1 | GENERIC_EVENT) {
+        let more = u32::from_le_bytes(packet[4..8].try_into().unwrap()) as usize * 4;
+        packet.resize(32 + more, 0);
+        x.read_exact(&mut packet[32..])?;
+    }
+    Ok(packet)
+}
+
+/// Sends `asks`, `count` requests that each have an answer, on the fill's
+/// connection, and gives their answers in their order: each is the one to the
+/// request of its number (`sent` counts the requests so far), or nothing where
+/// X answered with an error (the window closed in between). An error with
+/// another number is of a window that closed before it was resized: passed
+/// over. A window that comes on show meanwhile is kept in `later`.
+fn asked(x: &mut UnixStream, sent: &mut u16, later: &mut VecDeque<Vec<u8>>, asks: &[u8], count: u16) -> io::Result<Vec<Option<Vec<u8>>>> {
+    x.write_all(asks)?;
+    let mut got = Vec::with_capacity(count as usize);
+    while got.len() < count as usize {
+        let packet = heard(x)?;
+        let wanted = sent.wrapping_add(1 + got.len() as u16);
+        let about = u16::from_le_bytes([packet[2], packet[3]]);
+        match packet[0] & 0x7F {
+            0 if about == wanted => got.push(None),
+            1 if about == wanted => got.push(Some(packet)),
+            MAP_NOTIFY => later.push_back(packet),
+            _ => {}
+        }
+    }
+    *sent = sent.wrapping_add(count);
+    Ok(got)
+}
+
+/// Makes each app's window fill the Agent screen: this thread's whole job.
+///
+/// The Agent screen has no window manager, the program that on a desktop
+/// places the windows, draws their title bars and makes one as big as the
+/// screen when asked. So a window opened where its app put it and as big as
+/// the app made it, with no title bar, and nothing could change that: an
+/// app's own button for it asks a window manager. Seen: Chrome at 1459 x 942
+/// in the top left corner of the 1920 x 1080 screen, the size it had on the
+/// user's own screen, and it stayed so.
+///
+/// So each window is made as big as the screen when it comes on show, the way
+/// a window manager maximizes one: moved to the top left corner, sized to the
+/// screen, and marked as maximized (_NET_WM_STATE), which the app reads: it
+/// draws itself as it does maximized. Seen with GTK 3, GTK 4 and Chrome: each
+/// had the full size within a fifth of a second of opening, and held itself
+/// to be maximized. An app keeps that for its next start as it keeps any
+/// window size: Chrome then opens maximized on the user's own screen too.
+///
+/// Only an app's main windows. Left as they are: a menu or a tip
+/// (override-redirect), a dialog (it says the window it belongs to), a window
+/// that says it is no normal one (a splash picture, a tool box), one that
+/// says it cannot be that size (a window of one fixed size), and one that is
+/// not drawn (it only takes the mouse and keys).
+///
+/// X tells of a window that came on show because `watch_windows` asked it to.
+/// While none opens or closes and none moves, this thread sleeps in its
+/// read (seen: not woken once in 20 seconds with three apps open). A window
+/// that opens and closes costs it 0.3 ms of processor. It ends with Xvfb: the
+/// connection closes.
+fn fill_windows(mut x: UnixStream, root: u32, width: u32, height: u32, names: [u32; FILL_NAMES.len()], mut sent: u16) {
+    let [state, tall, wide, kind, normal] = names;
+    let number = |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    // A property's numbers, 32 bits each: none when it is not set, and
+    // nothing when the window has closed.
+    let numbers = |reply: &Option<Vec<u8>>| -> Option<Vec<u32>> {
+        let reply = reply.as_ref()?;
+        let count = if reply[1] == 32 { number(reply, 16) as usize } else { 0 };
+        Some(reply.get(32..32 + count * 4)?.chunks_exact(4).map(|bytes| number(bytes, 0)).collect())
+    };
+    // Windows that came on show while another one's answers were waited for.
+    let mut later: VecDeque<Vec<u8>> = VecDeque::new();
+    loop {
+        let event = match later.pop_front() {
+            Some(event) => event,
+            None => match heard(&mut x) {
+                Ok(event) => event,
+                Err(_) => return, // Xvfb has ended
+            },
+        };
+        // A window of the root's came on show, and it is no menu or tip.
+        if event[0] & 0x7F != MAP_NOTIFY || number(&event, 4) != root || event[12] != 0 {
+            continue;
+        }
+        let window = number(&event, 8).to_le_bytes();
+
+        // What it says of itself: the window it belongs to, what kind it is,
+        // the sizes it can have, and its state so far. And what X says of it:
+        // whether it is one that is drawn.
+        let property = |name: u32, words: u32| request(GET_PROPERTY, 0, &[&window, &name.to_le_bytes(), &0u32.to_le_bytes(), &0u32.to_le_bytes(), &words.to_le_bytes()]);
+        let asks = [property(WM_TRANSIENT_FOR, 1), property(kind, 1), property(WM_NORMAL_HINTS, 18), property(state, 64), request(GET_WINDOW_ATTRIBUTES, 0, &[&window])].concat();
+        let Ok(got) = asked(&mut x, &mut sent, &mut later, &asks, 5) else { return };
+        let (Some(owner), Some(kinds), Some(mut sizes), Some(mut states), Some(drawn)) = (numbers(&got[0]), numbers(&got[1]), numbers(&got[2]), numbers(&got[3]), &got[4]) else {
+            continue; // it closed in between
+        };
+        // Drawn is class 1. A window that only takes the mouse and keys (2)
+        // shows nothing: as big as the screen it would take every click.
+        if drawn.get(12) != Some(&1) {
+            continue;
+        }
+        if owner.first().is_some_and(|owner| *owner != 0) || kinds.first().is_some_and(|kind| *kind != normal) {
+            continue; // a dialog, or no normal window
+        }
+        // Its sizes: what it says of them first (16: a smallest one, 32: a
+        // largest one), its smallest at 5 and 6, its largest at 7 and 8.
+        // GTK 4 says them only when it lays the window out, a moment after it
+        // is on show (seen: 2.6 ms after, and neither before). So a window
+        // that names neither yet gets up to 50 ms to say them.
+        let mut waits = 0;
+        while sizes.first().is_none_or(|said| said & 48 == 0) && waits < 10 {
+            std::thread::sleep(Duration::from_millis(5));
+            let Ok(got) = asked(&mut x, &mut sent, &mut later, &property(WM_NORMAL_HINTS, 18), 1) else { return };
+            let Some(now) = numbers(&got[0]) else { break };
+            sizes = now;
+            waits += 1;
+        }
+        if sizes.len() >= 9 {
+            let (smallest, largest) = (sizes[0] & 16 != 0, sizes[0] & 32 != 0);
+            let (wide_enough, high_enough) = (width as i64, height as i64);
+            let size = |at: usize| sizes[at] as i32 as i64;
+            if largest && (size(7) < wide_enough || size(8) < high_enough) || smallest && (size(5) > wide_enough || size(6) > high_enough) {
+                continue; // it cannot be as big as the screen
+            }
+        }
+
+        // Its place and size (0x1F: x, y, width, height and its border, which
+        // goes), then its state: what it had, and maximized both ways. A
+        // window that closed meanwhile is answered with an error, passed over.
+        for name in [tall, wide] {
+            if !states.contains(&name) {
+                states.push(name);
+            }
+        }
+        let states: Vec<u8> = states.iter().flat_map(|name| name.to_le_bytes()).collect();
+        let mut asks = request(CONFIGURE_WINDOW, 0, &[&window, &0x1Fu16.to_le_bytes(), &[0u8, 0], &[0u8; 8], &width.to_le_bytes(), &height.to_le_bytes(), &[0u8; 4]]);
+        asks.extend(request(CHANGE_PROPERTY, 0, &[&window, &state.to_le_bytes(), &ATOM.to_le_bytes(), &[32u8, 0, 0, 0], &(states.len() as u32 / 4).to_le_bytes(), &states]));
+        if x.write_all(&asks).is_err() {
+            return;
+        }
+        sent = sent.wrapping_add(2);
+    }
 }
 
 // ---------------------------------------------------------------- what Python calls

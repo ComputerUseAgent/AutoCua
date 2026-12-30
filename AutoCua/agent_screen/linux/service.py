@@ -565,8 +565,9 @@ class AgentScreen:
         pixels. pid is the process the window is of: the one X knows it by,
         else the one it says (None when neither is known). popup is True for
         a menu or tip. owner is the window it says it belongs to, as a dialog
-        does (0: none). With no window manager on the screen, a window is
-        where its app put it, and has no frame."""
+        does (0: none). With no window manager on the screen, a window has no
+        frame. An app's main window is as big as the screen (`fill_windows` in
+        Linux_CUA.rs); a dialog is where its app put it."""
         if not self.alive():
             raise AgentScreenError("the Agent screen has ended")
         try:
