@@ -918,6 +918,13 @@ class ControllerView:
 
                 self._call_starts(place)
 
+                # The watchdog: the element a later tool of the step presses on is looked at live first, and one
+                # that is out of view or covered by then is not pressed (ControllerService.watchdog).
+                lost = self.controller_service.watchdog(action_data, place)
+                if lost:
+                    results.append(lost)
+                    return lost
+
                 if action_type == "left_click":
                     element_id = action_item.get("id")
                     clicks = action_item.get("clicks", 1)
