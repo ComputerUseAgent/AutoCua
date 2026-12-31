@@ -710,19 +710,25 @@ def _agent_screen_bring_forward(top):
             _user32.SetWindowPos(hwnd, ctypes.c_void_p(-2), 0, 0, 0, 0, keep)       # plain again
 
 
-def _agent_screen_post_click(target, x, y, clicks, right=False):
+def _agent_screen_post_click(target, x, y, clicks, right=False, hold=None):
     """The mouse messages of one, two or three left clicks at a point, POSTED to the window that takes
     them, all at once: the pointer comes there, and for each click the button goes down and up. The second
     press of a double click is the "double click" message for a window that asks for those, as Windows
     makes it from a real one: two plain clicks never became a double click on a classic control, and a
     "double click" alone is a single click to Chromium (both measured).
     A right click is the right button down and up. On its "up" the app (or Windows for it) asks the window
-    for its menu, as after a real one."""
+    for its menu, as after a real one. With `hold`, a list (ground_drag), the left button goes down and
+    stays down, and the list gets the window that took the press: the drag's moves and its "up" go there
+    (_agent_screen_drag)."""
     at = wintypes.POINT(x, y)
     _user32.ScreenToClient(target, ctypes.byref(at))            # counted from the corner of the window's inside
     word = _agent_screen_word(at.x, at.y)
     doubles = _user32.GetClassLongPtrW(target, -26) & 0x0008    # its class asks for "double click" messages
     _agent_screen_post(target, _WM_MOUSEMOVE, 0, word)
+    if hold is not None:
+        _agent_screen_post(target, _WM_LBUTTONDOWN, 1, word)
+        hold.append(target)
+        return
     if right:
         _agent_screen_post(target, _WM_RBUTTONDOWN, 2, word)  # 2: the right button is down
         _agent_screen_post(target, _WM_RBUTTONUP, 0, word)
@@ -936,10 +942,17 @@ def _agent_screen_press_at(top, x, y, right=False, within=None, twice=False, foc
         comtypes.CoUninitialize()
 
 
-def _agent_screen_click_part(top, target, part, x, y, clicks, takes, right=False):
+def _agent_screen_click_part(top, target, part, x, y, clicks, takes, right=False, hold=None):
     """The click, once the window that takes it and its part there are known. `takes` is the window its
-    mouse messages go to (_agent_screen_close_pop_ups). Gives what was done."""
+    mouse messages go to (_agent_screen_close_pop_ups). Gives what was done. With `hold` (ground_drag), a
+    drag begins there: only in the inside of a window that takes mouse messages."""
     title, on_screen = _agent_screen_title(top), _agent_screen_word(x, y)
+    # Explorer's navigation pane (the same in the Open and Save dialogs): see below.
+    pane = (_agent_screen_class(target) == "SysTreeView32"
+            and _agent_screen_class(_user32.GetAncestor(target, 1)) == "NamespaceTreeControl")
+    if hold is not None and (part != _CLIENT or pane or _agent_screen_is_winui(target)):
+        raise _NotDone(f"a drag at that place of {title} cannot be made on the Agent screen: only in a window's own "
+                       "inside, and not in a WinUI app or Explorer's folder pane")
     if (part in (_CLOSE, _MINIMIZE, _MAXIMIZE) and target != top
             and (_user32.GetWindowLongPtrW(target, -16) & 0x00C00000) != 0x00C00000):
         # A window with no title bar of its own lies over the buttons the app draws, and answers for them
@@ -997,7 +1010,7 @@ def _agent_screen_click_part(top, target, part, x, y, clicks, takes, right=False
                        "pressed on the Agent screen")
     if part != _CLIENT:
         raise _NotDone(f"there is nothing to click at that place: it is the edge of {title}")
-    if _agent_screen_class(target) == "SysTreeView32" and _agent_screen_class(_user32.GetAncestor(target, 1)) == "NamespaceTreeControl":
+    if pane:
         # Explorer's navigation pane (the same in the Open and Save dialogs): Explorer picks the folder to open
         # by the click's point read as a place on the SCREEN, and a posted click carries the point inside the
         # window, so a folder 193 px higher opened (Downloads opened Gallery, measured); a right click's menu
@@ -1025,13 +1038,16 @@ def _agent_screen_click_part(top, target, part, x, y, clicks, takes, right=False
         raise _NotDone(f"{title} takes no click at that place")
     if answer != 3:                                 # 3: "do not make me active"
         _agent_screen_bring_forward(top)
-    _agent_screen_post_click(takes, x, y, clicks, right)
+    _agent_screen_post_click(takes, x, y, clicks, right, hold)
+    if hold is not None:
+        return "pressed"
     return "right click" if right else ("clicked", "double click", "triple click")[clicks - 1]
 
 
-def _agent_screen_click(x, y, clicks=1, right=False):
+def _agent_screen_click(x, y, clicks=1, right=False, hold=None):
     """One, two or three left clicks at a point of the second desktop, on what is there now. It runs on a
-    thread that has joined that desktop (_on_second_desktop). Gives what was done, in a few words.
+    thread that has joined that desktop (_on_second_desktop). Gives what was done, in a few words. With
+    `hold`, a list, the left button is pressed there and held: a drag begins (_agent_screen_drag).
 
     The window is found as for a real click: the top one at the point, and inside it the window that takes
     it (_agent_screen_window_at). Told in words (_NotDone), with nothing clicked: a window that waits for its dialog
@@ -1041,6 +1057,8 @@ def _agent_screen_click(x, y, clicks=1, right=False):
         if not _agent_screen_holds(top, x, y) or _agent_screen_click_through(top):
             continue
         if _agent_screen_class(top) == _MENU_CLASS:
+            if hold is not None:
+                raise _NotDone("that is an open menu: it takes a click on its item, not a drag")
             if right:
                 raise _NotDone("that is an open menu: a right click on it does nothing. Use left_click on its item")
             return _agent_screen_click_menu_item(top, x, y)
@@ -1061,8 +1079,42 @@ def _agent_screen_click(x, y, clicks=1, right=False):
         if target == top:
             part = _agent_screen_title_bar_part(top, x, y, part)
         takes = _agent_screen_close_pop_ups(target)
-        return _agent_screen_click_part(top, target, part, x, y, clicks, takes, right)
+        return _agent_screen_click_part(top, target, part, x, y, clicks, takes, right, hold)
     raise _NotDone("there is no window at that place")
+
+
+_DRAG_MOVES = 20        # the moves of a drag between its press and its "up": about one a picture of the screen
+
+
+def _agent_screen_drag(x, y, to_x, to_y, along):
+    """ground_drag on the second desktop: the left button goes down at one point, moves to another and is
+    let go there, by the mouse messages a real drag ends up as, POSTED. The press is made in the window
+    found as for a click (_agent_screen_click with `hold`). The moves and the "up" go to the window that
+    took the press, wherever they are, as Windows sends a held mouse's to that window. `along(to_x, to_y)`
+    sends the agent's mouse in the live view on to the second point and gives the seconds it takes: the
+    moves are spread over them, the last one at the point itself. Once the button is down its "up" always
+    follows, after a failure too. Gives what was done."""
+    held = []
+    _agent_screen_click(x, y, hold=held)
+    if not held:
+        raise _NotDone("the press of the drag was not made")
+    target = held[0]
+
+    def word(part):                                 # the point that share of the way, as a mouse message carries it
+        at = wintypes.POINT(round(x + (to_x - x) * part), round(y + (to_y - y) * part))
+        _user32.ScreenToClient(target, ctypes.byref(at))
+        return _agent_screen_word(at.x, at.y)
+
+    last = word(0)
+    try:
+        seconds = along(to_x, to_y)
+        for move in range(1, _DRAG_MOVES + 1):
+            time.sleep(seconds / _DRAG_MOVES)
+            last = word(move / _DRAG_MOVES)
+            _agent_screen_post(target, _WM_MOUSEMOVE, 1, last)      # 1: the left button is down
+    finally:
+        _user32.PostMessageW(target, _WM_LBUTTONUP, 0, last)        # a press alone leaves the button held down
+    return "dragged"
 
 
 # ---------------------------------------------------------------------------
@@ -1862,6 +1914,63 @@ def _agent_screen_push_app(hwnd, stop_event=None):
         screen.parked_take_back(hwnd)
 
 
+# ---- The watchdog: a port of the Mac's (watchdog in mac/controller/view.py). The tools of a step run one after
+# another, and one can move the element the next one presses on (a part of the page opens, the page scrolls), or
+# leave something on top of it (a list that opens). So before a later tool of a step presses on an element, the
+# element is looked at live, through UI Automation: ControllerService.watchdog, below.
+
+_WATCHED = ("left_click", "right_click", "input")       # the tools that press on an element, by its id
+# The tools after which a later one of the same step is looked at: they work on the screen, run a command, or wait.
+_MOVES_THE_SCREEN = ("left_click", "right_click", "input", "typewrite", "hotkey", "scroll", "ground_click",
+                     "ground_drag", "switch_app", "shell", "wait")
+_LOOK_UP = 30           # what holds the thing at a point is asked that far up at most
+
+
+def _box(rect):
+    """A rectangle of any kind as (left, top, right, bottom)."""
+    return (rect.left, rect.top, rect.right, rect.bottom)
+
+
+def frame_now(element):
+    """The box of a scanned element now, as (left, top, right, bottom). None when it is gone, or has no size."""
+    try:
+        box = _box(element.rectangle())
+    except Exception:
+        return None
+    return box if box[2] > box[0] and box[3] > box[1] else None
+
+
+def _runtime_id(element):
+    """UI Automation's runtime id of a scanned element (pywinauto's wrapper, of either scan): what tells it
+    from every other one. None when it gives none."""
+    try:
+        raw = getattr(element.element_info, "element", None)
+        if raw is None:                             # of the Win32 scan: it is a window
+            from pywinauto.uia_defines import IUIA
+            raw = IUIA().iuia.ElementFromHandle(element.handle)
+        return tuple(raw.GetRuntimeId() or ()) or None
+    except Exception:
+        return None
+
+
+def _named_at(uia, api, cache, x, y, until=None):
+    """What UI Automation names as the thing at the point (x, y) of the screen, and what holds it, the innermost
+    first: (runtime id, box, kind, name) of each, up to the one with the runtime id `until`. Nothing when
+    nothing answers there."""
+    named = []
+    try:
+        element, walker = uia.ElementFromPointBuildCache(api.tagPOINT(int(x), int(y)), cache), uia.RawViewWalker
+        while element and len(named) < _LOOK_UP:
+            named.append((tuple(element.GetRuntimeId() or ()), _box(element.CachedBoundingRectangle),
+                          element.CachedControlType, element.CachedName or ""))
+            if named[-1][0] == until:
+                break
+            element = walker.GetParentElementBuildCache(element, cache)
+    except Exception:           # it went away while it was asked
+        pass
+    return named
+
+
 class ControllerService:
     def __init__(self, stop_event=None):
         """Initialize the Controller Service"""
@@ -1872,6 +1981,7 @@ class ControllerService:
         # desktop of its own (agent_screen/windows), the tools below act there,
         # and the user's keys and buttons are never touched.
         self.agent_screen = False
+        self._step, self._takes = None, {}      # the watchdog's: the step it looks at, and what it noted before it
 
     def release_all_inputs(self):
         """Emergency release all hardware inputs (keyboard + mouse) via both Interception and pyautogui.
@@ -2188,6 +2298,159 @@ class ControllerService:
         self.application_name = application_name
         logger.info(f"Controller received {len(self.elements_mapping)} elements for '{application_name}'")
         
+    # ---- The watchdog (the note above the class): watchdog is called before every tool of a step.
+
+    def watchdog(self, actions, place):
+        """The tools of a step run one after another. One before `actions[place]` can have moved the element
+        that this one presses on (a part of the page opened, the page scrolled), or left something on top of it
+        (a list that is open now). So right before a later tool of a step presses on an element, the element is
+        looked at live, through UI Automation, until a press lands on it:
+          - it stands, or moves so slowly that the press stays on it;
+          - it is what UI Automation names at the place of the press, or it holds that. What took a press there
+            before the step began (_note_places) will do after 0.6 s: a link laid over it stays, a list that
+            closes is gone by then. Where nothing was named, it goes after 0.3 s.
+        After 1 s nothing more is waited for. Only left_click, right_click and input press on an element: a
+        key, typed text, a scroll and the two ground tools are not looked at, and neither is the first tool of
+        a step: the scan is fresh then.
+
+        Gives None, or the result of a tool that is not to run: its element is out of view or covered by now,
+        and a press would land on something else. So is one that is gone (the Mac's own tools see to that one
+        themselves; click here would press where it was not). When the look itself cannot be made, the tool
+        runs as before."""
+        kinds = [action.get("type") for action in actions]
+        looked_at = [self._watched(action) if any(kind in _MOVES_THE_SCREEN for kind in kinds[:n]) else None
+                     for n, action in enumerate(actions)]
+        if actions is not self._step:           # the first tool of the step: nothing ran before it
+            self._step, self._takes = actions, {}
+            later = [found for found in looked_at[place + 1:] if found]
+            if later:
+                self._look(lambda ask: self._note_places(ask, later))
+            return None
+        if not looked_at[place]:
+            return None
+        return self._look(lambda ask: self._watch(ask, *looked_at[place], kinds[place]))
+
+    def _watched(self, action):
+        """What a tool call presses on by its id, for the watchdog: (the id, what the scan holds of the
+        element, True when the press goes to the middle of it: input's on your screen). None for a tool that
+        presses on no element, and for an element that is not looked at: one with no object on your screen
+        (it is clicked at its place of the scan), one the scan found hidden (the tool says so itself), and one
+        of a Store app kept off the user's screen (it is pressed in that app, _agent_screen_parked_click)."""
+        info = self.elements_mapping.get(str(action.get("id"))) if action.get("type") in _WATCHED else None
+        if not info or info.get('rect') is None or info.get("parked") or info.get('visibility') == 'hidden' or (
+                info.get('element') is None and not self.agent_screen):
+            return None
+        return str(action.get("id")), info, action.get("type") == "input" and not self.agent_screen
+
+    def _look(self, work):
+        """work(ask) with UI Automation ready, where ask(x, y, until) is _named_at; what it gives. On the Agent
+        screen it runs on a thread that has joined the second desktop. None when the look cannot be made."""
+        def ready(uia, api):
+            cache = uia.CreateCacheRequest()
+            for read_too in (30001, 30003, 30005):      # box, kind, name
+                cache.AddProperty(read_too)
+            cache.TreeFilter = uia.RawViewCondition
+            return work(lambda x, y, until=None: _named_at(uia, api, cache, x, y, until))
+
+        try:
+            if self.agent_screen:
+                return _on_second_desktop(lambda: _agent_screen_parked_uia(ready))
+            from pywinauto.uia_defines import IUIA
+            return ready(IUIA().iuia, IUIA().UIA_dll)
+        except Exception as e:
+            logger.warning(f"watchdog: the look could not be made ({e})")
+            return None
+
+    def _look_at(self, ask, info, middle, own=None, inside=None):
+        """One look at an element of the scan: its box now (None: it is gone), what UI Automation names at the
+        point a press on it goes to, with what holds that (_named_at), and, kept from one look to the next,
+        `own`, its runtime id, and `inside`, where in its box the press goes.
+        On your screen the element itself is asked where it is, and the press goes where its tool puts it: the
+        middle of its box for input (`middle`), else the point click finds in it. An element of the Agent
+        screen holds no object: it is pressed at the middle of its box of the scan, and it is what is named
+        there, or what holds that, with its kind, its name and a box that holds that one."""
+        element, rect = info.get('element'), _box(info['rect'])
+        if element is None:
+            x, y = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
+            named = ask(x, y, own)
+            if own is None:
+                from ..tree.element import _AGENT_SCREEN_KINDS
+                own = next((rid for rid, box, kind, name in named
+                            if rid and name == info.get('name') and _AGENT_SCREEN_KINDS.get(kind, "Other") == info.get('type')
+                            and box[0] <= rect[0] + 2 and box[1] <= rect[1] + 2
+                            and box[2] >= rect[2] - 2 and box[3] >= rect[3] - 2), None)
+            return next((box for rid, box, _, _ in named if rid == own), rect), named, own, inside
+        at = frame_now(element)
+        if at is None:
+            return None, [], own, inside
+        own = own or _runtime_id(element)
+        if inside is None and not middle:
+            x, y = self._get_click_coords_for_element(info)
+            inside = (x - rect[0], y - rect[1])
+        dx, dy = inside or ((at[2] - at[0]) // 2, (at[3] - at[1]) // 2)
+        return at, ask(at[0] + max(0, min(dx, at[2] - at[0] - 1)),
+                       at[1] + max(0, min(dy, at[3] - at[1] - 1)), own), own, inside
+
+    def _note_places(self, ask, later):
+        """Before the first tool of a step: what takes a press at the place of each element that a later one
+        presses on, for the watchdog to look for there later: the element, when it is named there, else what
+        is named in its place (a link laid over it, the page). 0.3 s at most. Chrome, Edge and Electron apps
+        can answer from the boxes alone first: when it is not the element that is named, it is asked again two
+        frames later, twice at most."""
+        late = time.monotonic() + 0.3
+        for i, info, middle in later:
+            own = inside = None
+            for rest in (0.0, 0.03, 0.03) if (i, middle) not in self._takes else ():
+                if time.monotonic() > late:
+                    break
+                time.sleep(rest)
+                at, named, own, inside = self._look_at(ask, info, middle, own, inside)
+                if at is None:
+                    break
+                there = own is not None and any(rid == own for rid, *_ in named)
+                self._takes[(i, middle)] = (own if there else (named[0][0] or None) if named else None, own, inside)
+                if there:
+                    break
+
+    def _watch(self, ask, i, info, middle, action):
+        """The look of the watchdog at one element, right before the tool `action` presses on it. Gives None,
+        or the result of a tool that is not to run (watchdog)."""
+        takes, own, inside = self._takes.get((i, middle), (None, None, None))
+        began, seen, since, there, still = time.monotonic(), None, 0.0, False, False
+        while not (self.stop_event and self.stop_event.is_set()):
+            at, named, own, inside = self._look_at(ask, info, middle, own, inside)
+            now = time.monotonic()
+            if at and own is None and info.get('element') is not None:
+                return None                     # it cannot be told from the others: the tool runs as before
+            there = bool(at) and own is not None and any(rid == own for rid, *_ in named)
+            still = bool(at) and not there and (
+                takes is None or (takes != own and any(rid == takes for rid, *_ in named)))
+            near = min(10, (at[2] - at[0]) / 4, (at[3] - at[1]) / 4) if at else 0
+            if not at or seen is None or max(abs(at[0] - seen[0]), abs(at[1] - seen[1])) > near:
+                seen, since = at, now
+            elif now - since >= 0.03 and (there or (still and now - began >= (0.3 if takes is None else 0.6))):
+                break
+            if now - began > 1.0:
+                there = there or still or (bool(at) and self._nothing_new_over(info, at, named))
+                break
+            time.sleep(0.005)
+        if self.stop_event and self.stop_event.is_set():
+            self.release_all_inputs()
+            return {"status": "stopped", "action": "stop", "message": "Stopped by user"}
+        if not (there or still):
+            return {"status": "error", "action": action, "index": i,
+                    "message": f"Element {i} is not in view any more: the tools before it scrolled it away or "
+                               "covered it. Nothing was done on it. Scroll to make it visible first."}
+        return None
+
+    def _nothing_new_over(self, info, at, named):
+        """True when the element stands where the scan had it, and what takes a press on it there was on the
+        screen at the scan too (it has the box of another element of the scan), or is not named: no tool of
+        this step covered it."""
+        boxes = {_box(other['rect']) for other in self.elements_mapping.values()
+                 if other is not info and other.get('rect') is not None}
+        return not named or (at == _box(info['rect']) and named[0][1] in boxes)
+
     def click(self, index):
         """
         Click on element by index using pywinauto's native click (live coordinates)
@@ -2995,6 +3258,107 @@ class ControllerService:
                 "action": "drag",
                 "message": str(e)
             }
+
+    # ---- The two tools for what has no element: ground_click and ground_drag. A point of the screenshot is
+    # clicked or dragged as it is: no element is looked up, so nothing of one is checked or followed.
+
+    def _ground_point(self, x, y):
+        """A point of the screenshot, given from 0 to 1000 across it whatever its size in pixels, as the
+        pixel of the screen it shows: of the Agent screen's own picture there, else of the primary screen,
+        which the scan's picture is of. ValueError, in words for the model, for what is no such point."""
+        try:
+            x, y = float(x), float(y)
+        except (TypeError, ValueError):
+            raise ValueError(f"A point is two numbers from 0 to 1000, got ({x}, {y})")
+        if not (0 <= x <= 1000 and 0 <= y <= 1000):
+            raise ValueError(f"A point goes from 0 to 1000 across the screenshot, whatever its size in pixels, got "
+                             f"({x:g}, {y:g}): divide a pixel by the picture's width (or height) and multiply by 1000")
+        if self.agent_screen:
+            from ...agent_screen.windows.service import agent_screen
+            place = agent_screen().screen
+            left, top, wide, high = place["x0"], place["y0"], place["width"], place["height"]
+        else:
+            left, top, wide, high = 0, 0, win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1)
+        # 1000 is the last point of the screen, not the one past it
+        return left + min(round(x * wide / 1000), wide - 1), top + min(round(y * high / 1000), high - 1)
+
+    def ground_click(self, x, y, button="left", clicks=1):
+        """ground_click: a click at a point of the screenshot, for what has no element: the left button one
+        to three times, or the right one once. The point goes from 0 to 1000 (_ground_point). On the user's
+        screen it is the click at a point that an element without an object gets (click, double_click,
+        triple_click, right_click), with the real mouse; on the Agent screen it goes to the window there as
+        messages (_ground_on_agent_screen). To write there, the agent uses typewrite right after."""
+        said = {"action": "ground_click", "x": x, "y": y}
+        try:
+            at_x, at_y = self._ground_point(x, y)
+            right = str(button).strip().lower() == "right"
+            clicks = 1 if right else max(1, min(int(clicks or 1), 3))
+            if self.agent_screen:
+                did = self._ground_on_agent_screen(at_x, at_y, clicks, right)
+                if did is None:
+                    return {"status": "stopped", **said, "message": "Stopped by user"}
+            else:
+                self._move_mouse_smoothly(at_x, at_y)
+                time.sleep(0.05)
+                if right:
+                    pyautogui.rightClick(at_x, at_y)
+                else:
+                    pyautogui.click(at_x, at_y, clicks=clicks, interval=0.05)
+                did = "clicked"
+            logger.info(f"ground_click at ({at_x}, {at_y}): {did}")
+            time.sleep(1.0)     # the same rest as after an element's click: what it set off has shown by the next look
+            return {"status": "success", **said, "button": "right" if right else "left", "clicks": clicks}
+        except Exception as e:
+            return {"status": "error", **said, "message": str(e)}
+
+    def ground_drag(self, from_x, from_y, to_x, to_y):
+        """ground_drag: the left button held down at one point of the screenshot, moved to another and let
+        go there. Both points go from 0 to 1000 (_ground_point). On the user's screen it is the real
+        mouse's drag (drag); on the Agent screen the drag goes to the window at the first point as messages
+        (_ground_on_agent_screen)."""
+        said = {"action": "ground_drag", "from_x": from_x, "from_y": from_y, "to_x": to_x, "to_y": to_y}
+        try:
+            start, end = self._ground_point(from_x, from_y), self._ground_point(to_x, to_y)
+            if self.agent_screen:
+                if self._ground_on_agent_screen(*start, to=end) is None:
+                    return {"status": "stopped", **said, "message": "Stopped by user"}
+            else:
+                result = self.drag(*start, *end)
+                if result.get("status") != "success":
+                    raise RuntimeError(result.get("message"))
+            logger.info(f"ground_drag from {start} to {end}")
+            time.sleep(1.0)     # as after a click: what the drag set off has shown by the next look
+            return {"status": "success", **said}
+        except Exception as e:
+            return {"status": "error", **said, "message": str(e)}
+
+    def _ground_on_agent_screen(self, x, y, clicks=1, right=False, to=None):
+        """Agent screen: ground_click's click at a point of the second desktop, or, with `to` (a second
+        point), ground_drag's drag to it. Done as an element's click there (_click_on_agent_screen): the
+        agent's mouse in the live view travels to the point and presses, and the click goes out while it is
+        down, as messages to the window there (_agent_screen_click). For a drag the mouse then goes on to
+        the second point with its press held, while the moves go out (_agent_screen_drag). The user's mouse
+        is not used and its pointer does not move. A Store app kept off the user's screen is pressed its own
+        way (_agent_screen_parked_click), and takes no drag. Gives what was done; None after a Stop, with
+        nothing sent."""
+        from ...agent_screen.windows.service import agent_screen, parked_front
+        second_desktop = agent_screen()
+        pressed = time.monotonic() + second_desktop.mouse_to(x, y)
+        try:
+            while time.monotonic() < pressed:
+                if self.stop_event and self.stop_event.is_set():
+                    return None
+                time.sleep(0.02)
+            parked = parked_front()
+            if to is None:
+                return (_agent_screen_parked_click(parked, x, y, clicks, right) if parked
+                        else _on_second_desktop(lambda: _agent_screen_click(x, y, clicks, right)))
+            if parked:
+                raise _NotDone(f"a drag cannot be made in {_agent_screen_title(parked)} on the Agent screen: it is a "
+                               "Store app there, which is pressed, not dragged")
+            return _on_second_desktop(lambda: _agent_screen_drag(x, y, *to, second_desktop.mouse_drag_to))
+        finally:
+            second_desktop.mouse_up()    # after a failure or a Stop too, or the arrow stays down
 
     # ---- Agent screen: what these tools do on the second desktop.
     # The Agent screen itself (agent_screen/windows/service.py) only makes that desktop. The clicks and the

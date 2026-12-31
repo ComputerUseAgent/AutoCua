@@ -117,7 +117,12 @@ const loadModels = async () => {
     localStorage.setItem("models", JSON.stringify(r.result));
     // Until a pick is made here, the panel follows the app's.
     if (!localStorage.getItem("pick") && r.result.current?.provider) pick = r.result.current;
-    if (pick) pick = { ...pick, model: paired(providers.find((x) => x.id === pick.provider), pick.model) };
+    if (pick) {
+      const p = providers.find((x) => x.id === pick.provider);
+      pick = { ...pick, model: paired(p, pick.model) };
+      // GitHub Copilot's list is what this account has: a model it has no more is no pick.
+      if (p?.id === "copilot" && p.ready && !p.models.some((m) => m.id === pick.model)) pick.model = null;
+    }
   }
   label();
   return { ...r, changed };
@@ -130,7 +135,7 @@ const row = (text, { on, add, bin, dot, title } = {}) => {
   const b = Object.assign(document.createElement("button"), { type: "button", className: "item" + (on ? " on" : ""), title: title || "" });
   b.append(Object.assign(document.createElement("span"), { textContent: text }));
   if (dot) b.append(Object.assign(document.createElement("span"), { className: `dot ${dot}` }));
-  if (add) b.append(Object.assign(document.createElement("span"), { className: "add", textContent: "Insert key" }));
+  if (add) b.append(Object.assign(document.createElement("span"), { className: "add", textContent: add }));
   if (bin) b.append(binOf("Delete the key"));
   return b;
 };
@@ -252,6 +257,14 @@ const keyBox = (b, p, half) => {
   });
 };
 
+// A line of text under a row of the menu.
+const noteUnder = (b, text) => {
+  let n = b.nextElementSibling;
+  if (!n || !n.classList.contains("note")) b.after((n = line("")));
+  n.textContent = text;
+  n.scrollIntoView({ block: "nearest" });
+};
+
 // The bin: the app takes that provider's key out of its .env, as the bin in its
 // Settings does, or, of Google's two halves, what `half` has saved. The menu stays open,
 // the row with Insert key again.
@@ -259,24 +272,20 @@ const dropKey = async (b, p, half) => {
   b.disabled = true;
   const r = await ask({ type: "key", provider: p.id, delete: true, vertex: half === "vertex" ? {} : null });
   b.disabled = false;
-  if (!r.ok) {
-    let n = b.nextElementSibling;
-    if (!n || !n.classList.contains("note")) b.after((n = line("")));
-    n.textContent = `Not deleted: ${r.error}`;
-    return;
-  }
+  if (!r.ok) return noteUnder(b, `Not deleted: ${r.error}`);
   await loadModels();
   const menu = $("provider-menu");
   if (!menu.hidden && !menu.querySelector(".edit")) fillProviders(menu);
 };
 
 // Every provider: one with no key saved has Insert key, one with a key a bin; Google has
-// its two halves.
+// its two halves. One with a `problem` (GitHub Copilot, not signed in) has Set up, which
+// says what to do.
 const fillProviders = (menu) => menu.replaceChildren(...providers.map((p) => {
   const two = "vertex" in p;
   const b = row(p.name, {
     on: p.id === pick?.provider,
-    add: !two && !p.ready,
+    add: two || p.ready ? "" : p.problem ? "Set up" : "Insert key",
     bin: !two && !!p.has_key,
     dot: p.id === "ollama" ? (p.online ? "online" : "offline") : "",
     title: p.id === "ollama" ? (p.online ? "Ollama is online" : "Ollama is offline") : "",
@@ -287,6 +296,7 @@ const fillProviders = (menu) => menu.replaceChildren(...providers.map((p) => {
     if (e.target.closest(".bin")) dropKey(b, p, half);
     else if (half) keyBox(b, p, half);
     else if (p.ready) choose(p);
+    else if (p.problem) noteUnder(b, p.problem);
     else keyBox(b, p, two ? "api" : undefined);
   });
   return b;
@@ -296,7 +306,7 @@ const fillProviders = (menu) => menu.replaceChildren(...providers.map((p) => {
 const fillModels = (menu) => {
   const p = providers.find((x) => x.id === pick?.provider);
   if (!p) return menu.replaceChildren(line("Pick an AI provider first."));
-  if (!p.models.length) return menu.replaceChildren(line("No models."));
+  if (!p.models.length) return menu.replaceChildren(line(p.problem || "No models."));
   // Google's: those whose half is saved, while one is.
   const can = p.models.filter((m) => m.ready !== false);
   menu.replaceChildren(...(can.length ? can : p.models).map((m) => {
@@ -1384,7 +1394,8 @@ const send = (value, html, typed = html == null) => {
   if (run) return; // the box is locked while a task runs
   const chosen = providers.find((x) => x.id === pick?.provider);
   if (chosen && !chosen.ready) {
-    note(`Insert the ${chosen.name} key first.`);
+    note(chosen.problem || `Insert the ${chosen.name} key first.`);
+    if (chosen.problem) loadModels(); // it may be fine by now: then the next Send goes out
     return;
   }
   if (pick?.provider && !pick.model) {

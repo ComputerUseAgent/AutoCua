@@ -8,10 +8,10 @@ This is additional domain knowledge to work efficiently (use it wisely).
 2. Data Insertion Strategy
     2.1. Always prefer inserting data row by row.
     2.2. You can insert a value using typewrite, move to the right using the 'Tab', and then jump to the next row's initial 'A' column by sending 'Enter'.
-3. Using OCR_TEXT for Editing
-    3.1. OCR_TEXT of the text inside the canvas will be provided to you. Use this primarily when you need to edit a specific existing value.
-    3.2. You can edit a cell by identifying its element ID, performing a triple-click, and then using typewrite. This will override the existing text.
-    3.3. OCR_TEXT is highly useful for pinpointing existing values to edit, or for copying the entire dataset at once (e.g., using 'Ctrl + A' if needed).
+3. Editing an Existing Value
+    3.1. The text inside the canvas has no element ID. To edit a specific existing value, read its cell in the image (column letter and row number) and bring the focus there as in 1.2, with that cell in place of A1.
+    3.2. Then use typewrite. This will override the existing text.
+    3.3. To copy the entire dataset at once, use 'Ctrl + A'.
 4. Overriding an Entire Row
     4.1. First, navigate to the precise row (e.g., cell Ax) by visually locating the edit box, entering the target cell number, and sending 'Enter'.
     4.2. Use the shortcut 'Ctrl + End' to automatically select the whole row pared with typewrite + tab to insert the new values and override the selected row .
