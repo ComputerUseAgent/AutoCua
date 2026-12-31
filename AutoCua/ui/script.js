@@ -48,7 +48,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // ============================================
     let selectedProvider = null;
     let selectedModel = null;
-    let providersData = [];   // [{ id, name, models: [{ id, display_name }] }]
+    let providersData = [];   // [{ id, name, models: [{ id, display_name }], problem? }] (problem: why it has no models)
 
     // Query the chat input on demand (it's declared later in this closure).
     const getChatInput = () => document.querySelector('.chat-input');
@@ -205,8 +205,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         selectedModel = null;
                         if (providerDropdown) providerDropdown.setPlaceholder('Select a provider…');
                         refreshChatDropdown();
-                        gateInput(false, 'Add the API key in Settings first...');
-                        if (window.showToast) window.showToast('Add the ' + (known.name || sel.provider) + ' API key in Settings');
+                        gateInput(false, known.problem ? 'Select a model in Settings to start...' : 'Add the API key in Settings first...');
+                        if (window.showToast) window.showToast(known.problem ? 'Set up ' + known.name + ' in Settings' : 'Add the ' + (known.name || sel.provider) + ' API key in Settings');
                         return;
                     }
                     selectedProvider = sel.provider;
@@ -219,7 +219,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 };
 
                 if (status[sel.provider]) {
-                    finalize(true);
+                    finalize(!known.problem);
                 } else if (sel.provider === 'google') {
                     // Google can also be enabled via Vertex (no direct API key).
                     fetch('/api/vertex/status').then(r => r.json())
@@ -305,9 +305,18 @@ document.addEventListener('DOMContentLoaded', () => {
                     opt.addEventListener('click', (e) => {
                         e.stopPropagation();
                         // A disabled option (no key) can't be selected — toast the disclaimer
-                        // and keep the menu open so the rest stay visible.
+                        // and keep the menu open so the rest stay visible. One with a note
+                        // (what to set up) opens it under its row: a toast is under Settings,
+                        // and cuts a text this long.
                         if (it.disabled) {
-                            if (window.showToast && it.disabledMsg) window.showToast(it.disabledMsg);
+                            if (it.note) {
+                                if (opt.nextElementSibling && opt.nextElementSibling.classList.contains('model-dropdown-empty')) return;
+                                const note = document.createElement('div');
+                                note.className = 'model-dropdown-empty';
+                                note.textContent = it.note;
+                                opt.after(note);
+                                note.scrollIntoView({ block: 'nearest' });
+                            } else if (window.showToast && it.disabledMsg) window.showToast(it.disabledMsg);
                             return;
                         }
                         api.select(it.value);
@@ -356,9 +365,10 @@ document.addEventListener('DOMContentLoaded', () => {
         providerDropdown.setItems(providersData.map(p => ({
             value: p.id,
             label: p.name,
-            disabled: !apiKeys[p.id],
-            hint: 'API key needed',
+            disabled: !apiKeys[p.id] || !!p.problem,
+            hint: p.problem ? 'Setup needed' : 'API key needed',
             disabledMsg: 'Add the ' + p.name + ' API key in Settings first',
+            note: p.problem,
         })));
         if (selectedProvider) providerDropdown.select(selectedProvider);
         else providerDropdown.setPlaceholder(providersData.length ? 'Select a provider…' : 'No providers found');
@@ -379,6 +389,20 @@ document.addEventListener('DOMContentLoaded', () => {
                 populateProviderSelect();
                 restoreSelection();
             });
+    };
+
+    // Settings opens: a provider with a problem (GitHub Copilot, not signed in)
+    // may be fine by now, so the list is asked for again.
+    const reloadProblemProviders = () => {
+        if (!providersData.some(p => p.problem)) return;
+        fetch('/api/providers')
+            .then(res => res.json())
+            .then(providers => {
+                if (!Array.isArray(providers) || !providers.length) return;
+                providersData = providers;
+                populateProviderSelect();
+            })
+            .catch(() => { /* the list stays as it is */ });
     };
 
     // The settings button now lives in the left bar footer (settings/ component),
@@ -692,6 +716,7 @@ document.addEventListener('DOMContentLoaded', () => {
             loadKeyStatus();
             loadOllamaStatus();
             populateProviderSelect();
+            reloadProblemProviders();
             loadRemoteStatus();
             settingsOverlay.classList.add('active');
             document.body.classList.add('settings-open');  // hides the chat text box

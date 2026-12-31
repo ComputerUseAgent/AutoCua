@@ -921,6 +921,16 @@ def get_llm_providers():
             inco_models = importlib.import_module(f"{base}.inco.view").MODEL_MAPPINGS
         except ModuleNotFoundError:
             inco_models = None
+        # GitHub Copilot lists the models this person's account has: its
+        # listed_models asks GitHub's own program, and with none it says why.
+        # The pickers then show that (`problem`) and nothing to pick.
+        copilot_problem = None
+        try:
+            copilot_models = importlib.import_module(f"{base}.copilot.view").listed_models()
+        except ModuleNotFoundError:
+            copilot_models = None
+        except Exception as e:
+            copilot_models, copilot_problem = {}, str(e).split('\n')[0]
         # Ollama lists the models pulled on this machine (listed_models asks
         # it), so any failure there, not only a missing module, must drop
         # just this provider.
@@ -956,6 +966,9 @@ def get_llm_providers():
             providers.append({'id': 'hcompany', 'name': 'hcompany', 'models': format_models(hcompany_models)})
         if inco_models:
             providers.append({'id': 'inco', 'name': 'inco', 'models': format_models(inco_models)})
+        if copilot_models is not None:
+            providers.append({'id': 'copilot', 'name': 'copilot', 'models': format_models(copilot_models),
+                              'problem': copilot_problem})
         if ollama_models:
             providers.append({'id': 'ollama', 'name': 'ollama', 'models': format_models(ollama_models)})
         # The Thinking button's levels for each model, lowest first
@@ -990,10 +1003,11 @@ PROVIDER_KEY_MAP = {
     'inco': 'INCO_API_KEY',
 }
 
-# Providers that run without a key (a model on this machine), so the app
-# offers them with none saved. Not in PROVIDER_KEY_MAP, whose values are the
-# key names written to the .env and shown as key rows in Settings.
-KEYLESS_PROVIDERS = ('ollama',)
+# Providers that run without a key (a model on this machine, or GitHub
+# Copilot, where GitHub's own program is signed in), so the app offers them
+# with none saved. Not in PROVIDER_KEY_MAP, whose values are the key names
+# written to the .env and shown as key rows in Settings.
+KEYLESS_PROVIDERS = ('ollama', 'copilot')
 
 # Extra keys stored in the same .env
 EXTRA_KEYS = ['VERTEX_PROJECT_ID', 'VERTEX_LOCATION']
@@ -1863,8 +1877,9 @@ def get_keys_status():
         status = {}
         for provider_id, env_name in key_names().items():
             status[provider_id] = bool(keys.get(env_name, ''))
-        # Nothing to set up, so always usable; a stopped Ollama is reported
-        # by the run itself, with what to do.
+        # No key to save, so always usable here; a stopped Ollama is reported
+        # by the run itself, with what to do, and a GitHub Copilot that is not
+        # signed in comes with its `problem` (get_llm_providers).
         for provider_id in KEYLESS_PROVIDERS:
             status[provider_id] = True
         return jsonify(status)
@@ -3369,7 +3384,10 @@ def _serve_extension_chats() -> None:
             for req in idle_bridge_requests():
                 kind = req.get("type")
                 if kind == "models":
-                    idle_bridge_answer(req.get("id"), result=_extension_models())
+                    # On a thread: GitHub Copilot's list can take seconds, and
+                    # the panel's Stop must not wait for it.
+                    threading.Thread(target=lambda id=req.get("id"): idle_bridge_answer(id, result=_extension_models()),
+                                     daemon=True).start()
                 elif kind == "key":
                     try:
                         idle_bridge_answer(req.get("id"), result=_extension_key(req))
@@ -3397,7 +3415,8 @@ def _serve_extension_chats() -> None:
 def _extension_models():
     """The panel's menus: every provider as the app's own picker lists it
     (get_llm_providers), `ready` when it can run (its key saved; Ollama needs
-    none), `has_key` when a key is saved (the panel's bin), Ollama's
+    none; GitHub Copilot when it has no `problem`), `has_key` when a key is
+    saved (the panel's bin), Ollama's
     `online` (the panel's green dot) or not (orange), and the app's current
     pick, which the panel starts on. Google has two ways in, and either makes
     it ready: its key, and `vertex`, the project and region of the Settings'
@@ -3413,7 +3432,7 @@ def _extension_models():
     for p in get_llm_providers():
         pid = p.get('id')
         has_key = bool(keys.get(PROVIDER_KEY_MAP.get(pid, ''), ''))
-        entry = dict(p, ready=pid in KEYLESS_PROVIDERS or has_key, has_key=has_key)
+        entry = dict(p, ready=(pid in KEYLESS_PROVIDERS and not p.get('problem')) or has_key, has_key=has_key)
         if pid == 'ollama':
             entry['online'] = online
         if pid == 'google':

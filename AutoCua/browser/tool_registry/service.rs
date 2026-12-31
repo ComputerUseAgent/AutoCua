@@ -1538,19 +1538,10 @@ impl LLMManager {
     }
 
     /// `text` as a message's content, marked as the end of what the provider
-    /// is to cache where it caches only up to a mark: Claude and GPT-6, each
-    /// in its own words. The others cache by themselves, or not at all, and
-    /// get the text as it is.
+    /// is to cache, where it needs a mark (llm_provider/llm_manager.rs).
     pub fn cached(&self, text: &str) -> Value {
-        let gpt_6 = self.state.lock().unwrap().model.contains("gpt-6");
-        match self.provider.as_str() {
-            "openai" | "openrouter" if gpt_6 => {
-                json!([{"type": "text", "text": text, "prompt_cache_breakpoint": {"mode": "explicit"}}])
-            }
-            "anthropic" | "aws" => json!([{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]),
-            "openrouter" if self.claude => json!([{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]),
-            _ => json!(text),
-        }
+        let model = self.state.lock().unwrap().model.clone();
+        crate::llm_provider::llm_manager::cached(&self.provider, &model, self.claude, text)
     }
 
     pub fn async_tools(&self) -> bool {
