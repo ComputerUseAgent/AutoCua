@@ -954,12 +954,12 @@ class ControllerService:
         Returns (ok, why). The scanner keeps a ref on every element it
         publishes — an Atspi.Accessible from the per-node walk or a
         (bus, path) pair from the bulk reader — and both resolve to one raw
-        D-Bus address here; OCR elements carry None and cannot be activated
+        D-Bus address here; an element with none (None) cannot be activated
         this way. GetActions lists what the widget offers; the first name in
         _ACTIVATE_ACTIONS that it has is performed."""
         ref = element_info.get("acc_element")
         if ref is None:
-            return False, "no accessibility ref (OCR element)"
+            return False, "no accessibility ref"
         fast = _get_fast()
         if fast is None:
             return False, "accessibility bus unavailable"

@@ -710,7 +710,7 @@ fn main_tools<'py>(
 
         // -- <os_interaction> -------------------------------------------------
         tool("left_click", &|| Ok(display(py, &[("id", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any()), ("clicks", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
-                "left mouse click. clicks=1: single click, clicks=2: double click (open files/folders), clicks=3: triple click (OCR_TEXT).\n",
+                "left mouse click. clicks=1: single click, clicks=2: double click (open files/folders), clicks=3: triple click (a whole paragraph).\n",
                 "    1. Example: left_click {\"id\": 8, \"clicks\": 2}\n",
                 "    2. Sequence example: left_click {\"id\": 9, \"clicks\": 1}, left_click {\"id\": 10, \"clicks\": 1}",
             ))))?,

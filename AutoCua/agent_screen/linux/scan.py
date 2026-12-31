@@ -3,7 +3,7 @@
 screen. The app picks it when a run's control is "agent_screen", and
 UIElementScanner otherwise (computer/service.rs), as on the Mac and Windows.
 
-The walk, the tree, OCR, the numbered boxes and the picture for the model are
+The walk, the tree, the numbered boxes and the picture for the model are
 element.py's own, unchanged. Only three things are the Agent screen's: the
 screen, its picture, and the window read (prepare_agent_screen_scan). element.py
 has a switch for each and nothing more: the scanner's get_screen,
@@ -190,7 +190,7 @@ def prepare_agent_screen_scan(windows, screen):
     if ctx["no_walk"]:
         print(f"  {element._safe_name(app)!r} is a {ctx['no_walk']} app: its "
               f"accessibility tree is not walked (walking it crashes the "
-              f"app). OCR carries the window.")
+              f"app). Only the window itself is listed.")
     else:
         nudged = element.electron_nudge(window)
         if ctx["is_browser"]:

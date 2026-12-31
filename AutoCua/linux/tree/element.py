@@ -29,8 +29,9 @@ Standalone usage — the full scan, or one pipeline step at a time:
     python3 element.py walk         step 3: element walk only (prints what was found)
 
 Requires: python3-gi (Atspi 2.0, Gdk 3.0) and Pillow — see
-requirements_linux.txt. There is no OCR pass: AT-SPI already exposes text
-that would otherwise have to be recognised from pixels.
+requirements_linux.txt. There is no OCR pass: what the desktop does not
+publish through AT-SPI (text on a canvas, a control with no name) has no
+element.
 """
 
 import os
@@ -46,14 +47,6 @@ from collections import namedtuple, Counter
 from urllib.parse import urlparse, unquote
 
 from PIL import Image, ImageDraw, ImageFont
-
-# The OCR scanner (PP-OCRv6 via onnxruntime, see ocr.py). ocr.py imports only
-# the standard library and PIL, so this cannot fail on a machine without the
-# runtime — availability is asked per scan (ocr_unavailable_reason) instead.
-try:
-    from .ocr import OCRScanner, ocr_unavailable_reason
-except ImportError:
-    from ocr import OCRScanner, ocr_unavailable_reason
 
 
 def _add_system_gi_to_path():
@@ -110,14 +103,6 @@ from gi.repository import Atspi, Gdk, Gio, GLib
 SCREENSHOT = True    # Set to False to only generate element tree without screenshot
 DEBUG = False        # Set to True to save files to debug folders, False for direct LLM only
 FRONTEND = True      # Set to True when running from app.py to send images to frontend
-# Fuse OCR text into the tree WHERE AT-SPI PUBLISHED NOTHING — canvas text,
-# label-less controls, a renderer that never woke. Linux has no native OCR, so
-# this is PP-OCRv6 through onnxruntime (ocr.py); when that runtime or its
-# models are missing the scan says so once and carries on without it.
-OCR = True
-# Read the text of the boxes that survive the tree filter. False keeps the
-# boxes (as unread text) and skips the recognizer — faster, blinder.
-OCR_RECOGNIZE = True
 
 # Define Rect namedtuple matching Windows format (left, top, right, bottom)
 Rect = namedtuple('Rect', ['left', 'top', 'right', 'bottom'])
@@ -224,7 +209,7 @@ NUDGE_TIMEOUT = 2.0
 #      static, heading, filler) is kept ONLY while it holds keyboard focus.
 #      Web pages publish every text run as a `static`, most of them repeating
 #      the link or button around them; the controls are what the agent acts
-#      on, and OCR reads the prose. Measured on a GitLab project page: 320
+#      on. Measured on a GitLab project page: 320
 #      elements before, of which ~100 were statics duplicating their parent.
 #
 # A browser is recognised by its PROCESS, not its toolkit: Electron apps
@@ -592,94 +577,6 @@ VALUE_ROLES = frozenset(role for role, cfg in ELEMENT_CONFIG.items()
 # role would pull in shell text runs nobody can click.
 OVERVIEW_EXTRA_ROLES = frozenset({"text"})
 
-# Element types that are pure layout: they never claim screen space for OCR
-# suppression, so text in the gaps between their children still comes
-# through. Every other tracked type is a real widget and hides the OCR text
-# under it (its own label is already in the tree).
-# The window box (see _finish_window) is layout too: it holds everything.
-OCR_STRUCTURAL_CONTAINER_TYPES = frozenset({"Filler", "Window", "Dialog"})
-# An OCR box with at least this fraction of its area under element rects is
-# text the tree already names, even when its centre lands in a gap.
-OCR_COVERED_DROP = 0.6
-_OCR_WARNED = False
-
-
-def _covered_fraction(line, rects):
-    """Fraction of an OCR line's area lying under `rects` (summed, not
-    unioned — element leaves seldom overlap, so this errs high, which only
-    ever drops a box the tree very probably has)."""
-    w = line["right"] - line["left"]
-    h = line["bottom"] - line["top"]
-    if w <= 0 or h <= 0:
-        return 1.0
-    covered = 0
-    for r in rects:
-        iw = min(line["right"], r.right) - max(line["left"], r.left)
-        if iw <= 0:
-            continue
-        ih = min(line["bottom"], r.bottom) - max(line["top"], r.top)
-        if ih <= 0:
-            continue
-        covered += iw * ih
-        if covered >= w * h:
-            break
-    return min(1.0, covered / (w * h))
-
-
-def _rect_minus(rect, holes):
-    """The parts of `rect` (a Rect) that no hole (an {x, y, width, height}
-    window above it) covers, as Rects: what of a partly covered element is
-    still its own on screen."""
-    pieces = [rect]
-    for h in holes:
-        hl, ht = h["x"], h["y"]
-        hr, hb = hl + h["width"], ht + h["height"]
-        cut = []
-        for p in pieces:
-            if hr <= p.left or hl >= p.right or hb <= p.top or ht >= p.bottom:
-                cut.append(p)
-                continue
-            if ht > p.top:
-                cut.append(Rect(p.left, p.top, p.right, ht))
-            if hb < p.bottom:
-                cut.append(Rect(p.left, hb, p.right, p.bottom))
-            top, bottom = max(p.top, ht), min(p.bottom, hb)
-            if hl > p.left:
-                cut.append(Rect(p.left, top, hl, bottom))
-            if hr < p.right:
-                cut.append(Rect(hr, top, p.right, bottom))
-        pieces = cut
-    return pieces
-
-
-def _in_holes(holes, x, y):
-    """True if (x, y) is under one of `holes` (see _rect_minus)."""
-    return any(h["x"] <= x <= h["x"] + h["width"]
-               and h["y"] <= y <= h["y"] + h["height"] for h in holes)
-
-
-def _norm_label(text):
-    """Label text reduced to what OCR could plausibly reproduce: lower-case
-    alphanumerics only."""
-    return "".join(ch for ch in (text or "").lower() if ch.isalnum())
-
-
-def _repeats_touching_label(line, leaf_labels):
-    """True if the read text equals the label of an element whose rect
-    touches the line's box (grown by 4px, for captions drawn just beside
-    their control)."""
-    t = _norm_label(line.get("text"))
-    if len(t) < 2:
-        return False
-    l, tp = line["left"] - 4, line["top"] - 4
-    r, b = line["right"] + 4, line["bottom"] + 4
-    for rect, label in leaf_labels:
-        if label != t:
-            continue
-        if rect.left <= r and rect.right >= l and rect.top <= b and rect.bottom >= tp:
-            return True
-    return False
-
 # Roles collected from the GNOME Shell chrome walk (top bar, dash/dock).
 SHELL_TRACK_ROLES = frozenset(role for role, cfg in ELEMENT_CONFIG.items()
                               if cfg.get("shell"))
@@ -1017,8 +914,8 @@ def unwalkable_toolkit(app):
     and walking it CRASHES THE APP — measured 2026-09-09: App Center died
     during a scan, twice. Reading the toplevel's states and extents is safe
     (every scan reads them for every app on the bus); enumerating children,
-    Cache.GetItems, GetText and the rest are not. Such a window is scanned
-    by OCR alone.
+    Cache.GetItems, GetText and the rest are not. Such a window gives only
+    its own box: nothing inside it has an element.
 
     Flutter cannot be told apart through AT-SPI (toolkit "gtk 3.24.50" like
     any GTK3 app), so the process is asked: /proc/<pid>/maps lists
@@ -3090,7 +2987,7 @@ def walk(acc, results, depth, screen, offset=(0, 0), clip=None, budget=None,
         # A browser's web content: a role with no enabled flag (label,
         # static, heading, filler) is text, and text is kept only while it
         # holds keyboard focus — the macOS scanner's AXFocused rule. The
-        # controls stay; OCR reads the prose.
+        # controls stay.
         if is_browser and not cfg.get("is_enabled_flag") \
                 and not states.contains(_STATE.FOCUSED):
             skip = True
@@ -3401,7 +3298,6 @@ def _apply_sibling_occlusion(results, win_frames):
             continue  # fully behind a dialog — not clickable
         if final < 0.99:
             e["visibility"] = f"partial {int(final * 100)}%"
-        e["_covered_by"] = occluders     # for OCR: see _collect_leaf_rects
         out.append(e)
     return out
 
@@ -3440,8 +3336,7 @@ def _window_client_rect(frame, node, children_of, rects_of, elements,
     buffer. Measured on Chrome: the frame is 1037x883 while the window on
     screen is a 1005x841 panel inset 16/10/16/32 px within it. Nothing
     clipped to the window before this, so a footer link cut off by the
-    window's bottom edge came out "full", and two lines of the terminal
-    standing under the shadow reached the tree as the window's own OCR text.
+    window's bottom edge came out "full".
 
     The visible window is found the way Chromium lays it out: frame > panel
     > panel, each the frame's own size, then the client panel inset on all
@@ -3461,8 +3356,8 @@ def _window_client_rect(frame, node, children_of, rects_of, elements,
     window on Wayland publishes its shadow in its frame too, and its title
     bar is a panel beside its content: measured, a 1052x589 frame holding a
     title bar at 26,23 1000x37 and the content at 26,60 1000x500. The title
-    bar's Minimize and Close failed the guard, so the frame was kept and OCR
-    read the window behind through the shadow."""
+    bar's Minimize and Close failed the guard, so the frame was kept and the
+    window's box took in its shadow."""
     fw, fh = frame["width"], frame["height"]
     if fw <= 0 or fh <= 0:
         return frame
@@ -3593,8 +3488,7 @@ def _finish_window(elements, frame, title, role, node, acc, seq, screen,
     """After a window's walk: find its visible rect, clip its elements to
     it, and put the window in front of them as their box. Returns
     (visible_rect, elements); the rect is what this window occludes with
-    from here on (see _apply_sibling_occlusion) and, for the active window,
-    what OCR is confined to."""
+    from here on (see _apply_sibling_occlusion)."""
     client = _window_client_rect(frame, node, children_of, rects_of, elements)
     kept = _clip_to_window(elements, client, screen)
     kept.insert(0, _window_element(title, role, client, acc, seq))
@@ -3649,13 +3543,13 @@ def prepare_scan(screen):
 
     # A toolkit whose tree must not be touched (Flutter, see
     # unwalkable_toolkit): no nudge, no readiness poll — both enumerate
-    # children — and no walk later. OCR carries the window.
+    # children — and no walk later. Only the window itself is listed.
     ctx["no_walk"] = unwalkable_toolkit(app)
     ctx["is_browser"] = not ctx["no_walk"] and is_browser_app(app)
     if ctx["no_walk"]:
         print(f"  {_safe_name(app)!r} is a {ctx['no_walk']} app: its "
               f"accessibility tree is not walked (walking it crashes the "
-              f"app) — OCR carries the window.")
+              f"app). Only the window itself is listed.")
     else:
         nudged = electron_nudge(window)
         # A web browser: hold the scan until its page has loaded. After the
@@ -4063,7 +3957,6 @@ def _apply_stack_occlusion(results, ctx, screen):
             continue                      # wholly buried — not clickable
         if frac < 0.99 and e.get("visibility") == "full":
             e["visibility"] = f"partial {int(frac * 100)}%"
-        e["_covered_by"] = e.get("_covered_by", []) + hits   # see _collect_leaf_rects
         out.append(e)
     return out
 
@@ -4234,8 +4127,7 @@ def collect_elements(screen, ctx):
             win_frames = _collect_app_windows_sync(
                 app, window, ctx, screen, results)
 
-        # What the user sees of the active window, not its frame: OCR is
-        # confined to it, so text under the shadow margin stays out.
+        # What the user sees of the active window, not its frame.
         app_info["frame"] = win_frames[0]
         results = _apply_sibling_occlusion(results, win_frames)
 
@@ -4523,10 +4415,9 @@ def _label_tile(label, font, stroke_w):
             (0, 0), label, fill=NUMBER_COLOR, font=font,
             stroke_width=stroke_w, stroke_fill=LABEL_STROKE_COLOR)
         # Crop to the ink. The canvas above is allocated generously (twice
-        # the font size), and anything that positions a label by the tile's
-        # size — an OCR label sits ABOVE its box — was off by the slack:
-        # measured 35 px up, so every OCR number landed on the line above and
-        # read as that line's index.
+        # the font size), and what positions a label by the tile's size (it
+        # is kept whole at the picture's right and bottom edge) needs the
+        # true one.
         ink = tile.getbbox()
         if ink:
             tile = tile.crop(ink)
@@ -4569,12 +4460,6 @@ class UIElementScanner:
         self._plain_screenshot = None
         self._annotate_prep = None      # (shrunk RGB image, shrink factor)
         self._annotate_thread = None
-        # OCR state — the scanner runs in its own thread beside the walk
-        self.ocr_scanner = None
-        self.ocr_thread = None
-        self.ocr_stats = None
-        self._screen_size = (0, 0)
-        self._ocr_backdrop_max_area = float("inf")
 
     # The screen a scan reads: the person's own. AgentScreenScanner
     # (agent_screen/linux/scan.py) puts the Agent screen's in their place.
@@ -4604,15 +4489,8 @@ class UIElementScanner:
         self._plain_screenshot = None
         self._annotate_prep = None
         self._annotate_thread = None
-        # OCR state — the scanner runs in its own thread beside the walk
-        self.ocr_scanner = None
-        self.ocr_thread = None
-        self.ocr_stats = None
-        self._screen_size = (0, 0)
-        self._ocr_backdrop_max_area = float("inf")
 
         screen = self.get_screen()
-        self._screen_size = (screen["width"], screen["height"])
         _seen_roles.clear()
         t_start = time.time()
 
@@ -4626,16 +4504,15 @@ class UIElementScanner:
         # screen — the a11y flag is a bus property, the nudge and the
         # readiness poll only touch the tree — so the frame lands while
         # the z-order and readiness work runs. The worker chains straight
-        # into OCR detection and the annotation downscale, so both start
-        # the moment pixels exist rather than after prepare_scan. One frame
-        # feeds everything, so OCR boxes, element boxes and the displayed
-        # screenshot agree.
+        # into the annotation downscale, so it starts the moment pixels
+        # exist rather than after prepare_scan. One frame feeds everything,
+        # so element boxes and the displayed screenshot agree.
         #
         # The one exception is a browser with a page on its way: there
         # prepare_scan holds the scan until the page has loaded, and the
         # screen changes under this frame. _recapture handles that below.
         self._capture_thread = None
-        if SCREENSHOT or OCR:
+        if SCREENSHOT:
             self._capture_thread = threading.Thread(
                 target=self._capture_worker, args=(screen,))
             self._capture_thread.start()
@@ -4647,7 +4524,6 @@ class UIElementScanner:
             self._recapture(screen, ctx["browser_waited"])
         t_capture = time.time()
 
-        walk_ok = False
         try:
             self._overview = ctx.get("overview", False)
             app_info, menu_items, elements = collect_elements(screen, ctx)
@@ -4736,33 +4612,20 @@ class UIElementScanner:
             self.task_bar_tree = self._build_hierarchical_tree(task_bar)
             self.desktop_tree = self._build_hierarchical_tree(desktop)
             self.element_tree = self._build_hierarchical_tree(front)
-            walk_ok = True
         finally:
-            # The capture worker owns the frame, the annotation prep and
-            # the start of the OCR reader; join it here (also on failure,
-            # so no thread ever outlives its screenshot). The reader itself
-            # is joined by _filter_and_merge_ocr, which first tells it what
-            # to skip — unless the walk failed, when nothing will filter
-            # the boxes and the reader is told to stop instead.
+            # The capture worker owns the frame and the annotation prep;
+            # join it here (also on failure, so no thread ever outlives
+            # its screenshot).
             if self._capture_thread is not None:
                 self._capture_thread.join()
                 self._capture_thread = None
-            if not walk_ok:
-                if self.ocr_scanner is not None:
-                    self.ocr_scanner.set_keep(lambda _line: False)
-                self._join_ocr()
         t_collect = time.time()
 
-        # ----- Fuse OCR where the tree had nothing -----
-        # Detection already ran beside the walk; this filters its boxes
-        # against every element rect, reads the survivors and nests them as
-        # OCR_TEXT nodes — the same merge the macOS and Windows scanners do.
-        self._filter_and_merge_ocr()
-        t_ocr = time.time()
-
         # ----- Annotated screenshot -----
+        # With no element on it too, as on the Mac and on Windows: the
+        # model is to see the screen also when nothing on it has a number.
         self._debug_iteration += 1
-        if SCREENSHOT and self.elements_to_draw:
+        if SCREENSHOT:
             self._capture_and_annotate(screen)
         t_end = time.time()
 
@@ -4771,8 +4634,7 @@ class UIElementScanner:
             print(f"  [scan timing] prepare={t_prepare - t_start:.2f}s "
                   f"capture={t_capture - t_prepare:.2f}s "
                   f"collect+build={t_collect - t_capture:.2f}s "
-                  f"ocr={t_ocr - t_collect:.2f}s "
-                  f"annotate={t_end - t_ocr:.2f}s "
+                  f"annotate={t_end - t_collect:.2f}s "
                   f"total={time.time() - t_start:.2f}s")
 
     def _build_hierarchical_tree(self, flat_elements):
@@ -4834,8 +4696,6 @@ class UIElementScanner:
                 "_depth": depth[i],
                 "_raw_element": e,
             })
-            if e.get("_covered_by"):
-                nodes[-1]["_covered_by"] = e["_covered_by"]   # for the OCR merge
 
         for i, node in enumerate(nodes):
             p = node["_parent_idx"]
@@ -4899,29 +4759,12 @@ class UIElementScanner:
         _cleanup(roots)
         return roots
 
-    # ========== OCR MERGE (the macOS / Windows scanners' merge, on AT-SPI) ==========
-
-    def _start_ocr(self, screen):
-        """Kick off text detection on the captured frame, in a thread. Says
-        once per process why it cannot, then stays quiet."""
-        global _OCR_WARNED
-        reason = ocr_unavailable_reason()
-        if reason:
-            if not _OCR_WARNED:
-                print(f"  OCR off: {reason}")
-                _OCR_WARNED = True
-            return
-        self.ocr_scanner = OCRScanner(
-            self._screenshot, self._scale, (screen["x"], screen["y"]),
-            read=OCR_RECOGNIZE)
-        self.ocr_thread = threading.Thread(target=self.ocr_scanner.scan)
-        self.ocr_thread.start()
+    # ========== CAPTURE ==========
 
     def _capture_worker(self, screen):
-        """Worker half of the capture: take the frame, hand it to the OCR
-        reader (its own thread), then do the annotation downscale here.
-        Runs beside prepare_scan and the walk, which need nothing from it
-        until _filter_and_merge_ocr."""
+        """Worker half of the capture: take the frame, then do the annotation
+        downscale here. Runs beside prepare_scan and the walk, which need
+        nothing from it."""
         try:
             self._screenshot, self._scale = self.take_screenshot(screen)
         except Exception as e:
@@ -4929,15 +4772,8 @@ class UIElementScanner:
             self._screenshot, self._scale = None, 1.0
         if self._screenshot is None:
             return
-        if OCR:
-            self._start_ocr(screen)
         if SCREENSHOT:
             self._prepare_annotate_base()
-
-    def _join_ocr(self):
-        if self.ocr_thread is not None:
-            self.ocr_thread.join()
-            self.ocr_thread = None
 
     def _recapture(self, screen, waited):
         """The early frame is stale: take it again, now that the page is up.
@@ -4950,222 +4786,16 @@ class UIElementScanner:
         the tree walked afterwards describes the page that arrived. Measured
         on Chrome: a tree full of the new page's links drawn as boxes over
         empty grey. One frame must feed everything, so the stale frame and
-        whatever was started on it (OCR detection, the annotation downscale)
-        are dropped and the worker runs again, here, in line. The extra
-        portal round-trip is paid only on a scan that actually waited."""
+        the annotation downscale started on it are dropped and the worker
+        runs again, here, in line. The extra portal round-trip is paid only
+        on a scan that actually waited."""
         self._capture_thread.join()
         self._capture_thread = None
-        if self.ocr_scanner is not None:
-            self.ocr_scanner.set_keep(lambda _line: False)   # read nothing
-        self._join_ocr()
-        self.ocr_scanner = None
-        self.ocr_stats = None
         self._screenshot = None
         self._annotate_prep = None
         print(f"  Browser: the frame captured before the {waited:.1f}s wait "
               f"is stale — capturing again.")
         self._capture_worker(screen)
-
-    def _collect_leaf_rects(self, tree_list, rects):
-        """Rects that actually claim screen space, for OCR suppression.
-        Structural wrappers never claim space — the gaps between their
-        children are exactly where OCR fills in — so they are recursed
-        into without adding their own rect. Every other element claims its
-        rect, EXCEPT backdrop-sized leaves (a canvas, a full-window image, a
-        document body) which must not hide the text drawn on top of them.
-
-        A partly covered element claims only what is left of it: the text
-        on the window over the rest is not its label. Measured: "PLUM", on a
-        window over half of a button, was dropped as the button's own text."""
-        for item in tree_list:
-            has_children = bool(item.get("children"))
-            if item["type"] in OCR_STRUCTURAL_CONTAINER_TYPES:
-                if has_children:
-                    self._collect_leaf_rects(item["children"], rects)
-            else:
-                rect = item.get("rect") or item.get("visible_rect")
-                if rect:
-                    area = (rect.right - rect.left) * (rect.bottom - rect.top)
-                    if area <= self._ocr_backdrop_max_area:
-                        if item.get("_covered_by"):
-                            rects.extend(_rect_minus(rect, item["_covered_by"]))
-                        else:
-                            rects.append(rect)
-                if has_children:
-                    self._collect_leaf_rects(item["children"], rects)
-
-    def _find_deepest_container(self, tree_list, cx, cy):
-        """The children list of the deepest element whose rect contains
-        (cx, cy), so an OCR node nests where it visually belongs. Centre-point
-        containment, forgiving of a box that pokes a pixel outside its parent.
-        Returns tree_list itself when nothing claims the point. A control
-        does not take text from the window covering part of it (see
-        _collect_leaf_rects)."""
-        for item in tree_list:
-            rect = item.get("rect") or item.get("visible_rect")
-            if not rect:
-                continue
-            if item.get("_covered_by") \
-                    and item["type"] not in OCR_STRUCTURAL_CONTAINER_TYPES \
-                    and _in_holes(item["_covered_by"], cx, cy):
-                continue
-            if rect.left <= cx <= rect.right and rect.top <= cy <= rect.bottom:
-                if item.get("children"):
-                    deeper = self._find_deepest_container(item["children"], cx, cy)
-                    if deeper is not item["children"]:
-                        return deeper
-                    return item["children"]
-                return item.setdefault("children", [])
-        return tree_list
-
-    def _filter_and_merge_ocr(self):
-        """Keep the OCR boxes the tree does not cover, read them, nest them.
-
-        Only leaf (space-claiming) element rects suppress OCR; structural
-        wrappers do not. A box whose centre sits inside a leaf rect is text
-        the tree already names and is dropped. The survivors — canvas text,
-        label-less controls, a renderer that never published — are the ONLY
-        boxes the recognizer reads, then they are nested into the deepest
-        matching container as OCR_TEXT nodes and registered for clicking
-        (acc_element=None: coordinate click) and drawing."""
-        scanner = self.ocr_scanner
-        if scanner is None:
-            return
-        # The frame arrived ~0.6 s into the scan and the detector took it
-        # from there, so the walk is often done before the boxes are.
-        scanner.det_done.wait()
-        lines = scanner.get_lines()
-        stats = dict(scanner.stats)
-        stats.update(outside=0, merged=0)
-        self.ocr_stats = stats
-        if not lines:
-            self._join_ocr()
-            return
-
-        # Backdrop guard: a leaf covering a large fraction of the screen is a
-        # canvas or background, not the label of any word on it.
-        sw, sh = self._screen_size
-        self._ocr_backdrop_max_area = (0.25 * sw * sh) if (sw and sh) \
-            else float("inf")
-
-        leaf_rects = []
-        for tree in self.all_trees:
-            self._collect_leaf_rects(tree, leaf_rects)
-        leaf_labels = [(n["rect"], _norm_label(n["name"]))
-                       for tree in self.all_trees for n in _iter_tree(tree)
-                       if n.get("name") and n.get("rect")]
-
-        # Two geometric tests, either one drops the box. Centre-in-leaf is
-        # the macOS test; the coverage test catches what it misses: a line
-        # that runs across several small elements (a row of menu items, a
-        # toolbar) has its centre in a gap between them and would have been
-        # merged as a duplicate of their labels. Coverage is the fraction of
-        # the box's area lying under leaf rects, summed per rect — leaves
-        # rarely overlap each other, so the sum is close to the union.
-        # Only the window in front is the agent's surface. Text visible
-        # beside or behind it — another app's edge, the desktop's icon
-        # captions, the top bar — is not part of it and is not offered.
-        # Measured before this: an App Center scan carried 40 lines of the
-        # Cursor window standing behind it and every wallpaper caption. The
-        # Desktop and overview scans have no frame and keep everything.
-        frame = self.app_rect
-        kept = []
-        seen = set()
-        stats.update(dropped_outside=0, dropped_centre=0,
-                     dropped_covered=0, dropped_label=0)
-        for line in lines:
-            cx = (line["left"] + line["right"]) // 2
-            cy = (line["top"] + line["bottom"]) // 2
-            if frame is not None and not (
-                    frame.left <= cx <= frame.right
-                    and frame.top <= cy <= frame.bottom):
-                stats["dropped_outside"] += 1
-                continue
-            if any(r.left <= cx <= r.right and r.top <= cy <= r.bottom
-                   for r in leaf_rects):
-                stats["dropped_centre"] += 1
-                continue
-            if _covered_fraction(line, leaf_rects) >= OCR_COVERED_DROP:
-                stats["dropped_covered"] += 1
-                continue
-            key = (round(cx / 5), round(cy / 5))
-            if key in seen:
-                continue
-            seen.add(key)
-            kept.append(line)
-        stats["outside"] = len(kept)
-
-        if OCR_RECOGNIZE:
-            # The reader has been working through the boxes since detection
-            # ended. Hand it the verdict so it skips what the tree covers,
-            # wait for it, then read whatever it had not reached.
-            keep_ids = {id(line) for line in kept}
-            scanner.set_keep(lambda line: id(line) in keep_ids)
-            self._join_ocr()
-            kept = scanner.recognize(kept)
-            stats["rec_ms"] = scanner.stats["rec_ms"]
-            stats["recognized"] = scanner.stats["recognized"]
-            # Third test, on the words: a read that repeats the label of an
-            # element it touches is that element's own caption seen through
-            # a gap (an icon button's text beside it, a tab title with the
-            # tab rect a pixel short) — the tree already has it.
-            before = len(kept)
-            kept = [l for l in kept
-                    if not _repeats_touching_label(l, leaf_labels)]
-            stats["dropped_label"] = before - len(kept)
-            stats["recognized"] = len(kept)
-        else:
-            self._join_ocr()
-            for line in kept:
-                line["text"] = "(unread text)"
-
-        for line in kept:
-            cx = (line["left"] + line["right"]) // 2
-            cy = (line["top"] + line["bottom"]) // 2
-            self.element_index += 1
-            line_rect = Rect(line["left"], line["top"],
-                             line["right"], line["bottom"])
-            node = {
-                "element": None,
-                "name": line["text"],
-                "aria_role": "",
-                "type": "OCR_TEXT",
-                "active": True,
-                "index": self.element_index,
-                "value": None,
-                "actions": None,
-                "visibility": "full",
-                "clipped_by": None,
-                "rect": line_rect,
-                "visible_rect": line_rect,
-                "children": [],
-                "browser_top_layer": None,
-                "browser_second_layer": None,
-                "source": "ocr",
-            }
-            self._find_deepest_container(self.element_tree, cx, cy).append(node)
-            self.elements_mapping[str(self.element_index)] = {
-                'element': None,
-                'rect': line_rect,
-                'visible_rect': line_rect,
-                'name': line["text"],
-                'aria_role': '',
-                'type': 'OCR_TEXT',
-                'value': None,
-                'visibility': 'full',
-                'clipped_by': None,
-                'acc_element': None,
-            }
-            self.found_elements.setdefault("OCR_TEXT", []).append(node)
-            if SCREENSHOT:
-                self.elements_to_draw.append({
-                    "rect": line_rect,
-                    "index": self.element_index,
-                    "depth": 0,
-                    "visibility": "full",
-                    "source": "ocr",
-                })
-        stats["merged"] = len(kept)
 
     # ========== ANNOTATION ==========
 
@@ -5214,14 +4844,9 @@ class UIElementScanner:
                 int((rect.right - ox) * draw_scale),
                 int((rect.bottom - oy) * draw_scale),
             )
-            if item.get("source") == "ocr":
-                # Text fills an OCR box edge to edge: give it a little room.
-                pad = 3
-                box = (box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad)
             draw.rectangle(box, outline=BOX_COLOR, width=BOX_WIDTH)
             # The index goes INSIDE the box, top-left, for every kind of box
-            # — one convention to read. (macOS floats OCR labels above their
-            # box; Ashish wants them inside, like the rest.)
+            # — one convention to read.
             label = f"[{item['index']}]"
             tile = _label_tile(label, font, stroke_w)
             # Keep the whole label on the canvas: PIL silently clips a paste
@@ -5334,16 +4959,6 @@ class UIElementScanner:
         for item in tree_list:
             name = _xml_escape(item['name'])
             visibility = item.get('visibility', 'full')
-            # OCR_TEXT — text the tree missed — uses the other platforms'
-            # distinct Line form, so the agent can tell it from a control.
-            if item.get("source") == "ocr":
-                result += (f'{indent}[{item["index"]}]<Line="{name}", '
-                           f'type="OCR_TEXT", active="True", '
-                           f'visibility="full" />\n')
-                if item.get("children"):
-                    result += self._get_tree_text_recursive(
-                        item["children"], depth + 1)
-                continue
             clipped_by = item.get('clipped_by', None)
             clipped_by_attr = ""
             if clipped_by and visibility != "full":
@@ -5441,16 +5056,6 @@ def preflight(verbose=False):
                   "actors, so coordinates will be")
             print("              window-relative and clicks will miss.")
             ok = False
-
-    # OCR needs onnxruntime + numpy and the two PP-OCRv6 models (fetched on
-    # first use). Not fatal — the scan runs on AT-SPI alone — but a tree with
-    # no OCR fill-in is a different, blinder result, so say so every time.
-    if OCR:
-        reason = ocr_unavailable_reason()
-        if reason:
-            print(f"OCR         : {reason}")
-        else:
-            detail("OCR         : PP-OCRv6 ready")
 
     # load_default() hands back a bitmap font with no FreeType face, and PIL
     # renders strokes through FreeType — so the index labels lose their dark
@@ -5564,24 +5169,14 @@ def audit_scan(scanner, screen, verbose=False):
     # at startup only, so a Firefox started while it was off needs a restart.
     front_nodes = list(_iter_tree(scanner.element_tree))
     front = len(front_nodes)
-    native = sum(1 for n in front_nodes if n.get("source") != "ocr")
     surface = (scanner.top_layer_info or {}).get("name", "Desktop")
     if surface != "Desktop" and front == 0:
-        ocr_note = ("" if scanner.ocr_stats else
-                    " OCR was off, so nothing could fill in for it — see the "
-                    "OCR line above.")
         problems.append(
             f"the surface in front ({surface!r}) contributed 0 elements — "
             f"either it never published an AT-SPI tree, or everything it "
             f"published was deleted afterwards (an occluder paired with the "
             f"wrong window, see _apply_stack_occlusion). The scanner output "
-            f"above carries the pairing narration.{ocr_note}")
-    elif surface != "Desktop" and native == 0:
-        # The app is blind to AT-SPI (App Center / Flutter, a renderer that
-        # never woke) and OCR is carrying the whole window. Correct, and
-        # worth knowing: every target in front is a coordinate click.
-        detail(f"Coverage    : {surface!r} published no AT-SPI tree — all "
-               f"{front} of its elements are OCR text")
+            f"above carries the pairing narration.")
     elif surface != "Desktop" and front < 10:
         # A small dialog (polkit prompt, "Save changes?") legitimately has
         # a handful of widgets, so this is a reading, not a verdict.
@@ -5594,10 +5189,8 @@ def audit_scan(scanner, screen, verbose=False):
             f"only {len(mapping)} element(s) found on the desktop — the "
             f"shell chrome or the desktop icons did not come through.")
 
-    # Only a capture failure is worth reporting: with nothing to draw the
-    # annotation is skipped, and the coverage check above covers that.
-    if SCREENSHOT and scanner.elements_to_draw \
-            and not scanner._annotated_image_base64:
+    # A capture failure: the picture is made with nothing to draw on it too.
+    if SCREENSHOT and not scanner._annotated_image_base64:
         problems.append(
             "no annotated screenshot was produced — the XDG portal capture "
             "was denied or timed out (see take_screenshot).")
@@ -5794,19 +5387,6 @@ def cmd_scan(argv=()):
                f"{scanner._screenshot.height} px  (scale {scanner._scale:.2f})")
     detail(f"Image       : {'yes' if image_b64 else 'no'}")
     detail(f"Tree text   : {len(tree_text)} chars")
-    st = scanner.ocr_stats
-    if st:
-        detail(f"OCR         : {st['detected']} boxes detected, "
-               f"{st['outside']} outside the tree, {st['merged']} merged  "
-               f"(det {st['det_ms']:.0f} ms, rec {st['rec_ms']:.0f} ms)")
-        detail(f"OCR filter  : dropped {st.get('dropped_outside', 0)} outside "
-               f"the front window, {st.get('dropped_centre', 0)} centred on "
-               f"an element, {st.get('dropped_covered', 0)} mostly covered "
-               f"by elements, {st.get('dropped_label', 0)} repeating a "
-               f"touching label")
-    elif OCR:
-        detail(f"OCR         : off — "
-               f"{ocr_unavailable_reason() or 'no screenshot to read'}")
 
     problems = audit_scan(scanner, screen, verbose)
 
