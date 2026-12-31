@@ -393,9 +393,8 @@ fn upto_200_bytes(text: &str) -> String {
 /// next_goal every step), fast mode `memory` (one text).
 ///
 /// macOS-specific vs the Windows registry: `input`/`typewrite` carry `value`
-/// (not `text`), and `drag_drop`, `ground_click` and `ground_drag` exist here
-/// only. There is no applescript tool: an AppleScript runs through `shell`
-/// (osascript), see its point 5.
+/// (not `text`), and `drag_drop` exists here only. There is no applescript
+/// tool: an AppleScript runs through `shell` (osascript), see its point 5.
 ///
 /// While the dataset recorder is on, live_tools withholds the tools a
 /// recorded run must not teach (data_extraction.OFF_TOOLS).

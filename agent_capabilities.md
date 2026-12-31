@@ -1801,7 +1801,7 @@ runtime changes behaviour:
 | Click | `left_click` (1, 2 or 3 clicks), `right_click` | same |
 | Type | `input`, `typewrite` | same |
 | Navigate | `scroll`, `hotkey`, `screenshot`, `drag_drop` | `scroll`, `hotkey`, `screenshot` |
-| No element there | `ground_click` (a point of the screenshot, left or right, 1, 2 or 3 clicks), `ground_drag` (hold at one point, release at another) | - |
+| No element there | `ground_click` (a point of the screenshot, left or right, 1, 2 or 3 clicks), `ground_drag` (hold at one point, release at another) | same |
 | System | `open_app`, `shell` (zsh), `applescript` | `open_app`, `shell` (PowerShell) |
 | Delegate | `sub_agent` (coder_agent, browser_agent, ios_agent, android_agent), `agent_wait`, `web` | `sub_agent` (coder_agent, browser_agent, android_agent), `agent_wait`, `web` |
 | State | `todo_list`, `update_todo`, `scratchpad`, `wait`, `done` | same |

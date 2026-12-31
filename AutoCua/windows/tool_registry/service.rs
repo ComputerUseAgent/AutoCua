@@ -576,6 +576,25 @@ fn main_tools<'py>(
                 "    2. Image is ready to paste with ctrl+v.\n",
                 "    3. Example: screenshot {\"id\": 15}",
             ))))?,
+        tool("ground_click", &|| Ok(display(py, &[("x", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any()), ("y", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any()), ("button", display(py, &[("type", intern!(py, "string").as_any()), ("enum", PyList::new(py, [intern!(py, "left"), intern!(py, "right")])?.as_any())])?.as_any()), ("clicks", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
+                "Click at a point of the screenshot, by coordinates. Only for a target that has NO [id].\n",
+                "    1. An element comes first: when the target has an [id], use left_click or right_click. An [id] is exact, a point is read by eye. Use this only when you see the target in the image and it has no [id] (a canvas, a map, a drawing, a game board), or when its [id] box or its name in <element_tree> does not match what the image shows there.\n",
+                "    2. `x` and `y`: the CENTER of the target on the 0-1000 scale of the screenshot (0,0 top-left, 1000,1000 bottom-right). Never pixels.\n",
+                "    3. `button`: \"left\" or \"right\". `clicks`: how many times, 1, 2 (double click) or 3 (triple click). A right click is always one.\n",
+                "    4. It only clicks. To write there, use typewrite right after it, in the same step: the click puts the cursor at the point, typewrite writes. (input needs an [id].)\n",
+                "    5. Check it on the next screenshot. If it landed beside the target, correct the point by how far it was off.\n",
+                "    6. Examples:\n",
+                "        1. ground_click {\"x\": 426, \"y\": 595, \"button\": \"left\", \"clicks\": 1}\n",
+                "        2. Two in one step, a chess piece and then its new square: ground_click {\"x\": 426, \"y\": 595, \"button\": \"left\", \"clicks\": 1}, ground_click {\"x\": 426, \"y\": 512, \"button\": \"left\", \"clicks\": 1}\n",
+                "        3. Write where there is no [id]: ground_click {\"x\": 300, \"y\": 420, \"button\": \"left\", \"clicks\": 1}, typewrite {\"text\": \"hi, how are you\"}",
+            ))))?,
+        tool("ground_drag", &|| Ok(display(py, &[("from_x", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any()), ("from_y", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any()), ("to_x", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any()), ("to_y", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
+                "Hold the left button down at one point of the screenshot, move to another point and release it there. Every drag is made with this, also of a thing that has an [id].\n",
+                "    1. `from_x`, `from_y`: the point to hold, exactly on the thing you drag. `to_x`, `to_y`: the point to release it at. Both on the 0-1000 scale of the screenshot, as in ground_click. Never pixels.\n",
+                "    2. For a straight move keep the other coordinate the same.\n",
+                "    3. Check it on the next screenshot. If nothing moved, the hold was beside the thing: aim at its exact middle.\n",
+                "    4. Example: ground_drag {\"from_x\": 259, \"from_y\": 595, \"to_x\": 259, \"to_y\": 480} (a chess piece, two squares up)",
+            ))))?,
         tool("done", &|| Ok(display(py, &[("value", display(py, &[("type", intern!(py, "string").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "Use `done` as a dedicated final step only, after reviewing <agent_history> to confirm every requested task is finished and doing a final visual verification from the latest image.\n",
                 "    1. Step 1 (no `done`): finish/cleanup + update ToDos/scratchpad.\n",
@@ -769,7 +788,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     // The tools that act on the screen. While the main driver's scan is off
     // (the `scan` tool) they are taken out of the tool list sent to the model and
     // out of the names it may call, and they come back with scan on.
-    let screen_tools = PyTuple::new(py, [intern!(py, "left_click"), intern!(py, "right_click"), intern!(py, "input"), intern!(py, "typewrite"), intern!(py, "scroll"), intern!(py, "hotkey"), intern!(py, "screenshot"), intern!(py, "switch_app")])?;
+    let screen_tools = PyTuple::new(py, [intern!(py, "left_click"), intern!(py, "right_click"), intern!(py, "input"), intern!(py, "typewrite"), intern!(py, "scroll"), intern!(py, "hotkey"), intern!(py, "screenshot"), intern!(py, "ground_click"), intern!(py, "ground_drag"), intern!(py, "switch_app")])?;
     store(m, "SCREEN_TOOLS", screen_tools.as_any())?;
 
     // The tools of an Agent screen run alone: in a run on your own screen the
@@ -794,6 +813,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
     let empty = PyString::new(py, "").into_any();
     let zero = 0i32.into_pyobject(py)?.into_any();
     let one = 1i32.into_pyobject(py)?.into_any();
+    let none = py.None().into_bound(py);
     let defaults = display(py, &[
         ("reasoning", display(py, &[("thinking", &empty), ("memory", &empty), ("next_goal", &empty)])?.as_any()),
         ("left_click", display(py, &[("id", &zero), ("clicks", &one)])?.as_any()),
@@ -802,6 +822,8 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
         ("input", display(py, &[("id", &zero), ("text", &empty)])?.as_any()),
         ("typewrite", display(py, &[("text", &empty)])?.as_any()),
         ("scroll", display(py, &[("id", &zero), ("direction", intern!(py, "down").as_any())])?.as_any()),
+        ("ground_click", display(py, &[("x", &none), ("y", &none), ("button", intern!(py, "left").as_any()), ("clicks", &one)])?.as_any()),
+        ("ground_drag", display(py, &[("from_x", &none), ("from_y", &none), ("to_x", &none), ("to_y", &none)])?.as_any()),
         ("hotkey", display(py, &[("value", &empty)])?.as_any()),
         ("switch_app", display(py, &[("id", &zero)])?.as_any()),
         ("push_screen", display(py, &[("value", &empty)])?.as_any()),
