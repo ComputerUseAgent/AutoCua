@@ -9,9 +9,10 @@
 # elements (the macOS scanner's AXPress rule) and the fallback when the
 # portal session is unavailable.
 #
-# In an Agent screen run, left_click, right_click, input, scroll and typewrite
-# (and hotkey, in hotkey/service.py) act on the Agent screen instead, with its
-# own pointer and keyboard: see "Agent screen" below. push_screen hands that
+# In an Agent screen run, left_click, right_click, input, scroll, typewrite,
+# ground_click and ground_drag (and hotkey, in hotkey/service.py) act on the
+# Agent screen instead, with its own pointer and keyboard: see "Agent screen"
+# below. push_screen hands that
 # screen to the user for one thing they do there themselves: their own mouse
 # and keys reach it from the app's page (see "push_screen" below).
 
@@ -24,7 +25,7 @@ import time
 from collections import deque
 
 from ..tree.element import (enable_screen_reader_flag, _get_fast, _bus_path_of,
-                            Gio, GLib)
+                            get_screen, Gio, GLib)
 from .tool.mouse_keyboard import (get_input, keysym_for, PortalInputError,
                                   BTN_LEFT, BTN_RIGHT, BUTTON_HOLD, CLICK_GAP,
                                   KEY_HOLD, TYPE_INTERVAL, PASTE_TIMEOUT,
@@ -36,6 +37,26 @@ logger = logging.getLogger(__name__)
 # few dozen pixels in Chromium — five is a modest, visible nudge, the same
 # intent as the macOS scanner's 3x5 line events.
 SCROLL_NOTCHES = 5
+
+# A drag (ground_drag), on the person's screen and on the Agent screen alike:
+# the left button goes down at the first point and rests, the pointer goes to
+# the second point in even moves, and rests there before the button comes up.
+# The first rest lets the app under the press take it before anything moves.
+# The last one lets what is dragged be dropped: in a drag and drop the target
+# answers for each point whether it takes the drop, and a button that comes up
+# before the answer for the last point drops nothing.
+DRAG_MOVES = 20          # the moves between the press and the release
+DRAG_HOLD = 0.1          # seconds the button is down before the first move
+DRAG_TRAVEL = 0.35       # seconds the moves take in all: as long as the agent's mouse of the live views takes
+DRAG_DROP_REST = 0.15    # seconds at the second point before the button comes up
+
+
+def _drag_points(x1, y1, x2, y2):
+    """The points a drag's moves go to, in order: DRAG_MOVES of them, evenly
+    spread from the first point to the second, the last one the second point
+    itself."""
+    return [(round(x1 + (x2 - x1) * move / DRAG_MOVES), round(y1 + (y2 - y1) * move / DRAG_MOVES))
+            for move in range(1, DRAG_MOVES + 1)]
 
 # AT-SPI action names that mean "activate this control", in preference
 # order. GTK publishes "click" / "press" / "activate"; Gecko "jump" on links
@@ -403,6 +424,37 @@ class _AgentScreenInput:
                 time.sleep(CLICK_GAP)
         self.settle()
 
+    def drag(self, x1, y1, x2, y2, along=None):
+        """Hold the left button down at (x1, y1) of the Agent screen, in its
+        pixels, move to (x2, y2) and let go there, at a drag's paces
+        (DRAG_HOLD and the others). The window at the first point gets the
+        keyboard, as for a click. `along()` is called once the button is
+        down: it sends the agent's mouse of the live views on to the second
+        point and gives the seconds that takes, and the moves are spread over
+        them. Once the button is down its release always follows, after a
+        failure too."""
+        self._fake(_X_MOTION, 0, x1, y1)
+        window = struct.unpack_from("<I", self._ask(_x_request(_X_QUERY_POINTER, 0, struct.pack("<I", self.root))), 12)[0]
+        if window:
+            self.give_keyboard(window)
+        global _agent_screen_seen
+        _agent_screen_seen = frozenset(self._app_windows())      # what was on show when the press chose its window
+        time.sleep(0.05)
+        self._fake(_X_BUTTON_PRESS, _X_LEFT_BUTTON)
+        try:
+            time.sleep(DRAG_HOLD)
+            seconds = along() if along else DRAG_TRAVEL
+            for x, y in _drag_points(x1, y1, x2, y2):
+                time.sleep(seconds / DRAG_MOVES)
+                self._fake(_X_MOTION, 0, x, y)
+            time.sleep(DRAG_DROP_REST)
+        finally:
+            # A press alone leaves the button held down. X is waited for here:
+            # after a failure the connection ends at once, and a request X
+            # has not done by then is lost.
+            self._fake(_X_BUTTON_RELEASE, _X_LEFT_BUTTON)
+            self.settle()
+
     def scroll(self, x, y, notches, horizontal=False):
         """Move to (x, y) of the Agent screen, in its pixels, and turn the
         wheel there: `notches` notches down or right, up or left when the
@@ -631,6 +683,27 @@ def _agent_screen_click(x, y, count=1, right=False, stop=None):
             return False
         with _AgentScreenInput() as inp:
             inp.click(x, y, button=_X_RIGHT_BUTTON if right else _X_LEFT_BUTTON, count=count)
+        return True
+    finally:
+        screen.mouse_up()
+
+
+def _agent_screen_drag(x1, y1, x2, y2, stop=None):
+    """One drag of ground_drag on the Agent screen: the agent's mouse of the
+    app's live views travels to the first point and goes down, as for a click
+    (_agent_screen_click). The Agent screen's own pointer presses there, and
+    the two go on to the second point together, where the button comes up
+    (_AgentScreenInput.drag). The agent's mouse comes up again after a
+    failure or a Stop too. False when the run was stopped before the press
+    went out: nothing was sent then."""
+    from ...agent_screen.linux.service import agent_screen
+    screen = agent_screen()
+    wait = screen.mouse_to(x1, y1)
+    try:
+        if not _agent_screen_rest(wait, stop):
+            return False
+        with _AgentScreenInput() as inp:
+            inp.drag(x1, y1, x2, y2, along=lambda: screen.mouse_drag_to(x2, y2))
         return True
     finally:
         screen.mouse_up()
@@ -914,10 +987,11 @@ class ControllerService:
         self.elements_mapping = {}
         self.application_name = ""
         self.stop_event = stop_event
-        # An Agent screen run: left_click, right_click, input, scroll and
-        # typewrite work on the Agent screen (agent_screen/linux/service.py),
-        # each by its Agent screen branch, with the Agent screen's own pointer
-        # and keyboard (_AgentScreenInput above). Off by default: the person's
+        # An Agent screen run: left_click, right_click, input, scroll,
+        # typewrite, ground_click and ground_drag work on the Agent screen
+        # (agent_screen/linux/service.py), each by its Agent screen branch,
+        # with the Agent screen's own pointer and keyboard (_AgentScreenInput
+        # above). Off by default: the person's
         # own screen.
         # The controller view sets it from the run's `control`.
         self.agent_screen = False
@@ -1290,6 +1364,100 @@ class ControllerService:
         except Exception as e:
             logger.error(f"Error right-clicking element {index}: {str(e)}")
             return {"status": "error", "action": "right_click", "index": index, "message": str(e)}
+
+    # ---- The two tools for what has no element: ground_click and ground_drag.
+    # A point of the screenshot is clicked or dragged as it is: no element is
+    # looked up, so nothing of one is checked or followed.
+
+    def _ground_point(self, x, y):
+        """A point of the screenshot, given from 0 to 1000 across it whatever
+        its size in pixels, as the point of the screen it shows, in the units
+        a scan's boxes have: of the Agent screen there, else of the person's
+        whole desktop, every monitor, which the scan's picture is of.
+        ValueError, in words for the model, for what is no such point."""
+        try:
+            x, y = float(x), float(y)
+        except (TypeError, ValueError):
+            raise ValueError(f"A point is two numbers from 0 to 1000, got ({x}, {y})")
+        if not (0 <= x <= 1000 and 0 <= y <= 1000):
+            raise ValueError(f"A point goes from 0 to 1000 across the screenshot, whatever its size in pixels, got "
+                             f"({x:g}, {y:g}): divide a pixel by the picture's width (or height) and multiply by 1000")
+        if self.agent_screen:
+            from ...agent_screen.linux.service import agent_screen
+            place = agent_screen().screen
+        else:
+            place = get_screen()
+        left, top, wide, high = place["x"], place["y"], place["width"], place["height"]
+        # 1000 is the last point of the screen, not the one past it
+        return left + min(round(x * wide / 1000), wide - 1), top + min(round(y * high / 1000), high - 1)
+
+    def ground_click(self, x, y, button="left", clicks=1):
+        """ground_click: a click at a point of the screenshot, for what has
+        no element: the left button one to three times, or the right one
+        once. The point goes from 0 to 1000 (_ground_point). On the person's
+        screen it is the pointer click an element gets (click, right_click),
+        through the portal. On the Agent screen it is that screen's own
+        pointer, with the agent's mouse of the live views
+        (_agent_screen_click). To write there, the agent uses typewrite right
+        after."""
+        said = {"action": "ground_click", "x": x, "y": y}
+        try:
+            at_x, at_y = self._ground_point(x, y)
+            right = str(button).strip().lower() == "right"
+            clicks = 1 if right else max(1, min(int(clicks or 1), 3))
+            if self.agent_screen:
+                if not _agent_screen_click(at_x, at_y, clicks, right, self.stop_event):
+                    return {"status": "stopped", **said, "message": "Stopped by user"}
+            else:
+                get_input().click(at_x, at_y, button=BTN_RIGHT if right else BTN_LEFT, count=clicks)
+            logger.info(f"ground_click at ({at_x}, {at_y})")
+            time.sleep(1.0)     # the same rest as after an element's click: what it set off has shown by the next look
+            return {"status": "success", **said, "button": "right" if right else "left", "clicks": clicks}
+        except Exception as e:
+            logger.error(f"Error in ground_click at ({x}, {y}): {str(e)}")
+            return {"status": "error", **said, "message": str(e)}
+
+    def ground_drag(self, from_x, from_y, to_x, to_y):
+        """ground_drag: the left button held down at one point of the
+        screenshot, moved to another and let go there. Both points go from 0
+        to 1000 (_ground_point). On the person's screen it is the pointer's
+        drag, through the portal (_drag). On the Agent screen it is that
+        screen's own pointer, with the agent's mouse of the live views
+        (_agent_screen_drag)."""
+        said = {"action": "ground_drag", "from_x": from_x, "from_y": from_y, "to_x": to_x, "to_y": to_y}
+        try:
+            start, end = self._ground_point(from_x, from_y), self._ground_point(to_x, to_y)
+            if self.agent_screen:
+                if not _agent_screen_drag(*start, *end, self.stop_event):
+                    return {"status": "stopped", **said, "message": "Stopped by user"}
+            else:
+                self._drag(*start, *end)
+            logger.info(f"ground_drag from {start} to {end}")
+            time.sleep(1.0)     # as after a click: what the drag set off has shown by the next look
+            return {"status": "success", **said}
+        except Exception as e:
+            logger.error(f"Error in ground_drag from ({from_x}, {from_y}) to ({to_x}, {to_y}): {str(e)}")
+            return {"status": "error", **said, "message": str(e)}
+
+    def _drag(self, x1, y1, x2, y2):
+        """The person's screen: the pointer's left button down at (x1, y1),
+        moved to (x2, y2) and let go there, through the portal, at a drag's
+        paces (DRAG_HOLD and the others). Once the button is down it comes up
+        again, after a failure too."""
+        inp = get_input()
+        inp.move(x1, y1)
+        time.sleep(0.05)
+        inp.button(BTN_LEFT, True)
+        try:
+            time.sleep(DRAG_HOLD)
+            for x, y in _drag_points(x1, y1, x2, y2):
+                time.sleep(DRAG_TRAVEL / DRAG_MOVES)
+                inp.move(x, y)
+            time.sleep(DRAG_DROP_REST)
+        except BaseException:
+            inp.release_all()            # a press alone leaves the button held down; this one never raises
+            raise
+        inp.button(BTN_LEFT, False)
 
     def scroll(self, index, direction):
         """Scroll an element in a specified direction"""

@@ -158,9 +158,9 @@ class ControllerView:
         screen, the default). The main driver sets it. On the Agent screen the
         shell tool runs its commands through AgentScreenShell (tool/shell.rs),
         so an app a command starts opens there, and left_click, right_click,
-        input, typewrite, scroll, hotkey and screenshot do their work there,
-        by the Agent screen branch in the tool itself (ControllerService,
-        HotkeyService, ScreenshotService). switch_app is a tool of the Agent
+        input, typewrite, scroll, hotkey, screenshot, ground_click and
+        ground_drag do their work there, by the Agent screen branch in the
+        tool itself (ControllerService, HotkeyService, ScreenshotService). switch_app is a tool of the Agent
         screen alone (tool/switch_app.rs), and so are push_screen and
         ask_user, the two that reach the user (the methods below)."""
         return self._control
@@ -810,6 +810,21 @@ class ControllerView:
                     
                     result = self.screenshot_service.capture_element(rect, element_id)
                     result["index"] = element_id
+                    results.append(result)
+                    if result.get("status") == "error":
+                        return result
+
+                # The two for what has no element: a point of the screenshot, with no element to look up or check.
+                elif action_type == "ground_click":
+                    result = self.controller_service.ground_click(action_item.get("x"), action_item.get("y"),
+                                                                  action_item.get("button"), action_item.get("clicks", 1))
+                    results.append(result)
+                    if result.get("status") == "error":
+                        return result
+
+                elif action_type == "ground_drag":
+                    result = self.controller_service.ground_drag(action_item.get("from_x"), action_item.get("from_y"),
+                                                                 action_item.get("to_x"), action_item.get("to_y"))
                     results.append(result)
                     if result.get("status") == "error":
                         return result

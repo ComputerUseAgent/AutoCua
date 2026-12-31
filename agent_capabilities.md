@@ -2873,7 +2873,7 @@ through AT-SPI2, captures the screen through the XDG portal, is tested on GNOME 
 wakes up Electron and Chromium trees that publish nothing, and pulls whole application trees in
 one D-Bus call (1,952 GNOME Shell nodes in 29 ms). Text the toolkit never publishes (an
 editor's lines, a canvas, a label-less control, a Flutter app such as App Center) has no
-number: there is no OCR, and the model sees it only in the picture. It emits the same numbered tree and annotated screenshot the other platforms
+number: there is no OCR, so the model sees it in the picture and clicks or drags it at its point with `ground_click` and `ground_drag`. It emits the same numbered tree and annotated screenshot the other platforms
 consume.
 
 The agent, controller and launcher branch are there too: `"computer use"` on a Linux host runs
