@@ -13,8 +13,14 @@ warnings.filterwarnings("ignore", category=SyntaxWarning, module=r".*pywinauto.*
 from pywinauto import Desktop, Application
 from pywinauto.controls.uiawrapper import UIAWrapper
 from pywinauto import uia_element_info
+try:
+    from pywinauto import __version__ as _pywinauto_version
+    from pywinauto.controls.uiawrapper import UiaMeta
+    if _pywinauto_version != "0.6.9":
+        UiaMeta = None  # _uia_wrapper's steps are 0.6.9's
+except Exception:
+    UiaMeta = None  # another pywinauto: _uia_wrapper makes the plain call
 import comtypes.client
-from .ocr_detection import OCRScanner
 import time
 from win32api import RGB
 import win32gui
@@ -42,22 +48,21 @@ FRONTEND = True    # Set to True when running from app.py to send annotated imag
 # and what DEBUG writes to disk, so the debug dump is always byte-identical to the
 # payload. Callers must NOT re-encode.
 #
-# One cap, matching mac/tree/element.py: the delivered image fits inside full HD
-# (1080p). Orientation-agnostic - long side <= 1920, short side <= 1080 - aspect
-# preserved, never upscaled: a 1080p monitor's capture is sent as is, anything
-# bigger (4K, HiDPI laptops) is scaled down to fit.
+# One cap, matching mac/tree/element.py: the delivered image fits inside 720p.
+# Orientation-agnostic - long side <= 1280, short side <= 720 - aspect preserved,
+# never upscaled: a capture already inside the box is sent as is, anything bigger
+# (1080p, 1440p, 4K, HiDPI laptops) is scaled down to fit.
 #
-# Why 1080p: Claude 4.7+ and GPT-6 read an image up to ~2500 px natively and bill
-# per patch, so the cost follows the delivered pixel count. A 16:9 1440p or 4K
-# monitor used to send 2300x1293 (~3900 Claude tokens per step) and now sends
-# 1920x1080 (~2690) - about 31% less. 16:10 and 3:2 HiDPI panels save ~45% (the
-# mac tree's 13" Air: ~4300 -> ~2340). A 1080p monitor was already sent as is, so
-# it is unchanged. Gemini 3 bills a flat ~1066 whatever the size; older Claude
-# models downsize to <=1568 either way. The bytes ride the never-cached live
-# message on EVERY step and shrink with the pixel count too. Labels are drawn
-# AFTER the resize at a fixed pixel size, so they are untouched.
-LLM_IMAGE_LONG_EDGE = 1920
-LLM_IMAGE_SHORT_EDGE = 1080
+# Why 720p (the owner's order, 2026-12-30; it was 1080p before): Claude 4.7+ and
+# GPT-6 bill an image per patch, so the cost follows the delivered pixel count,
+# and 720p has 4/9 of the pixels of 1080p: about 56% fewer image tokens on every
+# step. Gemini 3 bills a flat ~1066 whatever the size. The bytes ride the
+# never-cached live message on EVERY step and shrink with the pixel count too.
+# Measured on a 2560x1600 panel, which sends 1152x720 instead of 1728x1080: 124 KB
+# of JPEG instead of 250, and the shrink and the encode take 25 ms instead of 34.
+# Labels are drawn AFTER the resize, at a size that follows the cap (below).
+LLM_IMAGE_LONG_EDGE = 1280
+LLM_IMAGE_SHORT_EDGE = 720
 
 
 def llm_image_shrink(width, height):
@@ -89,8 +94,11 @@ LLM_IMAGE_MEDIA_TYPE = "image/jpeg"
 # Index-label styling. Drawn AFTER the downscale, so these are literal delivered
 # pixels. The stroke is a thin rim hugging the glyphs, NOT a filled chip - it
 # gives contrast on light, dark, and magenta-ish UI without hiding what's under it.
-LABEL_FONT_SIZE = 13
-LABEL_STROKE = 2
+# Both follow the delivered image's resolution, as in mac/tree/element.py: 13 and
+# 2 at 1080p, 9 and 1 at 720p. A label that stays larger covers a small element
+# and reaches into the next line of a dense text.
+LABEL_FONT_SIZE = round(13 * LLM_IMAGE_SHORT_EDGE / 1080)
+LABEL_STROKE = max(1, round(2 * LLM_IMAGE_SHORT_EDGE / 1080))
 LABEL_STROKE_COLOR = (0, 0, 0)
 
 # The plain screenshot mirrored to the frontend is a human-facing preview, not an
@@ -223,6 +231,20 @@ def _get_scan_cache_request():
         _scan_cache_request = cache
     return _scan_cache_request
 
+def _uia_wrapper(element):
+    """pywinauto's wrapper for an element: what
+    UIAWrapper(UIAElementInfo(element)) gives, by pywinauto's own steps, each
+    made once. The plain call asks the app for the control type up to twice to pick
+    the wrapper's class, and sets the wrapper up twice (0.4 ms an element,
+    measured). Anything unexpected: the plain call."""
+    info = uia_element_info.UIAElementInfo(element)
+    try:
+        wrapper = object.__new__(UiaMeta.control_type_to_cls.get(info.control_type, UIAWrapper))
+        wrapper.__init__(info)
+        return wrapper
+    except Exception:
+        return UIAWrapper(info)
+
 # The agent's own edge glow (AutoCua/utils/agent_glow.py): four click-through
 # layered strips over the screen edges, all of this one window class. They hide
 # nothing and are no app, popup or overlay, so every window scan below skips
@@ -231,6 +253,25 @@ def _get_scan_cache_request():
 _AGENT_GLOW_CLASS = "LavenderScreenGlow"
 
 # ========== LAYER DETECTION FUNCTIONS ==========
+def _core_window_on_show():
+    """Whether any top-level CoreWindow is on the screen: visible and not
+    cloaked. The overlays detect_windows_overlay knows are CoreWindows; a
+    closed one keeps its window, cloaked (measured: Start, Search, the
+    Notification Center), and UI Automation does not list it. Asked of Win32,
+    in microseconds. True when the answer cannot be had, so the caller asks
+    UI Automation as before."""
+    try:
+        hwnd = win32gui.FindWindowEx(None, None, "Windows.UI.Core.CoreWindow", None)
+        for _ in range(1000):
+            if not hwnd:
+                return False
+            if win32gui.IsWindowVisible(hwnd) and not is_window_cloaked(hwnd):
+                return True
+            hwnd = win32gui.FindWindowEx(None, hwnd, "Windows.UI.Core.CoreWindow", None)
+    except Exception:
+        pass
+    return True
+
 def detect_windows_overlay():
     """Check root UIA children for Windows overlays (Start, Search, Notifications, etc.)"""
     
@@ -243,6 +284,13 @@ def detect_windows_overlay():
         "quick settings": "Quick Settings",
         "windows shell experience host": "Windows Shell",
     }
+    
+    # The walk below asks UI Automation for the desktop's windows, and with
+    # no overlay open it goes through all of them: 0.2 to 0.5 s (measured, the
+    # time goes after the last window it lists). An overlay it can find is a
+    # CoreWindow on the screen: with none there, the answer is None.
+    if not _core_window_on_show():
+        return None
     
     try:
         root = _uia.GetRootElement()
@@ -504,7 +552,7 @@ def get_topmost_layers():
         if popup:
             # A flyout open ON TOP of the overlay (e.g. the Start menu power
             # menu with Sleep/Shut down/Restart) is a separate popup window -
-            # without this it would be discarded and only OCR would see it.
+            # without this it would be discarded.
             hwnd, name, class_name = popup
             result["overlay_popup"] = {"type": "popup", "name": name, "class": class_name, "hwnd": hwnd}
         if app:
@@ -526,54 +574,6 @@ def get_topmost_layers():
     return result
 
 
-def _ocr_lines_of_front_app(lines, layer):
-    """The OCR lines that lie on the app in front.
-
-    The OCR reads the whole screen: every window that shows beside or behind
-    the one in front, and the desktop. Elements come only from the window in
-    front, so the words outside it are not offered either (as in
-    mac/tree/element.py). A line whose middle is inside that window's box
-    stays. Outside it, a line goes when the window a click at its middle would
-    reach is behind that window and is not one of its own (the main window
-    behind its own dialog stays). What is ahead of it in the z-order (a menu,
-    a dialog, the Start menu) and the taskbar keep their words as before.
-    `layer` is the app window the scan reads: the second layer's while an
-    overlay, the tray overflow or a popup is on top. With no app in front (the
-    desktop is read), or when the windows cannot be listed, every line stays."""
-    hwnd = (layer or {}).get("hwnd")
-    if not lines or not hwnd or layer.get("class") in ("Progman", "WorkerW"):
-        return lines
-    try:
-        # EnumWindows lists top-level windows in z-order, topmost first:
-        # everything after the app's window is behind it.
-        order = []
-        win32gui.EnumWindows(lambda h, _: order.append(h) or True, None)
-        behind = set(order[order.index(hwnd) + 1:])
-        app = win32gui.GetAncestor(hwnd, win32con.GA_ROOTOWNER)
-        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
-    except Exception:
-        return lines
-    kept, outside = [], {}
-    for line in lines:
-        x, y = (line["left"] + line["right"]) // 2, (line["top"] + line["bottom"]) // 2
-        if not (left <= x < right and top <= y < bottom):
-            try:
-                # WindowFromPoint answers as a click there would: it looks
-                # through click-through and see-through windows (the agent's
-                # glow, an idle overlay).
-                at = win32gui.GetAncestor(win32gui.WindowFromPoint((x, y)), win32con.GA_ROOT)
-                if at not in outside:
-                    outside[at] = (at in behind and
-                                   win32gui.GetAncestor(at, win32con.GA_ROOTOWNER) != app and
-                                   win32gui.GetClassName(at) != "Shell_TrayWnd")
-                if outside[at]:
-                    continue
-            except Exception:
-                pass  # no answer for this point: the line stays
-        kept.append(line)
-    return kept
-
-
 # Web pages that were not ready within the wait of _wait_for_web_pages: they
 # are not waited for a second time.
 _web_pages_not_ready = set()
@@ -585,8 +585,8 @@ def _wait_for_web_pages(hwnd, limit=2.0):
     Chrome and what is built on it (Edge, Brave, Electron apps, WebView2) make
     a page's elements only once a program asks for them, and in the
     background. The read right after that first ask got the browser's own
-    buttons and an empty page: the page's words came as OCR lines, its buttons
-    and links not at all, and only the next scan had them. Each page that
+    buttons and an empty page: the page's own buttons and links were missing,
+    and only the next scan had them. Each page that
     shows has a child window of its own (Chrome_RenderWidgetHostHWND). It is
     asked here, and until its elements are there the root under it has an
     empty box: 0.02 to 0.7 s after the ask (measured; the longest on a page of
@@ -1028,6 +1028,22 @@ BROWSER_CONFIG = {
     }
 }
 
+def _taskbar_window():
+    """The taskbar's wrapper, by its window handle. pywinauto's search for it
+    asks UI Automation for the desktop's windows first (0.2 to 0.5 s,
+    measured); the handle gives the same element in 2 ms. When there is not
+    exactly one taskbar on show that way, the search as before."""
+    try:
+        hwnd = win32gui.FindWindow("Shell_TrayWnd", None)
+        if (hwnd and not win32gui.FindWindowEx(None, hwnd, "Shell_TrayWnd", None)
+                and win32gui.IsWindowVisible(hwnd) and not is_window_cloaked(hwnd)):
+            info = uia_element_info.UIAElementInfo(hwnd)
+            if info.class_name == "Shell_TrayWnd" and info.visible:
+                return UIAWrapper(info)
+    except Exception:
+        pass
+    return Desktop(backend="uia").window(class_name="Shell_TrayWnd").wrapper_object()
+
 # ========== SCANNER CLASS ==========
 class UIElementScanner:
     def __init__(self, config, frontend_callback=None):
@@ -1041,7 +1057,6 @@ class UIElementScanner:
         self.element_index = 0  # Global index counter
         self.win32_thread = None  # Thread handle for parallel Win32 scan
         self.raw_uia_thread = None  # Thread handle for parallel raw UIA scan
-        self.ocr_thread = None  # Thread handle for parallel OCR scan
         self.taskbar_thread = None  # Thread handle for parallel taskbar scan
         # Per-scan taskbar gate (detect_taskbar_visibility). Visible until a scan
         # decides otherwise, so get_scan_data / save_to_file called before any
@@ -1050,9 +1065,6 @@ class UIElementScanner:
         # lookups (Snipping Tool) see an empty taskbar while it is off screen.
         self.taskbar_visible = True
         self.taskbar_hidden_reason = None  # None while visible, else why it was left out
-        self.ocr_scanner = None  # OCR scanner instance
-        self.ocr_words = []  # Raw OCR results (filtered later)
-        self.disabled_button_rects = []  # Rects of disabled buttons (block their OCR shadows)
         self.application_name = "Desktop"  # Store the application name
         self.elements_to_draw = []  # List for screenshot bounding boxes
         self.elements_mapping = {}  # Mapping of index to element for controller
@@ -1705,8 +1717,6 @@ class UIElementScanner:
         self.taskbar_hidden_reason = None
         self.win32_elements = []  # Clear Win32 parallel scan results
         self.raw_uia_elements = []  # Clear raw UIA parallel scan results
-        self.ocr_words = []  # Clear OCR results
-        self.disabled_button_rects = []  # Clear disabled button rects
         # The scanner instance is session-long: without this reset,
         # found_elements accumulates every prior step's elements (and their
         # COM wrappers) forever. Must happen before any scan thread starts.
@@ -1725,11 +1735,6 @@ class UIElementScanner:
         self.second_layer_tree = []
         self.top_layer_info = None
         self.second_layer_info = None
-        
-        # Start OCR scan in parallel (full screen, thread-safe)
-        self.ocr_scanner = OCRScanner()
-        self.ocr_thread = threading.Thread(target=self.ocr_scanner.scan)
-        self.ocr_thread.start()
         
         # Detect visible layers using visibility-based detection (no focus required)
         layers = get_topmost_layers()
@@ -1752,9 +1757,8 @@ class UIElementScanner:
             self._start_taskbar_scan()
             self._scan_layer(self.top_layer_info, self.top_layer_tree, is_top_layer=True)
             # Flyout popup layered above an overlay (e.g. Start power menu):
-            # scan it into the same top-layer tree so its items are native
-            # elements, not OCR leftovers. Runs after the overlay scan so its
-            # own app_rect governs its visibility math.
+            # scan it into the same top-layer tree. Runs after the overlay scan
+            # so its own app_rect governs its visibility math.
             if layers.get("overlay_popup") and self.top_layer_info["type"] == "overlay":
                 self._scan_layer(layers["overlay_popup"], self.top_layer_tree, is_top_layer=False)
         else:
@@ -1793,8 +1797,8 @@ class UIElementScanner:
                     time.sleep(0.25)
                 print("Browser loaded. Rescanning...")
 
-                # Taskbar thread appends to disabled_button_rects, which is
-                # about to be reset - settle it, then rescan it too.
+                # Taskbar thread appends to found_elements, which is about to
+                # be reset - settle it, then rescan it too.
                 if self.taskbar_thread is not None:
                     self.taskbar_thread.join()
                     self.taskbar_thread = None
@@ -1806,8 +1810,6 @@ class UIElementScanner:
                 self.element_tree = []
                 self.win32_elements = []
                 self.raw_uia_elements = []
-                self.ocr_words = []
-                self.disabled_button_rects = []
                 self.element_index = 0
                 self.elements_to_draw = []
                 self.elements_mapping = {}
@@ -1815,13 +1817,6 @@ class UIElementScanner:
                 for element_type in self.config:
                     if self.config[element_type]["track"]:
                         self.found_elements[element_type] = []
-                
-                # Restart OCR scan (previous one captured loading state)
-                if self.ocr_thread is not None:
-                    self.ocr_thread.join()
-                self.ocr_scanner = OCRScanner()
-                self.ocr_thread = threading.Thread(target=self.ocr_scanner.scan)
-                self.ocr_thread.start()
                 
                 # Rescan using layer-based approach. The loading wait can
                 # outlast a full-screen toggle (F11, video) or an auto-hide
@@ -1862,7 +1857,7 @@ class UIElementScanner:
         # Merge and deduplicate all results (merges into element_tree)
         self._dedupe_and_merge()
             
-        # Taskbar rects must be available before OCR filtering. The scan runs
+        # The taskbar must be read before the numbering below. Its scan runs
         # on a parallel thread started before the main walk; the serial scan
         # remains as a fallback in case COM refused the worker thread - never
         # for a taskbar that is off screen, whose tree is empty on purpose.
@@ -1875,17 +1870,6 @@ class UIElementScanner:
                 self._scan_element_recursive(taskbar, self.taskbar_tree, 0, skip_visibility=True)
             except Exception as e:
                 pass
-        
-        # Wait for OCR thread to complete
-        if self.ocr_thread is not None:
-            self.ocr_thread.join()
-            self.ocr_thread = None
-            self.ocr_words = self.ocr_scanner.get_lines()
-        
-        # Filter OCR results against UIA elements, merge survivors into tree
-        self.ocr_words = _ocr_lines_of_front_app(
-            self.ocr_words, self.second_layer_info or self.top_layer_info)
-        self._filter_and_merge_ocr()
         
         # Re-index entire tree in document order for continuous numbering
         self.element_index = 0
@@ -1905,87 +1889,6 @@ class UIElementScanner:
         if DEBUG:
             self.save_to_file()
 
-    def _filter_and_merge_ocr(self):
-        """Filter OCR lines against UIA elements, nest survivors into the tree.
-        Only leaf element rects (no children) claim screen space. Parent containers
-        are structural wrappers — gaps between their children are where OCR fills in.
-        Surviving OCR lines are inserted into the deepest matching container rather
-        than appended flat at the end.
-        """
-        if not self.ocr_words:
-            return
-        
-        # Collect only leaf element rects (elements with no children actually claim screen space)
-        leaf_rects = []
-        self._collect_leaf_rects(self.element_tree, leaf_rects)
-        self._collect_leaf_rects(self.taskbar_tree, leaf_rects)
-        leaf_rects.extend(self.disabled_button_rects)
-        
-        # Filter OCR lines: discard if overlapping a detected leaf element, keep otherwise
-        kept_lines = []
-        for line in self.ocr_words:
-            cx = (line["left"] + line["right"]) // 2
-            cy = (line["top"] + line["bottom"]) // 2
-            
-            overlaps_leaf = False
-            for rect in leaf_rects:
-                if rect.left <= cx <= rect.right and rect.top <= cy <= rect.bottom:
-                    overlaps_leaf = True
-                    break
-            
-            if not overlaps_leaf:
-                kept_lines.append(line)
-        
-        # Nest each surviving OCR line into the deepest matching container in the tree
-        for line in kept_lines:
-            self.element_index += 1
-            line_rect = Rect(line["left"], line["top"], line["right"], line["bottom"])
-            
-            element_info = {
-                "element": None,
-                "name": line["text"],
-                "aria_role": "",
-                "type": "OCR_TEXT",
-                "active": True,
-                "index": self.element_index,
-                "value": None,
-                "actions": None,
-                "visibility": "full",
-                "clipped_by": None,
-                "rect": line_rect,
-                "visible_rect": line_rect,
-                "children": [],
-                "source": "ocr"
-            }
-            
-            # Find deepest container and insert there
-            cx = (line["left"] + line["right"]) // 2
-            cy = (line["top"] + line["bottom"]) // 2
-            target_list = self._find_deepest_container(self.element_tree, cx, cy)
-            target_list.append(element_info)
-            
-            # Add to elements mapping for controller (index updated later by reindex)
-            self.elements_mapping[str(self.element_index)] = {
-                'element': None,
-                'rect': line_rect,
-                'visible_rect': line_rect,
-                'name': line["text"],
-                'aria_role': '',
-                'type': 'OCR_TEXT',
-                'value': None,
-                'visibility': 'full',
-                'clipped_by': None
-            }
-            
-            # Add to screenshot draw list
-            self.elements_to_draw.append({
-                "rect": line_rect,
-                "index": self.element_index,
-                "depth": 0,
-                "visibility": "full",
-                "source": "ocr"
-            })
-    
     def _reindex_tree(self, tree_list):
         """Walk tree in document order and assign continuous indices."""
         for item in tree_list:
@@ -2020,77 +1923,13 @@ class UIElementScanner:
                     "rect": rect,
                     "index": item["index"],
                     "depth": depth,
-                    "visibility": item.get("visibility", "full"),
-                    "source": item.get("source", "")
+                    "visibility": item.get("visibility", "full")
                 })
             if item.get("browser_top_layer") is not None:
                 self._rebuild_draw_list(item["browser_top_layer"], depth + 1)
                 self._rebuild_draw_list(item["browser_second_layer"], depth + 1)
             elif item.get("children"):
                 self._rebuild_draw_list(item["children"], depth + 1)
-
-    def _find_deepest_container(self, tree_list, cx, cy):
-        """Find the deepest element whose rect contains the point (cx, cy).
-        Returns the children list of that element, or the top-level tree_list
-        if no container claims the point. Also checks browser_second_layer.
-        """
-        for item in tree_list:
-            rect = item.get("rect") or item.get("visible_rect")
-            if not rect:
-                continue
-            
-            if rect.left <= cx <= rect.right and rect.top <= cy <= rect.bottom:
-                # Point is inside this element — try to go deeper
-                
-                # Check browser_second_layer first (OCR fills web page gaps)
-                if item.get("browser_second_layer") is not None:
-                    deeper = self._find_deepest_container(item["browser_second_layer"], cx, cy)
-                    if deeper is not item["browser_second_layer"]:
-                        return deeper
-                    # Landed in browser_second_layer but no deeper match — nest here
-                    return item["browser_second_layer"]
-                
-                # Check regular children
-                if item.get("children"):
-                    deeper = self._find_deepest_container(item["children"], cx, cy)
-                    if deeper is not item["children"]:
-                        return deeper
-                    # Children exist but none claimed the point — nest among siblings
-                    return item["children"]
-                
-                # Leaf element that contains the point — nest as its child
-                return item.setdefault("children", [])
-        
-        # No element in this list contains the point — caller decides
-        return tree_list
-    
-    _STRUCTURAL_CONTAINER_TYPES = {"Pane", "Document", "Group", "Edit"}
-
-    def _collect_leaf_rects(self, tree_list, rects):
-        """Recursively collect rects for OCR overlap checking.
-        Structural types (Pane, Document, Group) never claim screen space.
-        Edit is structural only when it has no value (content container like
-        rich text editors). Edits with a value are real textboxes — collect rect.
-        All other element types always collect their rect.
-        """
-        for item in tree_list:
-            has_children = bool(item.get("children"))
-            elem_type = item["type"]
-            is_structural = elem_type in self._STRUCTURAL_CONTAINER_TYPES
-
-            if is_structural:
-                if elem_type == "Edit" and item.get("value") and not has_children:
-                    rect = item.get("rect") or item.get("visible_rect")
-                    if rect:
-                        rects.append(rect)
-                if has_children:
-                    self._collect_leaf_rects(item["children"], rects)
-            else:
-                rect = item.get("rect") or item.get("visible_rect")
-                if rect:
-                    rects.append(rect)
-                if has_children:
-                    self._collect_leaf_rects(item["children"], rects)
 
     def _dedupe_and_merge(self):
         """Deduplicate elements from UIA, Win32, and raw UIA by coordinates, then merge into unified tree"""
@@ -2327,7 +2166,7 @@ class UIElementScanner:
         if not self.taskbar_visible:
             return  # Off screen - scan_elements never starts it then; guards future callers
         try:
-            taskbar = Desktop(backend="uia").window(class_name="Shell_TrayWnd").wrapper_object()
+            taskbar = _taskbar_window()
             self._scan_element_recursive(taskbar, self.taskbar_tree, 0, skip_visibility=True)
         except Exception:
             pass  # Silent fail - scan_elements falls back to a serial scan
@@ -3006,8 +2845,6 @@ class UIElementScanner:
 
                 is_enabled = bool(element.CachedIsEnabled)
                 if not is_enabled:
-                    if control_type == "Button" and node_rect is not None:
-                        self.disabled_button_rects.append(node_rect)
                     should_track_element = False
 
                 if should_track_element and element.CachedIsOffscreen:
@@ -3090,7 +2927,7 @@ class UIElementScanner:
                     # before the value so rich-text reads can reuse it.
                     wrapped_element = None
                     try:
-                        wrapped_element = UIAWrapper(uia_element_info.UIAElementInfo(element))
+                        wrapped_element = _uia_wrapper(element)
                     except Exception:
                         wrapped_element = None
 
@@ -3232,12 +3069,6 @@ class UIElementScanner:
 
                 is_enabled = element.is_enabled()
                 if not is_enabled:
-                    if control_type == "Button":
-                        try:
-                            node_rect = element.rectangle()
-                            self.disabled_button_rects.append(node_rect)
-                        except:
-                            pass
                     should_track_element = False
                 
                 if should_track_element and not element.is_visible():
@@ -3530,14 +3361,6 @@ class UIElementScanner:
         indent = "  " * depth  # 2 spaces per level for cleaner look
         
         for item in tree_list:
-            # OCR_TEXT elements use a distinct format
-            if item.get("source") == "ocr":
-                text = _xml_escape(item['name'])
-                file.write(f'{indent}[{item["index"]}]<Line="{text}", type="OCR_TEXT", active="True", visibility="full" />\n')
-                if item.get("children"):
-                    self._write_tree_recursive(file, item["children"], depth + 1)
-                continue
-
             # Escape special characters in name for XML
             name = _xml_escape(item['name'])
             
@@ -3661,8 +3484,8 @@ class UIElementScanner:
         annotated_image_base64 = None
         # Not conditioned on elements_to_draw: the always-scanned taskbar used to
         # keep it non-empty. With the taskbar gated out, a full-screen app with no
-        # UIA elements and no OCR text must still send its image, trip UAC
-        # detection and refresh the frontend preview.
+        # UIA elements must still send its image, trip UAC detection and refresh
+        # the frontend preview.
         if SCREENSHOT:
             # Capture full screen - may fail if UAC secure desktop is active
             try:
@@ -3726,7 +3549,6 @@ class UIElementScanner:
             for item in self.elements_to_draw:
                 rect = item["rect"]
                 index = str(item["index"])
-                is_ocr = item.get("source") == "ocr"
                 
                 # Rects are in native screen coordinates - map them into the
                 # resized image, since the drawing now happens post-downscale.
@@ -3735,14 +3557,7 @@ class UIElementScanner:
                 right = round(rect.right * scale)
                 bottom = round(rect.bottom * scale)
 
-                # OCR boxes get slight padding for breathing room
-                if is_ocr:
-                    pad = 3
-                    box = (left - pad, top - pad, right + pad, bottom + pad)
-                else:
-                    box = (left, top, right, bottom)
-                
-                draw.rectangle(box, outline=BOX_COLOR, width=2)
+                draw.rectangle((left, top, right, bottom), outline=BOX_COLOR, width=2)
 
                 label = f"[{index}]"
                 if font:
@@ -3757,14 +3572,9 @@ class UIElementScanner:
                     text_width = len(label) * 8
                     text_height = 15
                 
-                if is_ocr:
-                    # OCR: position label above the box
-                    text_x = box[0]
-                    text_y = box[1] - text_height - 2
-                else:
-                    # UIA: position label at top-left corner inside the box
-                    text_x = left + 4
-                    text_y = top + 3
+                # Position label at top-left corner inside the box
+                text_x = left + 4
+                text_y = top + 3
 
                 # Keep the label on canvas. The chip is opaque, so one drawn past
                 # an edge vanishes entirely rather than merely being clipped.
@@ -3849,14 +3659,6 @@ class UIElementScanner:
         indent = "  " * depth
         
         for item in tree_list:
-            # OCR_TEXT elements use a distinct format
-            if item.get("source") == "ocr":
-                text = _xml_escape(item['name'])
-                result += f'{indent}[{item["index"]}]<Line="{text}", type="OCR_TEXT", active="True", visibility="full" />\n'
-                if item["children"]:
-                    result += self._get_tree_text_recursive(item["children"], depth + 1)
-                continue
-
             name = _xml_escape(item['name'])
             
             # Get aria_role - default to empty if not present
@@ -4117,8 +3919,7 @@ class AgentScreenScanner(UIElementScanner):
                 "clipped_by": clipped_by, "parked": parked}
             # The picture starts at (x0, y0) of the screen: the boxes are drawn on it.
             self.elements_to_draw.append({"rect": Rect(left - x0, top_y - y0, right - x0, bottom - y0),
-                                          "index": element["n"], "depth": 0, "visibility": visibility,
-                                          "source": ""})
+                                          "index": element["n"], "depth": 0, "visibility": visibility})
             self.element_index = max(self.element_index, element["n"])
         self._picture = self.agent_screen.shot()
 

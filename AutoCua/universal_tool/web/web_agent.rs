@@ -1,6 +1,5 @@
 //! web_agent.py: the browser-agent fallback for the `web` tool. Providers
-//! with no native web-search API (together, cerebras, requesty, aws, hcompany,
-//! inco, ollama)
+//! with no native web-search API (all but service.rs's OWN_SEARCH)
 //! still have to honour the `web` action, so the query goes to the browser
 //! agent (AutoCua/browser, the Rust/CDP Chrome driver) running on the SAME
 //! provider and model; its `done` summary is the web result. The task text
@@ -24,6 +23,7 @@ use pyo3::types::{PyDict, PyInt, PyList, PySlice, PyString};
 use serde_json::json;
 
 use super::service::{fill, kwargs, print_line, str_of};
+use crate::llm_provider::llm_manager::PROVIDER_ENV_KEY;
 
 /// How often the browser agent is checked on, in seconds.
 const POLL_SEC: f64 = 0.5;
@@ -31,19 +31,6 @@ const POLL_SEC: f64 = 0.5;
 /// A `done` value shorter than this is almost certainly an activity log, not
 /// the answer: it is topped up with what the agent recorded along the way.
 const SHORT_REPORT_CHARS: usize = 200;
-
-/// The runtime (frontend) key reaches the browser agent through its env: the
-/// browser agent's __main__ has no --api_key flag, and its .env loader never
-/// overrides a var that is already set.
-const PROVIDER_ENV_KEY: [(&str, &str); 7] = [
-    ("together", "TOGETHER_API_KEY"),
-    ("cerebras", "CEREBRAS_API_KEY"),
-    ("requesty", "REQUESTY_API_KEY"),
-    ("aws", "AWS_API_KEY"),
-    ("hcompany", "HCOMPANY_API_KEY"),
-    ("inco", "INCO_API_KEY"),
-    ("ollama", "OLLAMA_API_KEY"),
-];
 
 /// The browser agent's task: str.format fills in `{query}`.
 const TASK_TEMPLATE: &str = r##"Research the following on the web and deliver the answer as a written report.
@@ -197,6 +184,9 @@ pub fn web_search<'py>(
         .add(os.getattr("pathsep")?)?
         .add(env.call_method1("get", ("PYTHONPATH", ""))?)?;
     env.set_item("PYTHONPATH", pythonpath)?;
+    // The runtime (frontend) key reaches the browser agent through its env: the
+    // browser agent's __main__ has no --api_key flag, and its .env loader never
+    // overrides a var that is already set.
     if api_key.is_truthy()? {
         let named = provider.cast::<PyString>().ok().and_then(|p| p.to_str().ok());
         if let Some((_, var)) = PROVIDER_ENV_KEY.iter().find(|(name, _)| Some(*name) == named) {

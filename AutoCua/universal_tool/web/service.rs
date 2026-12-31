@@ -44,13 +44,14 @@ use super::openrouter::web_search as openrouter_web_search;
 use super::perplexity_search::web_search as perplexity_web_search;
 use super::web_agent::{web_search as web_agent_web_search, Failure};
 use crate::llm_provider::custom_search_provider::service as custom_search;
+use crate::llm_provider::llm_manager::PROVIDER_CLASSES;
 
-/// Providers with no native web-search API: the query goes to the first
-/// search service whose key is set (custom_search_provider), or to the
-/// browser agent on the same provider+model when none is (see web_agent.rs).
-/// Explicit membership, not a catch-all: a typo'd provider must still fail
-/// fast below.
-const BROWSER_FALLBACK_PROVIDERS: [&str; 7] = ["together", "cerebras", "requesty", "aws", "hcompany", "inco", "ollama"];
+/// Providers with a native web-search API (`answer`, below). For any other of
+/// AutoCua's the query goes to the first search service whose key is set
+/// (custom_search_provider), or to the browser agent on the same
+/// provider+model when none is (see web_agent.rs). A typo'd provider is none
+/// of AutoCua's (PROVIDER_CLASSES), so it still fails fast below.
+const OWN_SEARCH: [&str; 6] = ["openrouter", "groq", "openai", "anthropic", "google", "perplexity"];
 
 // The answers, filled in by Python's str.format: each {} is written as an
 // f-string writes it, and {{ }} are the braces themselves.
@@ -342,7 +343,8 @@ impl WebService {
     /// the <tool> wrapper), a Python str.
     fn answer<'py>(&self, py: Python<'py>, query: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let name = self.name.as_deref();
-        let is_fallback_provider = name.is_some_and(|n| BROWSER_FALLBACK_PROVIDERS.contains(&n));
+        let is_fallback_provider =
+            name.is_some_and(|n| PROVIDER_CLASSES.iter().any(|(known, _)| *known == n) && !OWN_SEARCH.contains(&n));
         let service = if is_fallback_provider { custom_search::with_key(py)? } else { None };
         // Single attempt: a browse run is minutes long, and the browser
         // agent's own LLM manager already retries each call.

@@ -1504,7 +1504,7 @@ both need a few distro packages that pip cannot install. See [Linux, from pip](#
 ## Why it holds up on real software
 
 **No pixel guessing.** The model picks a numbered element from the operating system's
-accessibility tree (fused with OCR on Windows and Linux), and a number it was never shown is
+accessibility tree (fused with OCR on Linux), and a number it was never shown is
 rejected before anything moves. On macOS it can name a point of the picture too, only for what
 has no number: a canvas, a map, a drawing.
 
@@ -1724,10 +1724,9 @@ both.
 
 The same contract, built out of what Windows offers.
 
-One UI Automation cached round trip pulls 18 properties for the whole subtree, then four
-threads run in parallel: WinRT OCR, a taskbar walk, a Win32 backend scan and a raw UIA scan of
-the Start menu. The results are merged and deduped at 5 px, with OCR lines nested into the
-deepest container that does not already hold a labelled element there. Chromium browsers are
+One UI Automation cached round trip pulls 18 properties for the whole subtree, then three
+threads run in parallel: a taskbar walk, a Win32 backend scan and a raw UIA scan of the Start
+menu. The results are merged and deduped at 5 px. Chromium browsers are
 launched with `--force-renderer-accessibility` so they publish their full tree, and page loads
 are gated by polling the toolbar reload button until it stops saying "Stop".
 
@@ -1802,7 +1801,7 @@ runtime changes behaviour:
 | Click | `left_click` (1, 2 or 3 clicks), `right_click` | same |
 | Type | `input`, `typewrite` | same |
 | Navigate | `scroll`, `hotkey`, `screenshot`, `drag_drop` | `scroll`, `hotkey`, `screenshot` |
-| No element there | `ground_click` (a point of the screenshot, left or right, 1, 2 or 3 clicks), `ground_drag` (hold at one point, release at another) | - |
+| No element there | `ground_click` (a point of the screenshot, left or right, 1, 2 or 3 clicks), `ground_drag` (hold at one point, release at another) | same |
 | System | `open_app`, `shell` (zsh), `applescript` | `open_app`, `shell` (PowerShell) |
 | Delegate | `sub_agent` (coder_agent, browser_agent, ios_agent, android_agent), `agent_wait`, `web` | `sub_agent` (coder_agent, browser_agent, android_agent), `agent_wait`, `web` |
 | State | `todo_list`, `update_todo`, `scratchpad`, `wait`, `done` | same |
@@ -2845,7 +2844,7 @@ AutoCua/
   computer/                computer use, Rust: the one desktop loop for macOS, Windows and Linux, and its skills; mac/, windows/, linux/ hold each system's prompts
   mac/  windows/  linux/   computer use, each system's own parts: controller, tree, sandbox, tool_registry
     controller/tool/         open_app, screenshot, applescript, kernel_input
-    tree/                    accessibility scanner, with OCR on Windows and Linux
+    tree/                    accessibility scanner, with OCR on Linux
   browser/                 the Rust browser agent; connector/AutoCuaBridge/ is the AutoCua Chrome extension
   universal_tool/          the tools every OS shares
     web/                     the web search tool, Rust, one copy shared by every agent
@@ -2875,7 +2874,7 @@ through AT-SPI2, captures the screen through the XDG portal, is tested on GNOME 
 wakes up Electron and Chromium trees that publish nothing, and pulls whole application trees in
 one D-Bus call (1,952 GNOME Shell nodes in 29 ms). Text the toolkit never publishes (an
 editor's lines, a canvas, a label-less control, a Flutter app such as App Center) is filled in
-by OCR, the way Windows does it with its native engine: Linux has none, so it runs
+by OCR. Linux has no engine of its own for that, so it runs
 PaddlePaddle's PP-OCRv6 models locally through onnxruntime (downloaded on first use) and merges
 only the text that lands outside every element the tree already names. It emits the same numbered tree and annotated screenshot the other platforms
 consume.

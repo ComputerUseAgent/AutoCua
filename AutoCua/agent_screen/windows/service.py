@@ -1522,6 +1522,21 @@ class AgentScreen:
             self._came.notify_all()
         return _MOUSE_TRAVEL + _MOUSE_PRESS
 
+    def mouse_drag_to(self, x, y):
+        """Send the agent's mouse, pressed by mouse_to(), on to another point
+        with the press held, for a drag: the film shows it travel there
+        down. Gives the seconds until it is there. mouse_up() lets it come up
+        again."""
+        with self._came:
+            at, _, _ = self._mouse()
+            now = time.monotonic()
+            self._travel = (at, now)
+            self._pointer = (float(x), float(y))
+            if self._down is None or self._down > now:
+                self._down = now             # not pressed yet: it is down from now, wherever the arrow is
+            self._came.notify_all()
+        return _MOUSE_TRAVEL
+
     def mouse_up(self):
         """The click is done, or did not happen: the agent's mouse comes up
         again. If its press had not begun yet, it just does not press."""

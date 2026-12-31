@@ -90,7 +90,7 @@ const TOOL_LISTS: [&str; 7] = [
 ];
 
 /// _PROVIDER_CLASSES: each provider and the class its service.py holds.
-const PROVIDER_CLASSES: [(&str, &str); 13] = [
+pub const PROVIDER_CLASSES: [(&str, &str); 14] = [
     ("openrouter", "OpenRouterProvider"),
     ("groq", "GroqProvider"),
     ("openai", "OpenAIProvider"),
@@ -104,7 +104,43 @@ const PROVIDER_CLASSES: [(&str, &str); 13] = [
     ("hcompany", "HCompanyProvider"),
     ("inco", "IncoProvider"),
     ("ollama", "OllamaProvider"),
+    ("copilot", "CopilotProvider"),
 ];
+
+/// Each provider and the env var its key goes in, the one build_provider reads:
+/// under it a run hands its key on to an agent it starts (universal_tool).
+pub const PROVIDER_ENV_KEY: [(&str, &str); 14] = [
+    ("openrouter", "OPENROUTER_API_KEY"),
+    ("groq", "GROQ_API_KEY"),
+    ("openai", "OPENAI_API_KEY"),
+    ("anthropic", "ANTHROPIC_API_KEY"),
+    ("google", "GOOGLE_API_KEY"),
+    ("perplexity", "PERPLEXITY_API_KEY"),
+    ("together", "TOGETHER_API_KEY"),
+    ("cerebras", "CEREBRAS_API_KEY"),
+    ("requesty", "REQUESTY_API_KEY"),
+    ("aws", "AWS_API_KEY"),
+    ("hcompany", "HCOMPANY_API_KEY"),
+    ("inco", "INCO_API_KEY"),
+    ("ollama", "OLLAMA_API_KEY"),
+    ("copilot", "COPILOT_GITHUB_TOKEN"),
+];
+
+/// `text` as a message's content, marked as the end of what the provider is to
+/// cache where it caches only up to a mark: Claude and GPT-6, each in its own
+/// words. The others cache by themselves, or not at all, and get the text as it
+/// is. `claude`: whether `model` is one.
+pub fn cached(provider: &str, model: &str, claude: bool, text: &str) -> serde_json::Value {
+    let marked = |name: &str, mark: serde_json::Value| serde_json::json!([{"type": "text", "text": text, name: mark}]);
+    match provider {
+        "openai" | "openrouter" | "copilot" if model.contains("gpt-6") => {
+            marked("prompt_cache_breakpoint", serde_json::json!({"mode": "explicit"}))
+        }
+        "anthropic" | "aws" => marked("cache_control", serde_json::json!({"type": "ephemeral"})),
+        "openrouter" | "copilot" if claude => marked("cache_control", serde_json::json!({"type": "ephemeral"})),
+        _ => serde_json::json!(text),
+    }
+}
 
 /// _TRACK_PARAMS["thinking"].
 const TRACK_THINKING: &str = "Follow the <thinking> rules: \"THINK: ... PLAN: ... ACT: ...\" (FULL) at decision points, a short freeform paragraph (RECOVERY) on failures, 1\u{2013}2 judgment lines on plan-driven steps \u{2014} or exactly \"skipped\" when the SKIP TEST passes. Never empty. Fill on the FIRST tool call of the step; pass \"\" on every additional call in the same step.";
@@ -1420,6 +1456,13 @@ fn build_provider<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, Py
         // only when set.
         let class = g(py, "_provider_class")?.call1(("ollama",))?;
         let key = g(py, "_key")?.call1((&api_key, "OLLAMA_API_KEY"))?;
+        return positional(class, key);
+    }
+    if is("copilot")? {
+        // No key either: GitHub's own program is signed in. A GitHub token
+        // takes the place of that sign-in when it is set.
+        let class = g(py, "_provider_class")?.call1(("copilot",))?;
+        let key = g(py, "_key")?.call1((&api_key, "COPILOT_GITHUB_TOKEN"))?;
         return positional(class, key);
     }
     Err(throw(py, "ValueError", || Fmt::new(py).s("Unsupported provider: ").v(&provider)?.done()))

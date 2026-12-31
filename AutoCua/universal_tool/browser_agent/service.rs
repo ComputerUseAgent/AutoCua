@@ -42,6 +42,7 @@ use pyo3::types::{PyBool, PyDict, PyFloat, PyIterator, PyList, PyString, PyTuple
 use crate::computer::Handling;
 use crate::ios::agent::iphone_use::service::with;
 use crate::ios::controller::{self, caught, dict, import_from, now, unbound_local};
+use crate::llm_provider::llm_manager::PROVIDER_ENV_KEY;
 use crate::memory_compression::{format_value, join_str};
 
 type Obj<'py> = Bound<'py, PyAny>;
@@ -80,23 +81,6 @@ const CLASS_LINE: i32 = 83;
 const TASK_TEMPLATE: &str = "{task}\n\n\
 How to finish:\n\
 - Your final `done` call's value is the report the main agent receives, and it is all it receives. State what you did, the result with the exact values, names and URLs that matter, and anything you could not do.\n";
-
-/// _PROVIDER_ENV_KEY, in its order: the env var each provider's key goes in.
-const PROVIDER_ENV_KEY: [(&str, &str); 13] = [
-    ("openrouter", "OPENROUTER_API_KEY"),
-    ("groq", "GROQ_API_KEY"),
-    ("openai", "OPENAI_API_KEY"),
-    ("anthropic", "ANTHROPIC_API_KEY"),
-    ("google", "GOOGLE_API_KEY"),
-    ("perplexity", "PERPLEXITY_API_KEY"),
-    ("together", "TOGETHER_API_KEY"),
-    ("cerebras", "CEREBRAS_API_KEY"),
-    ("requesty", "REQUESTY_API_KEY"),
-    ("aws", "AWS_API_KEY"),
-    ("hcompany", "HCOMPANY_API_KEY"),
-    ("inco", "INCO_API_KEY"),
-    ("ollama", "OLLAMA_API_KEY"),
-];
 
 /// This module, as registered: its globals are read from it at run time.
 static MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
