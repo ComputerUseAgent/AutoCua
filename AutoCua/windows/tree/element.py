@@ -48,22 +48,21 @@ FRONTEND = True    # Set to True when running from app.py to send annotated imag
 # and what DEBUG writes to disk, so the debug dump is always byte-identical to the
 # payload. Callers must NOT re-encode.
 #
-# One cap, matching mac/tree/element.py: the delivered image fits inside full HD
-# (1080p). Orientation-agnostic - long side <= 1920, short side <= 1080 - aspect
-# preserved, never upscaled: a 1080p monitor's capture is sent as is, anything
-# bigger (4K, HiDPI laptops) is scaled down to fit.
+# One cap, matching mac/tree/element.py: the delivered image fits inside 720p.
+# Orientation-agnostic - long side <= 1280, short side <= 720 - aspect preserved,
+# never upscaled: a capture already inside the box is sent as is, anything bigger
+# (1080p, 1440p, 4K, HiDPI laptops) is scaled down to fit.
 #
-# Why 1080p: Claude 4.7+ and GPT-6 read an image up to ~2500 px natively and bill
-# per patch, so the cost follows the delivered pixel count. A 16:9 1440p or 4K
-# monitor used to send 2300x1293 (~3900 Claude tokens per step) and now sends
-# 1920x1080 (~2690) - about 31% less. 16:10 and 3:2 HiDPI panels save ~45% (the
-# mac tree's 13" Air: ~4300 -> ~2340). A 1080p monitor was already sent as is, so
-# it is unchanged. Gemini 3 bills a flat ~1066 whatever the size; older Claude
-# models downsize to <=1568 either way. The bytes ride the never-cached live
-# message on EVERY step and shrink with the pixel count too. Labels are drawn
-# AFTER the resize at a fixed pixel size, so they are untouched.
-LLM_IMAGE_LONG_EDGE = 1920
-LLM_IMAGE_SHORT_EDGE = 1080
+# Why 720p (the owner's order, 2026-12-30; it was 1080p before): Claude 4.7+ and
+# GPT-6 bill an image per patch, so the cost follows the delivered pixel count,
+# and 720p has 4/9 of the pixels of 1080p: about 56% fewer image tokens on every
+# step. Gemini 3 bills a flat ~1066 whatever the size. The bytes ride the
+# never-cached live message on EVERY step and shrink with the pixel count too.
+# Measured on a 2560x1600 panel, which sends 1152x720 instead of 1728x1080: 124 KB
+# of JPEG instead of 250, and the shrink and the encode take 25 ms instead of 34.
+# Labels are drawn AFTER the resize, at a size that follows the cap (below).
+LLM_IMAGE_LONG_EDGE = 1280
+LLM_IMAGE_SHORT_EDGE = 720
 
 
 def llm_image_shrink(width, height):
@@ -95,8 +94,11 @@ LLM_IMAGE_MEDIA_TYPE = "image/jpeg"
 # Index-label styling. Drawn AFTER the downscale, so these are literal delivered
 # pixels. The stroke is a thin rim hugging the glyphs, NOT a filled chip - it
 # gives contrast on light, dark, and magenta-ish UI without hiding what's under it.
-LABEL_FONT_SIZE = 13
-LABEL_STROKE = 2
+# Both follow the delivered image's resolution, as in mac/tree/element.py: 13 and
+# 2 at 1080p, 9 and 1 at 720p. A label that stays larger covers a small element
+# and reaches into the next line of a dense text.
+LABEL_FONT_SIZE = round(13 * LLM_IMAGE_SHORT_EDGE / 1080)
+LABEL_STROKE = max(1, round(2 * LLM_IMAGE_SHORT_EDGE / 1080))
 LABEL_STROKE_COLOR = (0, 0, 0)
 
 # The plain screenshot mirrored to the frontend is a human-facing preview, not an
