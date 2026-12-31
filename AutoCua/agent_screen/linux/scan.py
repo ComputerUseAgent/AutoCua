@@ -32,8 +32,9 @@ def _frame_of(app, actor):
     """(window, frame) of `app` (AT-SPI) for the X window `actor`: of the app's
     windows on show, the one of its size (GTK 3 and GTK 4 give the X window's
     own), its title breaking a tie, then keyboard focus. None when none has its
-    size or its title."""
-    best, best_score = None, (False, False, False)
+    size or its title. Chrome's can be a pixel short of it, and the titles
+    differ while a page comes in: up to 2 px off counts too, after the title."""
+    best, best_score = None, (False, False, False, False)
     for win in element.iter_children(app):
         states = element.acc_states(win)
         if states is None or not states.contains(element._STATE.SHOWING):
@@ -41,10 +42,12 @@ def _frame_of(app, actor):
         frame = element.acc_extents(win)
         if not frame:
             continue
-        score = (frame["width"] == actor["width"] and frame["height"] == actor["height"],
+        off = max(abs(frame["width"] - actor["width"]), abs(frame["height"] - actor["height"]))
+        score = (off == 0,
                  bool(actor["title"]) and element._safe_name(win) == actor["title"],
+                 off <= 2,
                  states.contains(element._STATE.ACTIVE))
-        if (score[0] or score[1]) and score > best_score:
+        if any(score[:3]) and score > best_score:
             best, best_score = (win, frame), score
     return best
 
@@ -192,11 +195,12 @@ def prepare_agent_screen_scan(windows, screen):
               f"accessibility tree is not walked (walking it crashes the "
               f"app). Only the window itself is listed.")
     else:
-        nudged = element.electron_nudge(window)
+        late = element.wait_for_tree_ready(window) if element.electron_nudge(window) else 0.0
         if ctx["is_browser"]:
             ctx["browser_waited"] = element.wait_for_browser_load(window)
-        if nudged or ctx["is_browser"]:
-            element.wait_for_tree_ready(window)
+            if ctx["browser_waited"]:
+                element.wait_for_tree_ready(window, loaded=True)
+        ctx["browser_waited"] = ctx["browser_waited"] or late
     if time.time() - started > element._ACTOR_STALE_AFTER:
         # The tree was woken, or a page waited for: its windows may have moved.
         ctx["actors"] = actors = listed()

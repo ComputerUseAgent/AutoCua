@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 
 from .service import ControllerService
+from ..tree.element import BROWSER_APP_NAMES, wait_for_flash
 from .task_tracker.service import TaskTrackerService
 from .scratchpad.service import ScratchpadService
 from .tool import ShellService, AgentScreenShell, ScreenshotService, switch_app
@@ -731,6 +732,8 @@ class ControllerView:
                     continue
 
                 self._call_starts(place)
+                # GNOME's flash over a screenshot takes the clicks that fall into it.
+                wait_for_flash()
 
                 if action_type == "left_click":
                     element_id = action_item.get("id")
@@ -1399,6 +1402,13 @@ class ControllerView:
                 if results and results[-1].get("status") == "stopped":
                     self.controller_service.release_all_inputs()
                     return results[-1]
+
+            # In a browser a key can ask for a page (Enter), and the site needs a moment to
+            # answer: a step that ends with one rests before the scan, as a click does.
+            if (self.scan_on and results and results[-1].get("action") == "hotkey"
+                    and any(name in self.controller_service.application_name.lower()
+                            for name in BROWSER_APP_NAMES)):
+                time.sleep(0.5)
 
             if len(results) == 0:
                 return {"status": "error", "message": "No valid action found"}
