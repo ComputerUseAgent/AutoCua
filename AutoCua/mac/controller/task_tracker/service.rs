@@ -180,8 +180,13 @@ impl TaskTrackerService {
             for item in name(&module, "enumerate")?.call1((&lines,))?.try_iter()? {
                 let (i, line) = unpack2(&item?)?;
                 // Check if line starts with the task number (e.g., "#1. - [ ]")
+                // and is a task line: a note written as "#1. ..." is not task
+                // #1, so it is passed over instead of ticked (or stopping the
+                // search before the real task below it).
                 let startswith = line.call_method0("strip")?.getattr("startswith")?;
-                if startswith.call1((fstring(py, &[&text(py, "#"), &task_num, &text(py, ".")])?,))?.is_truthy()? {
+                if startswith.call1((fstring(py, &[&text(py, "#"), &task_num, &text(py, ".")])?,))?.is_truthy()?
+                    && task_body(&line.extract::<String>()?).is_some()
+                {
                     // Check if already marked complete: its own box, not a
                     // "- [x]" somewhere in its text
                     if task_body(&line.extract::<String>()?).is_some_and(|task| task.starts_with("- [x]")) {
