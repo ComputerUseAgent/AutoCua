@@ -1448,9 +1448,9 @@ way to use it.
   cannot go onto it. Its helper is built on the first run with Rust's `rustc`, in about two
   seconds: `setup_mac.sh` installs Rust, or get it from [rustup.rs](https://rustup.rs).
 - Linux: it is a display of its own, shown on no monitor, made by Xvfb (`sudo apt install xvfb`).
-  When Xvfb is missing, `python -m AutoCua.agent_screen.linux.service` asks and, after your yes,
+  When Xvfb is missing, the app asks once in the terminal at its start and, after your yes,
   downloads it from your Linux's own packages, about 1 MB and with no password (Ubuntu and
-  Debian). As on Windows, an app that allows only one copy, such as Chrome, cannot open there
+  Debian). `python -m AutoCua.agent_screen.linux.service` asks any time. As on Windows, an app that allows only one copy, such as Chrome, cannot open there
   while it is open on your screen.
 
 ## The AI Browser

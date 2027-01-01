@@ -51,8 +51,9 @@ Seen on Ubuntu 26.04 (GNOME 50, Wayland), 2026-12-20:
 
 It needs the distro's Xvfb package (Ubuntu and Debian: xvfb, 1 to 3 MB to
 download), and nothing is fetched without the person's yes (see `_xvfb`): the
-question is asked on the terminal, and Enter is no. By hand it is
-`python -m AutoCua.agent_screen.linux.service`.
+question is asked on the terminal, and Enter is no. The app asks it once at
+its start, before the window opens (_offer_xvfb in ui/service.py). By hand it
+is `python -m AutoCua.agent_screen.linux.service`.
 
 Xvfb ends when this app ends, however it ends: `stop` at Python's exit, and
 Linux itself ends it when the app is killed (`keep` in Linux_CUA.rs). A
@@ -182,12 +183,18 @@ class AgentScreenError(RuntimeError):
     in words the model can read in a tool result."""
 
 
-def _xvfb():
+class XvfbMissing(AgentScreenError):
+    """Xvfb is not installed and no download was tried: there was no yes to
+    it, or this distro has no package that AutoCua can fetch."""
+
+
+def _xvfb(fetch=True):
     """The path of Xvfb: the system's own when the distro's package is
     installed, else AutoCua's own copy of that package. With neither, the copy
     is fetched, and only after the person's yes (utils/consent.py: asked on the
     terminal, where Enter is no; with no terminal nothing is asked or fetched,
-    and the line names FETCH).
+    and the line names FETCH). With `fetch` False nothing is asked or fetched
+    either, and it gives None.
 
     The copy is the distro's own package: apt downloads and checks it as this
     user (`apt-get download`), and it is unpacked in AutoCua's cache folder,
@@ -208,12 +215,14 @@ def _xvfb():
     own = home / "usr" / "bin" / "Xvfb"
     if own.is_file():
         return str(own)
+    if not fetch:
+        return None
     missing = "the Agent screen needs Xvfb, and it is not installed."
     install = next((line for program, line in _INSTALL if shutil.which(program)), "")
     by_hand = f"To install it: {install}" if install else "Install your distro's Xvfb package"
     apt, unpack = shutil.which("apt-get"), shutil.which("dpkg-deb")
     if not (apt and unpack):
-        raise AgentScreenError(f"{missing} {by_hand}")
+        raise XvfbMissing(f"{missing} {by_hand}")
 
     def run(*command, folder=None):
         """A command's words when it went well, else the error with them."""
@@ -240,11 +249,11 @@ def _xvfb():
                 source, size = urlsplit(fields[0].strip("'")).hostname, int(fields[2])
                 break
         else:
-            raise AgentScreenError(f"{missing} {by_hand}")
+            raise XvfbMissing(f"{missing} {by_hand}")
     if not allow_download("Xvfb, the Agent screen's display program",
                           "your Linux's own packages" + (f" ({source})" if source else ""),
                           f"{size / 1e6:.1f} MB" if size else None, how=FETCH):
-        raise AgentScreenError(f"{missing} It is downloaded only after a yes: `{FETCH}` on a terminal asks. {by_hand}")
+        raise XvfbMissing(f"{missing} It is downloaded only after a yes: `{FETCH}` on a terminal asks. {by_hand}")
     # Downloaded and unpacked under a name of its own, and moved into place at
     # the end: a copy that stopped half way is never taken for a whole one.
     staging = None
