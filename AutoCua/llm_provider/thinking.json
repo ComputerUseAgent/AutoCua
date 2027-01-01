@@ -145,5 +145,12 @@
     "deepseek-v4.1-flash-1214": ["off", "low", "high", "max"],
     "glm-5.3-flash": ["low", "high", "max"],
     "muse-glimmer-30b": []
+  },
+  "xindu": {
+    "gpt-6.3-astra": ["low", "medium", "high", "xhigh", "max"],
+    "claude-opus-5.6": ["low", "medium", "high", "xhigh", "max"],
+    "gemini-4-neon": ["low", "medium", "high", "xhigh"],
+    "gemini-4-carbon": ["low", "medium", "high"],
+    "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"]
   }
 }

@@ -201,11 +201,6 @@ Pick one in the app, or name it in `autocua.py`:
 Also Perplexity, AWS Bedrock, Requesty, Xindu, Together AI, Cerebras, Groq, H Company and Inco, or a model
 on your own computer with Ollama. Every name: **[model_list.txt](https://github.com/ComputerUseAgent/AutoCua/blob/main/model_list.txt)**.
 
-To use Xindu, [get an API key](https://xindu.xyz), save it in **Settings → API Keys** or set
-`XINDU_API_KEY`, then select `xindu` and a model such as `gpt-6.3-astra`. This sends the conversation,
-tool results and any supported image inputs to a third-party gateway. Review
-[Xindu’s data archive policy](https://xindu.xyz/legal/data-archive) before using it with sensitive data.
-
 ---
 
 AutoCua works on your real computer, with your real logins. Read

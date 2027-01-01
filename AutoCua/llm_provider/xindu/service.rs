@@ -1,10 +1,24 @@
-//! Xindu uses the shared Responses path for Astra tool turns and Chat
-//! Completions for plain text and the other models.
-use pyo3::exceptions::PyValueError;
+//! service: the Xindu provider (XinduProvider). Xindu uses the shared Responses
+//! path for Astra tool turns and Chat Completions for plain text and the other
+//! models.
+//!
+//! Python imports it as AutoCua.llm_provider.xindu.service
+//! (llm_provider/xindu/__init__.py points that name here).
+//!
+//! What is Xindu's own here is from its docs (xindu.xyz/en/docs: API reference,
+//! Format conversion, Common errors), read 2027-01-01 and not tried with a key:
+//! - the thinking level goes as `reasoning_effort`, on Responses as
+//!   `reasoning.effort`;
+//! - a picture goes as a data: URL;
+//! - a refused request says why in its body, so the error carries it (failed).
+use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{IntoPyDict, PyDict, PyList};
 
 const BASE_URL: &str = "https://xindu.xyz/v1";
+
+/// The output cap of a model with no table entry (a typed name).
+const MAX_TOKENS: usize = 32768;
 
 #[pyclass(module = "AutoCua.llm_provider.xindu.service")]
 struct XinduProvider {
@@ -53,11 +67,11 @@ impl XinduProvider {
         let info = self.model_info.bind(py);
         let tools = self.tools.as_ref().map(|t| t.bind(py));
         let session = self.session.bind(py);
-        let shot = if !self.cli_agent && info.call_method1("get", ("vision",))?.is_truthy()? {
-            annotated_screenshot_base64
-        } else {
-            None
-        };
+        // The coder gets no picture.
+        let shot = annotated_screenshot_base64.filter(|_| !self.cli_agent);
+        // The table's level for this caller. A typed name has none, and the
+        // model then keeps its own default.
+        let effort = llm.call_method1("entry_value", (info, "effort", self.cli_agent))?;
         if let Some(tools) = tools {
             if responses
                 .call_method1("async_route", (info,))?
@@ -74,7 +88,11 @@ impl XinduProvider {
                 args.set_item("cli_agent", self.cli_agent)?;
                 args.set_item("tools", tools)?;
                 args.set_item("info", info)?;
-                args.set_item("reasoning", PyDict::new(py))?;
+                let reasoning = PyDict::new(py);
+                if effort.is_truthy()? {
+                    reasoning.set_item("reasoning", [("effort", &effort)].into_py_dict(py)?)?;
+                }
+                args.set_item("reasoning", reasoning)?;
                 let extra = PyDict::new(py);
                 extra.set_item("store", false)?;
                 args.set_item("extra", extra)?;
@@ -112,10 +130,13 @@ impl XinduProvider {
         let cap = match self.max_tokens {
             Some(cap) => cap,
             None => llm
-                .call_method1("out_cap", (self.cli_agent, 10000, info))?
+                .call_method1("out_cap", (self.cli_agent, MAX_TOKENS, info))?
                 .extract()?,
         };
         body.set_item("max_tokens", cap)?;
+        if effort.is_truthy()? {
+            body.set_item("reasoning_effort", effort)?;
+        }
         if let Some(tools) = tools {
             body.set_item("tools", tools)?;
             body.set_item(
@@ -132,44 +153,82 @@ impl XinduProvider {
             "timeout",
             llm.call_method1("http_timeout", (self.cli_agent,))?,
         )?;
-        let response = session.call_method(
-            "post",
-            (format!("{BASE_URL}/chat/completions"),),
-            Some(&args),
-        )?;
-        response.call_method0("raise_for_status")?;
-        let result = response.call_method0("json")?;
-        if !result.call_method1("get", ("error",))?.is_none() {
-            return Err(PyValueError::new_err(
-                "Xindu returned a Chat Completions error",
-            ));
-        }
+        let result = post(session, &args).map_err(|e| failed(py, e))?;
         if tools.is_some() {
             let message = result
                 .get_item("choices")?
                 .get_item(0)?
                 .get_item("message")?;
-            let normalized = PyList::empty(py);
-            let calls = message.call_method1("get", ("tool_calls",))?;
-            if !calls.is_none() {
-                let json = py.import("json")?;
-                for call in calls.try_iter()? {
-                    let call = call?;
-                    let function = call.get_item("function")?;
-                    let item = PyDict::new(py);
-                    item.set_item("id", call.get_item("id")?)?;
-                    item.set_item("name", function.get_item("name")?)?;
-                    item.set_item(
-                        "arguments",
-                        json.call_method1("loads", (function.get_item("arguments")?,))?,
-                    )?;
-                    normalized.append(item)?;
-                }
-            }
-            message.set_item("tool_calls", normalized)?;
+            message.set_item("tool_calls", tool_calls(&message)?)?;
         }
         Ok(result)
     }
+}
+
+/// The gateway's answer to one Chat Completions request, as JSON. One that
+/// holds an `error` is a failure too, whatever its status.
+fn post<'py>(session: &Bound<'py, PyAny>, args: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
+    let response = session.call_method(
+        "post",
+        (format!("{BASE_URL}/chat/completions"),),
+        Some(args),
+    )?;
+    response.call_method0("raise_for_status")?;
+    let result = response.call_method0("json")?;
+    let error = result.call_method1("get", ("error",))?;
+    if !error.is_none() {
+        return Err(PyException::new_err(format!("Xindu API request failed: {error}")));
+    }
+    Ok(result)
+}
+
+/// A failed request as the managers print it: what `requests` said, then the
+/// gateway's own answer. Any other error passes on untouched.
+fn failed(py: Python<'_>, e: PyErr) -> PyErr {
+    let kind = py.import("requests").and_then(|requests| requests.getattr("RequestException"));
+    if !kind.is_ok_and(|kind| e.matches(py, kind).unwrap_or(false)) {
+        return e;
+    }
+    let error = e.value(py);
+    let mut message = format!("Xindu API request failed: {error}");
+    if let Ok(answer) = error.getattr("response").and_then(|response| response.getattr("text")) {
+        message += &format!("\nResponse: {answer}");
+    }
+    let failure = PyException::new_err(message);
+    failure.set_cause(py, Some(e));
+    failure
+}
+
+/// The reply's tool calls as the loops read them: [{"id", "name", "arguments":
+/// dict}]. Arguments that are no JSON object leave the call with none, so one
+/// bad call never costs the others.
+fn tool_calls<'py>(message: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyList>> {
+    let py = message.py();
+    let calls = PyList::empty(py);
+    let listed = message.call_method1("get", ("tool_calls",))?;
+    if !listed.is_truthy()? {
+        return Ok(calls);
+    }
+    for (i, call) in listed.try_iter()?.enumerate() {
+        let call = call?;
+        let function = call.get_item("function")?;
+        let arguments = function.call_method1("get", ("arguments",))?;
+        let arguments = match arguments.is_instance_of::<PyDict>() {
+            true => Ok(arguments),
+            false => py.import("json")?.call_method1("loads", (arguments,)),
+        };
+        let arguments = arguments.ok().and_then(|given| given.cast_into::<PyDict>().ok());
+        let id = call.call_method1("get", ("id",))?;
+        let item = PyDict::new(py);
+        match id.is_truthy()? {
+            true => item.set_item("id", id)?,
+            false => item.set_item("id", format!("call_{i}"))?,
+        }
+        item.set_item("name", function.call_method1("get", ("name",))?)?;
+        item.set_item("arguments", arguments.unwrap_or_else(|| PyDict::new(py)))?;
+        calls.append(item)?;
+    }
+    Ok(calls)
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
