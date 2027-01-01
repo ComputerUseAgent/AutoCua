@@ -1598,6 +1598,11 @@ class ControllerView:
                             "message": "Could not add scratchpad entry"
                         }
                         
+                elif action_type == "skills":
+                    # A skill's text comes into the history, or leaves it (computer/skills/service.rs)
+                    from AutoCua.computer.skills.service import skills_tool
+                    results.append(skills_tool(action_item.get("action"), action_item.get("id")))
+
                 elif action_type == "done":
                     summary = action_item.get("value")
                     

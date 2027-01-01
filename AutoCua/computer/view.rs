@@ -722,8 +722,10 @@ fn compression_dump<'py>(
 
 /// (entry, tool_slot) that replace entries [0..k] once a handoff lands: ONE
 /// native assistant turn with content only, the wrapped handoff, paired with
-/// the note slot, a plain string. step_k_entry is not used: the arguments
-/// are the ones the controller's default takes.
+/// the note slot, a plain string. The skills loaded at the time stand on its
+/// last line, by name: their texts are never compressed, they stand at the top
+/// of the history from then on (place_skills in service.rs). step_k_entry is
+/// not used: the arguments are the ones the controller's default takes.
 #[pyfunction]
 fn compression_entry<'py>(
     step_k_entry: Bound<'py, PyAny>,
@@ -734,7 +736,11 @@ fn compression_entry<'py>(
     let encode = name(py, "encode_step")?;
     let wrapped = name(py, "wrap_handoff")?.call1((handoff_text,))?;
     let entry = encode.call1((wrapped, PyList::empty(py)))?;
-    PyTuple::new(py, [entry, name(py, "_COMPRESSION_NOTE")?])
+    let mut slot = name(py, "_COMPRESSION_NOTE")?;
+    if let Some(skills) = crate::computer::skills::service::loaded_line() {
+        slot = slot.add(format!("\n{skills}"))?;
+    }
+    PyTuple::new(py, [entry, slot])
 }
 
 // ---------------------------------------------------------------------------
