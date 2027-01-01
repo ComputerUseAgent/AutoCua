@@ -81,11 +81,8 @@ const PICK_MARK = (
     </span>
 );
 // Computer use's two rows, from the top. The first is the one that is on when
-// the app opens: Agent screen on a Mac and on Windows, Full control on Linux,
-// whose Agent screen is still being joined to the agent: its row says (Coming
-// soon), and can be picked all the same (strip_picker.js starts with the same).
-const LINUX = document.documentElement.dataset.host === 'linux';
-const PICK_CONTROL = LINUX ? ['full', 'agent_screen'] : ['agent_screen', 'full'];
+// the app opens (strip_picker.js starts with the same).
+const PICK_CONTROL = ['agent_screen', 'full'];
 
 // A phone pairing, by Daisy chain (agent_mode/daisy_session.js) or by Mobile
 // use's iPhone or Android (ios_session.js, android_session.js): each says
@@ -404,7 +401,7 @@ export function ChatInput() {
                     <div className="pick-options" id="pickMenu" role="menu">
                         {PICK_CONTROL.map((value, at) => (
                             <button key={value} className={at ? 'pick-option' : 'pick-option selected'} data-group="control" data-value={value} role="menuitemradio" aria-checked={!at} type="button">
-                                {value === 'full' ? <>{PICK_PC}<span>Full control</span></> : <>{PICK_BOX}<span>Agent screen</span>{LINUX && <span className="pick-soon">(Coming soon)</span>}</>}{PICK_MARK}
+                                {value === 'full' ? <>{PICK_PC}<span>Full control</span></> : <>{PICK_BOX}<span>Agent screen</span></>}{PICK_MARK}
                             </button>
                         ))}
                         <button className="pick-option selected" data-group="browser" data-value="headful" role="menuitemradio" aria-checked="true" type="button">{PICK_WINDOW}<span>Headful</span>{PICK_MARK}</button>

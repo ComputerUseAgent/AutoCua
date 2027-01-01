@@ -4178,14 +4178,17 @@ def _ext_session_run(sid, provider, model, task, speed, run, prior, context) -> 
 # In AutoCua_data once the person said no to adb at a start: not asked again
 # there (the setup scripts and `adb fetch` ask any time).
 _ADB_NOT_NOW = "adb-not-now"
+# The same for Xvfb (_offer_xvfb).
+_XVFB_NOT_NOW = "xvfb-not-now"
 
 
 def _prepare_native() -> None:
     """What the terminal sees before any window: a checkout's build of the
     Rust agents, browser, Android, coder, computer use and iOS in one
     extension (the first start, a
-    minute or two, cargo's lines as it goes), then adb for an Android phone,
-    offered once (_offer_adb). Run by
+    minute or two, cargo's lines as it goes), then Xvfb for Linux's Agent
+    screen and adb for an Android phone, each offered once (_offer_xvfb,
+    _offer_adb). Run by
     the process the person started, before the desktop shell or the window,
     so nothing builds or asks behind a window and the terminal shows it all,
     in order. Built, not imported: an import keeps agent_native.pyd loaded
@@ -4197,17 +4200,51 @@ def _prepare_native() -> None:
     since debug_exception is silent in a checkout."""
     if IS_COMPILED:
         return
+    built = True
     if (_REPO_ROOT / "autocua.py").is_file():
         from AutoCua.utils import rust
         try:
             rust.ensure_built()
         except Exception as e:
+            built = False
             print(f"[rust] AGENTS NOT BUILT — {e}", flush=True)
+    if built:                    # its module is a part of that build, and would start it again
+        _offer_xvfb()
     _offer_adb()
     # Google Chrome is never downloaded: say once, here, when it is missing
     # (the page shows its popup too, /api/chrome)
     from AutoCua.utils.chrome import ensure_chrome
     ensure_chrome()
+
+
+def _offer_xvfb() -> None:
+    """Xvfb, which makes the Agent screen on Linux, where Computer use works
+    from the start: one that is installed or was fetched before is used as it
+    is; otherwise its download is offered here, as adb's is (_offer_adb). A
+    no is remembered (_XVFB_NOT_NOW), and on a distro we cannot fetch it for,
+    that its install line was shown. A download that failed is offered again
+    at the next start."""
+    if not IS_LINUX:
+        return
+    try:
+        from AutoCua.agent_screen.linux.service import AgentScreenError, XvfbMissing, _xvfb
+        from AutoCua.utils.consent import can_ask
+        if _xvfb(fetch=False) or not can_ask():
+            return
+        marker = data_root() / _XVFB_NOT_NOW
+        if marker.is_file():
+            return
+        try:
+            _xvfb()
+            print("🖥️ Xvfb is here now: the Agent screen is ready.", flush=True)
+        except AgentScreenError as error:
+            if isinstance(error, XvfbMissing):
+                marker.write_text(f"Xvfb not fetched at a start on {time.strftime('%Y-%m-%d %H:%M')}: "
+                                  f"{error}\n", encoding="utf-8")
+            said = str(error)
+            print(f"🖥️ {said[:1].upper()}{said[1:]}\n🖥️ Until then, pick Full control above the chat box.", flush=True)
+    except Exception:
+        debug_exception("xvfb offer")
 
 
 def _offer_adb() -> None:
@@ -6352,8 +6389,8 @@ def main():
                 pass
             os._exit(0)
 
-    # Before the desktop shell or the window: the Rust agents' builds and adb,
-    # in the terminal, where they print and can ask (_prepare_native).
+    # Before the desktop shell or the window: the Rust agents' builds, Xvfb
+    # and adb, in the terminal, where they print and can ask (_prepare_native).
     if not IS_SECONDARY_PROCESS and not IS_DESKTOP_SHELL:
         _prepare_native()
 

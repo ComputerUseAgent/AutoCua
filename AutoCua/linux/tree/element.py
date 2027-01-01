@@ -29,8 +29,9 @@ Standalone usage — the full scan, or one pipeline step at a time:
     python3 element.py walk         step 3: element walk only (prints what was found)
 
 Requires: python3-gi (Atspi 2.0, Gdk 3.0) and Pillow — see
-requirements_linux.txt. There is no OCR pass: AT-SPI already exposes text
-that would otherwise have to be recognised from pixels.
+requirements_linux.txt. There is no OCR pass: what the desktop does not
+publish through AT-SPI (text on a canvas, a control with no name) has no
+element.
 """
 
 import os
@@ -41,19 +42,16 @@ import time
 import contextlib
 import base64
 import secrets
+import select
+import socket
+import struct
 import threading
+import zlib
 from collections import namedtuple, Counter
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse, unquote
 
 from PIL import Image, ImageDraw, ImageFont
-
-# The OCR scanner (PP-OCRv6 via onnxruntime, see ocr.py). ocr.py imports only
-# the standard library and PIL, so this cannot fail on a machine without the
-# runtime — availability is asked per scan (ocr_unavailable_reason) instead.
-try:
-    from .ocr import OCRScanner, ocr_unavailable_reason
-except ImportError:
-    from ocr import OCRScanner, ocr_unavailable_reason
 
 
 def _add_system_gi_to_path():
@@ -110,14 +108,6 @@ from gi.repository import Atspi, Gdk, Gio, GLib
 SCREENSHOT = True    # Set to False to only generate element tree without screenshot
 DEBUG = False        # Set to True to save files to debug folders, False for direct LLM only
 FRONTEND = True      # Set to True when running from app.py to send images to frontend
-# Fuse OCR text into the tree WHERE AT-SPI PUBLISHED NOTHING — canvas text,
-# label-less controls, a renderer that never woke. Linux has no native OCR, so
-# this is PP-OCRv6 through onnxruntime (ocr.py); when that runtime or its
-# models are missing the scan says so once and carries on without it.
-OCR = True
-# Read the text of the boxes that survive the tree filter. False keeps the
-# boxes (as unread text) and skips the recognizer — faster, blinder.
-OCR_RECOGNIZE = True
 
 # Define Rect namedtuple matching Windows format (left, top, right, bottom)
 Rect = namedtuple('Rect', ['left', 'top', 'right', 'bottom'])
@@ -161,7 +151,6 @@ BOX_WIDTH = 1
 # they are untouched.
 LLM_IMAGE_LONG_EDGE = 1920
 LLM_IMAGE_SHORT_EDGE = 1080
-LLM_IMAGE_FORMAT = "PNG"          # lossless — annotations are thin, saturated detail
 LLM_IMAGE_COMPRESS_LEVEL = 1      # PNG is lossless at every level; 1 encodes fastest
 LLM_IMAGE_MEDIA_TYPE = "image/png"
 
@@ -193,11 +182,15 @@ MAX_CHILDREN = 500        # per-node child cap
 # populates lazily, so after flipping the flag we poll until it stops growing.
 A11Y_TREE_READY_TIMEOUT = 6.0
 A11Y_TREE_READY_INTERVAL = 0.4
-# The fast probe is one bulk GetItems (~15ms) instead of hundreds of sync
-# child reads, so it can afford to look much more often — which is what
-# makes a small static window clear the four-equal-counts bar in ~0.4s
-# instead of ~1.2s.
-A11Y_TREE_READY_INTERVAL_FAST = 0.12
+# With the fast path the page itself is looked at (see wait_for_tree_ready).
+# How long it is waited for at most, and how long after it a frame in it that
+# is still empty. One that came later than A11Y_PAGE_LATE may have changed
+# the screen: a new picture is taken.
+A11Y_PAGE_TIMEOUT = 2.0
+A11Y_PAGE_GRACE = 0.35
+A11Y_PAGE_LATE = 0.2
+# And its boxes, the first time an app is scanned (_TwoPassWalk._wake_boxes).
+A11Y_BOXES_TIMEOUT = 0.3
 MENU_STRIP_BOTTOM = 40    # shell items above this y are "menu bar" (top bar)
 
 # Runtime Electron/Chromium tree activation (see electron_nudge): when the
@@ -224,7 +217,7 @@ NUDGE_TIMEOUT = 2.0
 #      static, heading, filler) is kept ONLY while it holds keyboard focus.
 #      Web pages publish every text run as a `static`, most of them repeating
 #      the link or button around them; the controls are what the agent acts
-#      on, and OCR reads the prose. Measured on a GitLab project page: 320
+#      on. Measured on a GitLab project page: 320
 #      elements before, of which ~100 were statics duplicating their parent.
 #
 # A browser is recognised by its PROCESS, not its toolkit: Electron apps
@@ -592,94 +585,6 @@ VALUE_ROLES = frozenset(role for role, cfg in ELEMENT_CONFIG.items()
 # role would pull in shell text runs nobody can click.
 OVERVIEW_EXTRA_ROLES = frozenset({"text"})
 
-# Element types that are pure layout: they never claim screen space for OCR
-# suppression, so text in the gaps between their children still comes
-# through. Every other tracked type is a real widget and hides the OCR text
-# under it (its own label is already in the tree).
-# The window box (see _finish_window) is layout too: it holds everything.
-OCR_STRUCTURAL_CONTAINER_TYPES = frozenset({"Filler", "Window", "Dialog"})
-# An OCR box with at least this fraction of its area under element rects is
-# text the tree already names, even when its centre lands in a gap.
-OCR_COVERED_DROP = 0.6
-_OCR_WARNED = False
-
-
-def _covered_fraction(line, rects):
-    """Fraction of an OCR line's area lying under `rects` (summed, not
-    unioned — element leaves seldom overlap, so this errs high, which only
-    ever drops a box the tree very probably has)."""
-    w = line["right"] - line["left"]
-    h = line["bottom"] - line["top"]
-    if w <= 0 or h <= 0:
-        return 1.0
-    covered = 0
-    for r in rects:
-        iw = min(line["right"], r.right) - max(line["left"], r.left)
-        if iw <= 0:
-            continue
-        ih = min(line["bottom"], r.bottom) - max(line["top"], r.top)
-        if ih <= 0:
-            continue
-        covered += iw * ih
-        if covered >= w * h:
-            break
-    return min(1.0, covered / (w * h))
-
-
-def _rect_minus(rect, holes):
-    """The parts of `rect` (a Rect) that no hole (an {x, y, width, height}
-    window above it) covers, as Rects: what of a partly covered element is
-    still its own on screen."""
-    pieces = [rect]
-    for h in holes:
-        hl, ht = h["x"], h["y"]
-        hr, hb = hl + h["width"], ht + h["height"]
-        cut = []
-        for p in pieces:
-            if hr <= p.left or hl >= p.right or hb <= p.top or ht >= p.bottom:
-                cut.append(p)
-                continue
-            if ht > p.top:
-                cut.append(Rect(p.left, p.top, p.right, ht))
-            if hb < p.bottom:
-                cut.append(Rect(p.left, hb, p.right, p.bottom))
-            top, bottom = max(p.top, ht), min(p.bottom, hb)
-            if hl > p.left:
-                cut.append(Rect(p.left, top, hl, bottom))
-            if hr < p.right:
-                cut.append(Rect(hr, top, p.right, bottom))
-        pieces = cut
-    return pieces
-
-
-def _in_holes(holes, x, y):
-    """True if (x, y) is under one of `holes` (see _rect_minus)."""
-    return any(h["x"] <= x <= h["x"] + h["width"]
-               and h["y"] <= y <= h["y"] + h["height"] for h in holes)
-
-
-def _norm_label(text):
-    """Label text reduced to what OCR could plausibly reproduce: lower-case
-    alphanumerics only."""
-    return "".join(ch for ch in (text or "").lower() if ch.isalnum())
-
-
-def _repeats_touching_label(line, leaf_labels):
-    """True if the read text equals the label of an element whose rect
-    touches the line's box (grown by 4px, for captions drawn just beside
-    their control)."""
-    t = _norm_label(line.get("text"))
-    if len(t) < 2:
-        return False
-    l, tp = line["left"] - 4, line["top"] - 4
-    r, b = line["right"] + 4, line["bottom"] + 4
-    for rect, label in leaf_labels:
-        if label != t:
-            continue
-        if rect.left <= r and rect.right >= l and rect.top <= b and rect.bottom >= tp:
-            return True
-    return False
-
 # Roles collected from the GNOME Shell chrome walk (top bar, dash/dock).
 SHELL_TRACK_ROLES = frozenset(role for role, cfg in ELEMENT_CONFIG.items()
                               if cfg.get("shell"))
@@ -1017,8 +922,8 @@ def unwalkable_toolkit(app):
     and walking it CRASHES THE APP — measured 2026-09-09: App Center died
     during a scan, twice. Reading the toplevel's states and extents is safe
     (every scan reads them for every app on the bus); enumerating children,
-    Cache.GetItems, GetText and the rest are not. Such a window is scanned
-    by OCR alone.
+    Cache.GetItems, GetText and the rest are not. Such a window gives only
+    its own box: nothing inside it has an element.
 
     Flutter cannot be told apart through AT-SPI (toolkit "gtk 3.24.50" like
     any GTK3 app), so the process is asked: /proc/<pid>/maps lists
@@ -1684,11 +1589,11 @@ def electron_nudge(window):
 
     deadline = time.time() + NUDGE_TIMEOUT
     while time.time() < deadline:
-        if _quick_node_count(window, cap=40) > 4:
+        if _quick_node_count(window, cap=6) > 4:
             print("  Chromium tree activated.")
             return True
-        time.sleep(0.1)
-    return True
+        time.sleep(0.02)
+    return False      # nothing woke in all that time: no page to wait for
 
 
 def _quick_node_count(acc, cap=300):
@@ -1712,44 +1617,62 @@ def _quick_node_count(acc, cap=300):
     return count
 
 
-def wait_for_tree_ready(window):
-    """Poll until the window's AT-SPI subtree stops growing (Chromium builds
-    it lazily after the screen-reader flag flips).
+def wait_for_tree_ready(window, loaded=False):
+    """Hold the scan until the web page in the window has its elements: in a
+    tree the nudge just woke, or (`loaded`) in a browser whose page just
+    loaded. Returns 0.0, or the seconds it took when a woken page came so
+    late that the screen may have changed with it (see _recapture).
 
-    Small trees are legitimate (a plain GTK dialog is ~7 nodes), so "stable"
-    means four consecutive equal counts — enough for a freshly flagged
-    Electron tree to start growing, without stalling the full timeout on
-    every small static window."""
+    Chromium hands over a page and its frames in one piece, and their
+    documents are there without children until then: 40 to 60 ms after the
+    nudge for an editor and for Chrome, 0.44 s for a page of 10 000 elements
+    (measured). So the tree is read until every document and frame on show
+    has children, and after a load until two readings count the same.
+
+    This used to count the bulk cache's items until four counts were equal.
+    Chromium's cache holds 2 to 4 items whatever its tree does, so it was a
+    blind 0.37 s, on every scan of a browser, and too short for that page."""
+    _APP_TREE.clear()
     fast = _get_fast()
     if fast is not None:
         try:
-            bus, path = _bus_path_of(window)
-            if path is not None:
-                deadline = time.time() + A11Y_TREE_READY_TIMEOUT
-                prev2 = prev = last = -1
-                while time.time() < deadline:
-                    count = _fast_node_count(fast, bus, path)
-                    if count >= 300 or count == last == prev == prev2:
-                        return
-                    if last >= 0 and count > last:
-                        print(f"  Waiting for accessibility tree... "
-                              f"({count} nodes)")
-                    prev2, prev, last = prev, last, count
-                    time.sleep(A11Y_TREE_READY_INTERVAL_FAST)
-                return
+            bus, _path = _bus_path_of(window)
+            start, last, came = time.time(), None, None
+            while True:
+                nodes = _build_app_tree(fast, bus)
+                pages = [n for n in nodes.values() if n.has_state(_BIT_SHOWING)
+                         and (n.role in BROWSER_DOCUMENT_ROLES
+                              or n.role == BROWSER_FRAME_ROLE)]
+                full = [n for n in pages if n.children]
+                held = time.time() - start
+                if came is None and full:
+                    came = held
+                if len(full) == len(pages) \
+                        and (len(nodes) == last if loaded else pages):
+                    break
+                if held >= (A11Y_PAGE_TIMEOUT if came is None
+                            else came + A11Y_PAGE_GRACE):
+                    break
+                last = len(nodes)
+                time.sleep(0.03 if loaded else 0.01)
+            if loaded:
+                return 0.0
+            _APP_TREE[bus] = nodes         # the walk goes over this reading
+            return came if came and came >= A11Y_PAGE_LATE else 0.0
         except Exception:
-            pass   # no Cache interface on this toolkit — poll per-node
+            pass   # no fast answers from this app — poll per-node
 
     deadline = time.time() + A11Y_TREE_READY_TIMEOUT
     prev2 = prev = last = -1
     while time.time() < deadline:
         count = _quick_node_count(window)
         if count >= 300 or count == last == prev == prev2:
-            return
+            break
         if last >= 0 and count > last:
             print(f"  Waiting for accessibility tree... ({count} nodes)")
         prev2, prev, last = prev, last, count
         time.sleep(A11Y_TREE_READY_INTERVAL)
+    return 0.0
 
 
 # ========== BROWSER PAGE-LOAD WAIT ==========
@@ -1852,14 +1775,42 @@ def _fast_browser_documents(fast, bus, win_path, max_depth=10, cap=800):
     return out
 
 
-def _browser_documents(window):
+def _documents_in(win, max_depth=10):
+    """_fast_browser_documents over a reading of the whole tree."""
+    out, level = [], [win]
+    for depth in range(max_depth + 1):
+        nxt = []
+        for n in level:
+            if depth > 0 and not n.has_state(_BIT_SHOWING):
+                continue
+            if n.role in BROWSER_DOCUMENT_ROLES:
+                out.append({"kind": "doc", "name": n.name,
+                            "nchild": len(n.children),
+                            "busy": bool(n.has_state(_BIT_BUSY))})
+                continue
+            if n.role == BROWSER_FRAME_ROLE:
+                out.append({"kind": "frame", "name": "",
+                            "nchild": len(n.children), "busy": False})
+            nxt.extend(n.children)
+        level = nxt
+    return out
+
+
+def _browser_documents(window, first=False):
     """The web documents under a browser window — fast path first, the
-    per-node walk when the bus or the window's path is unavailable."""
+    per-node walk when the bus or the window's path is unavailable. The
+    `first` look of a scan reads the whole tree for it and keeps it for the
+    walk: a page has nearly always loaded then, and is read only once."""
     fast = _get_fast()
     if fast is not None:
         try:
             bus, path = _bus_path_of(window)
             if path is not None:
+                if first:
+                    nodes = _APP_TREE.get(bus) or _build_app_tree(fast, bus)
+                    if path in nodes:
+                        _APP_TREE[bus] = nodes
+                        return _documents_in(nodes[path])
                 return _fast_browser_documents(fast, bus, path)
         except Exception:
             pass
@@ -1918,12 +1869,23 @@ def wait_for_browser_load(window):
                           "— waiting...",
                "busy": "  Browser: page is loading — waiting..."}
     announced = None
+    settled = False
     state = "none"
     while True:
-        state = _browser_load_state(_browser_documents(window),
-                                    _safe_name(window))
+        state = _browser_load_state(
+            _browser_documents(window, first=announced is None),
+            _safe_name(window))
+        if state == "ready" and announced is not None and not settled:
+            # A navigation was genuinely in flight — one beat for the fresh
+            # page to finish compositing before the capture, and one more
+            # look: a redirect goes on to its next page, and Firefox says
+            # that a page is loading only some 50 ms after it came.
+            settled = True
+            time.sleep(BROWSER_SETTLE)
+            continue
         if state == "ready" or time.time() - t0 >= budgets[state]:
             break
+        settled = False
         if state != announced:
             print(waiting[state])
             announced = state
@@ -1934,10 +1896,7 @@ def wait_for_browser_load(window):
             print("  Browser: page already loaded.")
             return 0.0
         print(f"  Browser: page loaded after {waited:.1f}s.")
-        # A navigation was genuinely in flight — one beat for the fresh
-        # page to finish compositing before the capture.
-        time.sleep(BROWSER_SETTLE)
-        return time.time() - t0
+        return waited
     print({"none": "  Browser: no web content in this window — scanning "
                    "as-is.",
            "pending": f"  Browser: page has not arrived after {waited:.1f}s "
@@ -2047,6 +2006,278 @@ class _Node:
         return (self.states >> bit) & 1
 
 
+# ---- the waves, without GLib between ----
+# A scan asks some thousands of small questions, and asked through GLib each
+# of them took about 45 us of THIS process: a GVariant, a closure, a turn of
+# the main loop, PyGObject's unpack(). That was more than the app needs to
+# answer, and it was most of a scan. So a wave writes its D-Bus messages
+# itself and reads the answers from the socket: the same questions, the same
+# answers (measured on an Electron window, 7110 questions: 0.17 s, by GLib
+# 0.39 s; gnome-shell's 1982 cache items: 0.03 s, by GLib 0.21 s). An answer
+# of a form not known here is read by GLib, and with any trouble on this
+# connection the wave is asked the GLib way.
+
+_U32 = struct.Struct("<I")
+_I32 = struct.Struct("<i")
+_I32x2 = struct.Struct("<2i")
+_I32x4 = struct.Struct("<4i")
+_MSG_HEAD = struct.Struct("<4B3I")   # order, kind, flags, version; body, serial, fields
+_iface_sets = {}                     # raw bytes -> the interface names in them
+
+
+def _pad8(raw):
+    return raw + b"\0" * (-len(raw) % 8)
+
+
+def _wire_str(text):
+    raw = text.encode()
+    return _U32.pack(len(raw)) + raw + b"\0"
+
+
+def _wire_args(params):
+    """(signature, body) of a call's arguments, in D-Bus's own form."""
+    kind = params.get_type_string()
+    if kind == "(ss)":
+        a, b = params.unpack()
+        a = _wire_str(a)
+        return b"ss", a + b"\0" * (-len(a) % 4) + _wire_str(b)
+    if kind == "(u)":
+        return b"u", _U32.pack(*params.unpack())
+    if kind == "(ii)":
+        return b"ii", _I32x2.pack(*params.unpack())
+    raise ValueError(f"arguments of the kind {kind}")
+
+
+def _wire_ifaces(raw):
+    names = _iface_sets.get(raw)
+    if names is None:
+        names, at = [], 0
+        while at < len(raw):
+            n = _U32.unpack_from(raw, at)[0]
+            names.append(raw[at + 4:at + 4 + n].decode())
+            at = (at + n + 8) & ~3
+        names = _iface_sets[raw] = tuple(names)
+    return names
+
+
+def _answer_variant(d):
+    if d[:3] == b"\1s\0":
+        return (d[8:8 + _U32.unpack_from(d, 4)[0]].decode(),)
+    if d[:3] == b"\1i\0":
+        return _I32.unpack_from(d, 4)
+    raise ValueError("a variant of another kind")
+
+
+def _answer_refs(d):
+    out, at, end = [], 8, 8 + _U32.unpack_from(d, 0)[0]
+    while at < end:
+        at = (at + 7) & ~7
+        n = _U32.unpack_from(d, at)[0]
+        bus = d[at + 4:at + 4 + n].decode()
+        at = (at + n + 8) & ~3
+        n = _U32.unpack_from(d, at)[0]
+        out.append((bus, d[at + 4:at + 4 + n].decode()))
+        at += n + 5
+    return (out,)
+
+
+def _answer_items(d):
+    """Cache.GetItems, in the layout of every bridge on this machine."""
+    out, at, end = [], 8, 8 + _U32.unpack_from(d, 0)[0]
+    u32 = _U32.unpack_from
+    while at < end:
+        at = (at + 7) & ~7
+        refs = []
+        for _ in range(3):
+            at = (at + 7) & ~7
+            n = u32(d, at)[0]
+            bus = d[at + 4:at + 4 + n].decode()
+            at = (at + n + 8) & ~3
+            n = u32(d, at)[0]
+            refs.append((bus, d[at + 4:at + 4 + n].decode()))
+            at += n + 5
+        at = (at + 3) & ~3
+        idx, nchild = _I32x2.unpack_from(d, at)
+        n = u32(d, at + 8)[0]
+        ifaces = _wire_ifaces(d[at + 12:at + 12 + n])
+        at = (at + n + 15) & ~3
+        n = u32(d, at)[0]
+        name = d[at + 4:at + 4 + n].decode()
+        at = (at + n + 8) & ~3
+        role, n = u32(d, at)[0], u32(d, at + 4)[0]
+        desc = d[at + 8:at + 8 + n].decode()
+        at = (at + n + 12) & ~3
+        n = u32(d, at)[0]
+        states = struct.unpack_from(f"<{n // 4}I", d, at + 4)
+        at += n + 4
+        out.append((refs[0], refs[1], refs[2], idx, nchild, ifaces, name,
+                    role, desc, states))
+    return (out,)
+
+
+_ANSWERS = {      # the answer's signature -> its body as unpack() gives it
+    b"u": lambda d: _U32.unpack_from(d, 0),
+    b"i": lambda d: _I32.unpack_from(d, 0),
+    b"s": lambda d: (d[4:4 + _U32.unpack_from(d, 0)[0]].decode(),),
+    b"v": _answer_variant,
+    b"au": lambda d: (struct.unpack_from(
+        f"<{_U32.unpack_from(d, 0)[0] // 4}I", d, 4),),
+    b"as": lambda d: (_wire_ifaces(d[4:4 + _U32.unpack_from(d, 0)[0]]),),
+    b"(iiii)": lambda d: (_I32x4.unpack_from(d, 0),),
+    b"a(so)": _answer_refs,
+    b"a((so)(so)(so)iiassusau)": _answer_items,
+}
+
+
+class _LeanBus:
+    """One more connection to the accessibility bus, for the waves only.
+    Never to an app's own socket (its GetApplicationBusAddress): the app keeps
+    three files open for each such connection that ended, and answers every
+    later question slower (after 400 of them 0.21 ms for 0.03, measured)."""
+
+    def __init__(self, address):
+        # "unix:path=...,guid=..." (or abstract=); anything else raises.
+        kind, _, rest = address.split(";")[0].partition(":")
+        where = dict(p.split("=", 1) for p in rest.split(","))
+        if kind != "unix" or not ("path" in where or "abstract" in where):
+            raise ValueError(f"an address of the kind {address}")
+        path = unquote(where["path"]) if "path" in where \
+            else "\0" + unquote(where["abstract"])
+        self.serial = 0
+        self.rest = b""          # the start of a message not all here yet
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self.sock.settimeout(2.0)
+            self.sock.connect(path)
+            self.sock.sendall(b"\0AUTH EXTERNAL "
+                              + str(os.getuid()).encode().hex().encode()
+                              + b"\r\n")
+            said = b""
+            while not said.endswith(b"\r\n"):
+                got = self.sock.recv(4096)
+                if not got:
+                    raise ConnectionError("closed while signing in")
+                said += got
+            if not said.startswith(b"OK "):
+                raise ConnectionError("not let in")
+            self.sock.sendall(b"BEGIN\r\n")
+            self.sock.setblocking(False)
+            dbus = "org.freedesktop.DBus"
+            if not self.ask([(0, dbus, "/org/freedesktop/DBus", dbus, "Hello",
+                              None)], 2.0)[0]:
+                raise ConnectionError("no answer to Hello")
+        except Exception:
+            self.sock.close()
+            raise
+
+    def close(self):
+        self.sock.close()
+
+    def ask(self, calls, timeout):
+        """{key: unpacked tuple or None} for the calls of a wave. Raises
+        when the connection is no good (any more)."""
+        keys, parts, kinds = {}, [], {}
+        serial = self.serial
+        for key, bus, path, iface, method, params in calls:
+            serial += 1
+            keys[serial] = key
+            kind = (bus, iface, method, id(params))
+            made = kinds.get(kind)
+            if made is None:
+                sig, body = _wire_args(params) if params is not None \
+                    else (b"", b"")
+                fields = b"".join(
+                    _pad8(bytes((code, 1)) + b"s\0" + _wire_str(text))
+                    for code, text in ((6, bus), (2, iface), (3, method)))
+                if sig:
+                    fields += _pad8(b"\x08\x01g\0" + bytes((len(sig),)) + sig
+                                    + b"\0")
+                made = kinds[kind] = (fields, body)
+            fields, body = made
+            last = b"\x01\x01o\0" + _wire_str(path)
+            parts.append(_MSG_HEAD.pack(108, 1, 0, 1, len(body), serial,
+                                        len(fields) + len(last)))
+            parts.append(fields)
+            parts.append(_pad8(last))
+            parts.append(body)
+        self.serial = serial
+        out = dict.fromkeys(keys.values())
+        data, sent = memoryview(b"".join(parts)), 0
+        sock, left = self.sock, len(keys)
+        deadline = time.monotonic() + timeout
+        while left:
+            more = sent < len(data)
+            wait = deadline - time.monotonic()
+            can_read, can_write, _x = select.select(
+                [sock], [sock] if more else [], [], max(0.0, wait))
+            if not can_read and not can_write:
+                if more:
+                    raise TimeoutError("the bus takes no more")
+                break            # no answer in time: None, as from GLib
+            if can_write:
+                try:
+                    sent += sock.send(data[sent:sent + 262144])
+                except BlockingIOError:
+                    pass
+            if can_read:
+                got = sock.recv(1 << 20)
+                if not got:
+                    raise ConnectionError("the bus closed the connection")
+                left -= self._read(self.rest + got, keys, out)
+        return out
+
+    def _read(self, d, keys, out):
+        """Sort the whole messages of `d` into `out`, keep the rest."""
+        at, end, found = 0, len(d), 0
+        while end - at >= 16:
+            order, kind, _f, _v, n_body, _s, n_fields = \
+                _MSG_HEAD.unpack_from(d, at)
+            if order != 108:
+                raise ValueError("a message of the other byte order")
+            body = at + 16 + ((n_fields + 7) & ~7)
+            if end - body < n_body:
+                break
+            if kind == 2 or kind == 3:
+                p, stop, answers, sig = at + 16, at + 16 + n_fields, None, b""
+                while p < stop:
+                    code, form = d[p], d[p + 2]
+                    if form == 117:                               # u
+                        if code == 5:
+                            answers = _U32.unpack_from(d, p + 4)[0]
+                        p += 8
+                    elif form == 103:                             # g
+                        n = d[p + 4]
+                        if code == 8:
+                            sig = d[p + 5:p + 5 + n]
+                        p += n + 6
+                    else:                                         # s, o
+                        p += _U32.unpack_from(d, p + 4)[0] + 9
+                    p += (at - p) & 7
+                key = keys.pop(answers, keys)
+                if key is not keys:
+                    found += 1
+                    if kind == 2:
+                        out[key] = self._unpack(
+                            sig, d[body:body + n_body],
+                            lambda: d[at:body + n_body])
+            at = body + n_body
+        self.rest = d[at:]
+        return found
+
+    @staticmethod
+    def _unpack(sig, body, whole):
+        try:
+            return _ANSWERS[sig](body)
+        except Exception:
+            pass
+        try:
+            got = Gio.DBusMessage.new_from_blob(
+                whole(), Gio.DBusCapabilityFlags.NONE).get_body()
+            return got.unpack() if got is not None else ()
+        except Exception:
+            return None
+
+
 class _FastA11y:
     """Raw connection to the accessibility bus. Raises if it cannot
     connect — the caller treats that as 'no fast path' and walks sync."""
@@ -2061,6 +2292,27 @@ class _FastA11y:
             Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
             | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
             None, None)
+        self._address = addr
+        self._lean = None            # the waves' own connection; False: none
+        self._lean_lock = threading.Lock()
+
+    def _ask_lean(self, calls, timeout):
+        """The answers by the waves' own connection (_LeanBus), or None:
+        then GLib asks. One that broke is made anew for the next wave."""
+        if not self._lean_lock.acquire(blocking=False):
+            return None              # another thread's wave is on it
+        try:
+            if self._lean is None:
+                self._lean = False
+                self._lean = _LeanBus(self._address)
+            return self._lean.ask(calls, timeout) if self._lean else None
+        except Exception:
+            if self._lean:
+                self._lean.close()
+                self._lean = None
+            return None
+        finally:
+            self._lean_lock.release()
 
     # ---- pipelined batch ----
 
@@ -2083,6 +2335,10 @@ class _FastA11y:
         out = {}
         if not calls:
             return out
+        got = self._ask_lean(calls, min(per_call_timeout / 1000,
+                                        wave_timeout))
+        if got is not None:
+            return got
         ctx = GLib.MainContext.new()
         ctx.push_thread_default()
         state = {"pending": 0}
@@ -2119,11 +2375,14 @@ class _FastA11y:
 
     def extents_wave(self, bus, nodes):
         """{path: (x, y, w, h)} for every node that has the Component
-        interface and reports positive size — None entries dropped."""
+        interface and reports positive size — None entries dropped. A node
+        whose interfaces were not read (None) is asked: it has it, or the
+        answer is an error."""
         got = self.wave(
             (n.path, bus, n.path, _IFACE_COMPONENT, "GetExtents",
              _COORD_SCREEN)
-            for n in nodes if _IFACE_COMPONENT in n.ifaces)
+            for n in nodes if n.ifaces is None
+            or _IFACE_COMPONENT in n.ifaces)
         out = {}
         for path, r in got.items():
             if not r:
@@ -2138,6 +2397,12 @@ class _FastA11y:
     def get_items(self, bus):
         """The whole app tree in one round-trip. Raises if the toolkit does
         not serve the Cache interface — the caller falls back to sync."""
+        got = self._ask_lean([(0, bus, "/org/a11y/atspi/cache", _IFACE_CACHE,
+                               "GetItems", None)], 10.0)
+        if got is not None:
+            if not got[0]:
+                raise RuntimeError("no answer to Cache.GetItems")
+            return got[0][0]
         v = self.conn.call_sync(
             bus, "/org/a11y/atspi/cache", _IFACE_CACHE, "GetItems",
             None, None, Gio.DBusCallFlags.NONE, 10000, None)
@@ -2319,8 +2584,17 @@ def _resolve_holes(fast, bus, nodes, resolve_hidden, max_rounds=30):
         parent.children = kids
         parent.nchild = len(kids)
 
+    # A browser tab's frame is always asked: Firefox's cache keeps the page
+    # before in it after a link was followed, as nodes without names and boxes,
+    # and has nothing of the page on show (measured on 154). So are the
+    # windows: every list that Firefox opened under a field stays in that
+    # cache as a child of its window, also long after it closed, and with 30
+    # of them the count above no longer tells that the page itself is missing.
+    windows = {n.path for n in root.children} if root is not None else ()
     holes = [n for n in nodes.values()
-             if n.nchild > len(n.children) and _wants_descent(n)]
+             if (n.nchild > len(n.children) or n.role == BROWSER_FRAME_ROLE
+                 or n.path in windows)
+             and _wants_descent(n)]
     if not holes:
         return
     got = fast.wave((n.path, bus, n.path, _IFACE_ACCESSIBLE, "GetChildren",
@@ -2330,72 +2604,67 @@ def _resolve_holes(fast, bus, nodes, resolve_hidden, max_rounds=30):
         if r:
             _adopt(n, [p for _b, p in r[0]])
 
+    # One level a round: every node's state, role and children. Its name,
+    # description and interfaces go with the next round's wave, and only for
+    # a window and for what can be an element: on an Electron window a third
+    # of the nodes are not on show, and most of the others only hold things.
+    def _tells(node):
+        return (resolve_hidden or node is root
+                or ELEMENT_CONFIG.get(node.role, {}).get("track")
+                or node.role in BROWSER_DOCUMENT_ROLES
+                or (root is not None
+                    and any(node is c for c in root.children)))
+
+    name_of = GLib.Variant("(ss)", (_IFACE_ACCESSIBLE, "Name"))
+    desc_of = GLib.Variant("(ss)", (_IFACE_ACCESSIBLE, "Description"))
     rounds = 0
-    while frontier and rounds < max_rounds and len(nodes) < MAX_NODES:
-        rounds += 1
-        batch, frontier = frontier, []
+    telling = []
+    while True:
+        batch = []
+        if frontier and rounds < max_rounds and len(nodes) < MAX_NODES:
+            batch, frontier = frontier, []
+            rounds += 1
+        if not batch and not telling:
+            break
         calls = []
+        for n in telling:
+            calls.append(((n.path, "if"), bus, n.path, _IFACE_ACCESSIBLE,
+                          "GetInterfaces", None))
+            calls.append(((n.path, "na"), bus, n.path, _IFACE_PROPS, "Get",
+                          name_of))
+            calls.append(((n.path, "de"), bus, n.path, _IFACE_PROPS, "Get",
+                          desc_of))
         for n in batch:
             calls.append(((n.path, "st"), bus, n.path, _IFACE_ACCESSIBLE,
                           "GetState", None))
             calls.append(((n.path, "ro"), bus, n.path, _IFACE_ACCESSIBLE,
                           "GetRole", None))
-            calls.append(((n.path, "if"), bus, n.path, _IFACE_ACCESSIBLE,
-                          "GetInterfaces", None))
-            calls.append(((n.path, "na"), bus, n.path, _IFACE_PROPS, "Get",
-                          GLib.Variant("(ss)", (_IFACE_ACCESSIBLE, "Name"))))
-            calls.append(((n.path, "de"), bus, n.path, _IFACE_PROPS, "Get",
-                          GLib.Variant("(ss)",
-                                       (_IFACE_ACCESSIBLE, "Description"))))
             calls.append(((n.path, "ch"), bus, n.path, _IFACE_ACCESSIBLE,
                           "GetChildren", None))
         got = fast.wave(calls)
-        for n in batch:
-            r = got.get((n.path, "st"))
-            n.states = _pack_states(r[0]) if r else 0
-            r = got.get((n.path, "ro"))
-            n.role = _role_name(r[0]) if r else ""
+        for n in telling:
             r = got.get((n.path, "if"))
             n.ifaces = tuple(r[0]) if r else ()
             r = got.get((n.path, "na"))
             n.name = (r[0] or "") if r else ""
             r = got.get((n.path, "de"))
             n.desc = (r[0] or "") if r else ""
+        telling = []
+        for n in batch:
+            r = got.get((n.path, "st"))
+            n.states = _pack_states(r[0]) if r else 0
+            r = got.get((n.path, "ro"))
+            n.role = _role_name(r[0]) if r else ""
             r = got.get((n.path, "ch"))
-            if r and _wants_descent(n):
-                _adopt(n, [p for _b, p in r[0]])
+            if _wants_descent(n):
+                if _tells(n):
+                    telling.append(n)
+                else:
+                    n.ifaces = None      # not read, see extents_wave
+                if r:
+                    _adopt(n, [p for _b, p in r[0]])
             elif r:
                 n.nchild = len(r[0])
-
-
-def _fast_node_count(fast, bus, win_path, cap=300):
-    """Node count under one window — the fast _quick_node_count. One
-    GetItems, no hole resolution: wait_for_tree_ready polls this, so cheap
-    beats complete (holes only under-count, and growth is what it wants
-    to see)."""
-    kids = {}
-    present = set()
-    for it in fast.get_items(bus):
-        present.add(it[0][1])
-        if isinstance(it[3], int):
-            kids.setdefault(it[2][1], []).append(it[0][1])
-        else:
-            kids[it[0][1]] = [p for _b, p in it[3]]
-    if win_path not in present:
-        return 0
-    count = 0
-    stack = [(win_path, 0)]
-    seen = set()
-    while stack and count < cap:
-        path, depth = stack.pop()
-        if path in seen:
-            continue
-        seen.add(path)
-        count += 1
-        if depth >= MAX_DEPTH:
-            continue
-        stack.extend((p, depth + 1) for p in kids.get(path, ()))
-    return count
 
 
 def _label_pass(cfg, node, text):
@@ -2549,6 +2818,9 @@ class _Popups:
         return self.groups[parent_acc]
 
 
+_BOXES_AWAKE = set()     # apps whose web pages were asked for a box: bus names
+
+
 class _TwoPassWalk:
     """Scout → fetch → emit over a set of planned (window, offset) walks.
 
@@ -2571,6 +2843,7 @@ class _TwoPassWalk:
         self.source = source
         self.is_browser = is_browser
         self.need_extents = []
+        self.pages = []          # the web documents on show
         self.candidates = {}     # path -> (node, cfg)
         self.frames = {}
         self.labels = {}
@@ -2582,6 +2855,8 @@ class _TwoPassWalk:
         self._fetched = set()
 
     def _scout(self, node, depth, showing):
+        if showing and node.children and node.role in BROWSER_DOCUMENT_ROLES:
+            self.pages.append(node)
         cfg = _candidate_filter(node, showing, self.is_browser)
         if cfg is not None:
             self.candidates[node.path] = (node, cfg)
@@ -2639,7 +2914,23 @@ class _TwoPassWalk:
         for win, _off in plan:
             _walk_plan(win, 0, budget, self._scout)
 
+    def _wake_boxes(self):
+        """Firefox knows no box of a web page before a client asks for one.
+        That first answer is empty, and 2 to 30 ms later the whole page has
+        its boxes (measured, 650 and 5100 nodes). A wave is faster than that:
+        without this the first scan of a Firefox had nothing of its page. So
+        the pages' own boxes are asked for until they are there, once per
+        app: what it opens later has them from the start."""
+        if not self.pages or self.bus in _BOXES_AWAKE:
+            return
+        _BOXES_AWAKE.add(self.bus)
+        start = time.time()
+        while len(self.fast.extents_wave(self.bus, self.pages)) \
+                < len(self.pages) and time.time() - start < A11Y_BOXES_TIMEOUT:
+            time.sleep(0.005)
+
     def fetch(self):
+        self._wake_boxes()
         self.frames = self.fast.extents_wave(self.bus, self.need_extents)
         text_need = {}
         for path, (node, cfg) in self.candidates.items():
@@ -2708,6 +2999,7 @@ class _TwoPassWalk:
                     "visibility": vis_str,
                     "visible_rect_raw": vis_rect,
                     "acc_element": (self.bus, node.path),
+                    "acc_box": tuple(rf),
                     "source": self.source,
                 }
                 if tag_win_seq:
@@ -2754,6 +3046,9 @@ def _fetch_texts(fast, bus, need):
 # prepare_scan paths that exist to re-read after time has passed (the
 # staleness check, the animation resettle) ask for a fresh build.
 _SHELL_TREE = {}   # bus -> nodes, for the scan in progress
+# The app's tree as it was read before the walk of this scan, for the walk
+# (see wait_for_tree_ready and _browser_documents).
+_APP_TREE = {}
 
 
 def _shell_tree(fast, fresh=False):
@@ -3090,7 +3385,7 @@ def walk(acc, results, depth, screen, offset=(0, 0), clip=None, budget=None,
         # A browser's web content: a role with no enabled flag (label,
         # static, heading, filler) is text, and text is kept only while it
         # holds keyboard focus — the macOS scanner's AXFocused rule. The
-        # controls stay; OCR reads the prose.
+        # controls stay.
         if is_browser and not cfg.get("is_enabled_flag") \
                 and not states.contains(_STATE.FOCUSED):
             skip = True
@@ -3115,6 +3410,9 @@ def walk(acc, results, depth, screen, offset=(0, 0), clip=None, budget=None,
                         "visibility": vis_str,
                         "visible_rect_raw": vis_rect,
                         "acc_element": acc,
+                        "acc_box": (my_frame["x"] - offset[0],
+                                    my_frame["y"] - offset[1],
+                                    my_frame["width"], my_frame["height"]),
                         "source": source,
                     })
 
@@ -3401,7 +3699,6 @@ def _apply_sibling_occlusion(results, win_frames):
             continue  # fully behind a dialog — not clickable
         if final < 0.99:
             e["visibility"] = f"partial {int(final * 100)}%"
-        e["_covered_by"] = occluders     # for OCR: see _collect_leaf_rects
         out.append(e)
     return out
 
@@ -3440,8 +3737,7 @@ def _window_client_rect(frame, node, children_of, rects_of, elements,
     buffer. Measured on Chrome: the frame is 1037x883 while the window on
     screen is a 1005x841 panel inset 16/10/16/32 px within it. Nothing
     clipped to the window before this, so a footer link cut off by the
-    window's bottom edge came out "full", and two lines of the terminal
-    standing under the shadow reached the tree as the window's own OCR text.
+    window's bottom edge came out "full".
 
     The visible window is found the way Chromium lays it out: frame > panel
     > panel, each the frame's own size, then the client panel inset on all
@@ -3461,8 +3757,8 @@ def _window_client_rect(frame, node, children_of, rects_of, elements,
     window on Wayland publishes its shadow in its frame too, and its title
     bar is a panel beside its content: measured, a 1052x589 frame holding a
     title bar at 26,23 1000x37 and the content at 26,60 1000x500. The title
-    bar's Minimize and Close failed the guard, so the frame was kept and OCR
-    read the window behind through the shadow."""
+    bar's Minimize and Close failed the guard, so the frame was kept and the
+    window's box took in its shadow."""
     fw, fh = frame["width"], frame["height"]
     if fw <= 0 or fh <= 0:
         return frame
@@ -3593,8 +3889,7 @@ def _finish_window(elements, frame, title, role, node, acc, seq, screen,
     """After a window's walk: find its visible rect, clip its elements to
     it, and put the window in front of them as their box. Returns
     (visible_rect, elements); the rect is what this window occludes with
-    from here on (see _apply_sibling_occlusion) and, for the active window,
-    what OCR is confined to."""
+    from here on (see _apply_sibling_occlusion)."""
     client = _window_client_rect(frame, node, children_of, rects_of, elements)
     kept = _clip_to_window(elements, client, screen)
     kept.insert(0, _window_element(title, role, client, acc, seq))
@@ -3649,29 +3944,25 @@ def prepare_scan(screen):
 
     # A toolkit whose tree must not be touched (Flutter, see
     # unwalkable_toolkit): no nudge, no readiness poll — both enumerate
-    # children — and no walk later. OCR carries the window.
+    # children — and no walk later. Only the window itself is listed.
     ctx["no_walk"] = unwalkable_toolkit(app)
     ctx["is_browser"] = not ctx["no_walk"] and is_browser_app(app)
     if ctx["no_walk"]:
         print(f"  {_safe_name(app)!r} is a {ctx['no_walk']} app: its "
               f"accessibility tree is not walked (walking it crashes the "
-              f"app) — OCR carries the window.")
+              f"app). Only the window itself is listed.")
     else:
-        nudged = electron_nudge(window)
-        # A web browser: hold the scan until its page has loaded. After the
-        # nudge — Chromium publishes no document to watch until its tree is
-        # activated — and before the readiness poll, which then sees the
-        # loaded page's tree settle rather than the previous page's.
+        # A tree still being built is waited for: one the nudge just woke...
+        late = wait_for_tree_ready(window) if electron_nudge(window) else 0.0
+        # ...and a web browser's page until it has loaded. After the nudge —
+        # Chromium publishes no document to watch until its tree is
+        # activated, and until its page has come an empty one, which would
+        # be taken for a page on its way.
         if ctx["is_browser"]:
             ctx["browser_waited"] = wait_for_browser_load(window)
-        # The readiness poll is for a tree still being built: one the nudge
-        # just activated, or a browser page that just loaded. Everywhere
-        # else it was a fixed tax — four equal counts 0.12 s apart, 0.37 s
-        # on every scan — and on an Electron app it could not even see
-        # growth: Chromium's cache serves ~2 items, so the fast count is
-        # tiny and constant whatever the tree is doing.
-        if nudged or ctx["is_browser"]:
-            wait_for_tree_ready(window)
+            if ctx["browser_waited"]:
+                wait_for_tree_ready(window, loaded=True)
+        ctx["browser_waited"] = ctx["browser_waited"] or late
     # Re-read the actors only if enough time has passed for the geometry to
     # have moved — activating a lazy tree can take a second and windows
     # animate. When the tree was already up, the list above is still current
@@ -3825,7 +4116,7 @@ def _collect_app_windows_fast(fast, window, ctx, screen, results):
     origin, appending walk()-shaped dicts tagged with _win_seq. Returns
     win_frames in walk order (= stacking order)."""
     bus, active_path = _bus_path_of(window)
-    nodes = _build_app_tree(fast, bus)
+    nodes = _APP_TREE.pop(bus, None) or _build_app_tree(fast, bus)
     root = nodes.get(_APP_ROOT)
     active = nodes.get(active_path) if active_path else None
     if active is None and root is not None:
@@ -4063,7 +4354,6 @@ def _apply_stack_occlusion(results, ctx, screen):
             continue                      # wholly buried — not clickable
         if frac < 0.99 and e.get("visibility") == "full":
             e["visibility"] = f"partial {int(frac * 100)}%"
-        e["_covered_by"] = e.get("_covered_by", []) + hits   # see _collect_leaf_rects
         out.append(e)
     return out
 
@@ -4234,8 +4524,7 @@ def collect_elements(screen, ctx):
             win_frames = _collect_app_windows_sync(
                 app, window, ctx, screen, results)
 
-        # What the user sees of the active window, not its frame: OCR is
-        # confined to it, so text under the shadow margin stays out.
+        # What the user sees of the active window, not its frame.
         app_info["frame"] = win_frames[0]
         results = _apply_sibling_occlusion(results, win_frames)
 
@@ -4370,9 +4659,83 @@ def extract_all(screen):
 
 # ========== SCREENSHOT ==========
 
+_SHOT_THREAD = None     # the last capture's request, open until GNOME answers
+
+
+def _gnome_shot_path():
+    """The file GNOME Shell will write the portal's next screenshot to (its
+    _resolveRelativeFilename): the first free one of these names."""
+    for folder in (GLib.get_user_special_dir(
+            GLib.UserDirectory.DIRECTORY_PICTURES), GLib.get_home_dir()):
+        if folder and os.path.exists(folder):
+            path, n = os.path.join(folder, "Screenshot.png"), 0
+            while os.path.lexists(path):
+                n += 1
+                path = os.path.join(folder, f"Screenshot-{n}.png")
+            return path
+    return None
+
+
+def _whole_png(path):
+    """The picture in `path`, or None while its last bytes are not there."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        if data[-8:] != b"IEND\xaeB`\x82":
+            return None
+        img = Image.open(io.BytesIO(data))
+        img.load()
+        return img
+    except Exception:
+        return None
+
+
 def _screenshot_portal():
     """Wayland-safe capture via the org.freedesktop.portal.Screenshot D-Bus
-    API. Returns a PIL image, or None."""
+    API. Returns a PIL image, or None.
+
+    GNOME plays a white flash of 0.5 s over every screenshot and answers when
+    it is over, but the file is whole after 0.15 s. So the file is read the
+    moment it is whole, and a thread waits for the answer and removes the
+    file. The next capture waits for that thread first: GNOME takes one
+    request at a time, and the flash would be in the picture. So does the
+    agent's next action (wait_for_flash). Where no such file comes (another
+    desktop) the answer names it, as ever."""
+    global _SHOT_THREAD
+    if _SHOT_THREAD is not None:
+        _SHOT_THREAD.join()
+    early = _gnome_shot_path()
+    out, taken = {}, threading.Event()
+
+    def request():
+        try:
+            out["img"] = _portal_request(taken)
+        except Exception as e:
+            out["error"] = e
+
+    thread = _SHOT_THREAD = threading.Thread(target=request)
+    thread.start()
+    while thread.is_alive():
+        img = _whole_png(early) if early else None
+        if img is not None:
+            taken.set()
+            return img
+        thread.join(0.004)
+    if "error" in out:
+        raise out["error"]
+    return out.get("img")
+
+
+def wait_for_flash():
+    """Until GNOME's flash over the last screenshot is over: it takes every
+    click that falls into it. No wait at all half a second after a capture."""
+    if _SHOT_THREAD is not None:
+        _SHOT_THREAD.join(1.0)
+
+
+def _portal_request(taken):
+    """The portal's screenshot from the question to the answer: its picture,
+    or None. The file is removed; with `taken` set it is not read before."""
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     token = "elemscan" + secrets.token_hex(4)
     sender = bus.get_unique_name()[1:].replace(".", "_")
@@ -4435,6 +4798,8 @@ def _screenshot_portal():
         return None
     path = unquote(urlparse(result["uri"]).path)
     try:
+        if taken.is_set():
+            return None
         img = Image.open(path)
         img.load()
         return img
@@ -4523,15 +4888,58 @@ def _label_tile(label, font, stroke_w):
             (0, 0), label, fill=NUMBER_COLOR, font=font,
             stroke_width=stroke_w, stroke_fill=LABEL_STROKE_COLOR)
         # Crop to the ink. The canvas above is allocated generously (twice
-        # the font size), and anything that positions a label by the tile's
-        # size — an OCR label sits ABOVE its box — was off by the slack:
-        # measured 35 px up, so every OCR number landed on the line above and
-        # read as that line's index.
+        # the font size), and what positions a label by the tile's size (it
+        # is kept whole at the picture's right and bottom edge) needs the
+        # true one.
         ink = tile.getbbox()
         if ink:
             tile = tile.crop(ink)
         _label_tiles[label] = tile
     return tile
+
+
+def _draw_labels_ahead():
+    """The first 300 labels, drawn while the program starts: 60 ms a first
+    scan does not wait for then."""
+    font, stroke_w = _build_annotate_font()
+    for i in range(1, 301):
+        _label_tile(f"[{i}]", font, stroke_w)
+
+
+threading.Thread(target=_draw_labels_ahead, daemon=True).start()
+
+
+def _png_of(img):
+    """An RGB picture as a PNG file, packed in four strips side by side.
+
+    Pillow tries five filters on every row of a PNG, which was more than half
+    of the encode, and a screen packs as small without (measured: 20 ms and
+    385 KB for 49 ms and 443 KB; a photo over the whole screen 32 to 48 ms
+    for 95 to 153). The strips are parts of one deflate stream, each ended on
+    a whole byte, so it is an ordinary PNG, as lossless as before."""
+    width, height = img.size
+    raw, row = img.tobytes(), width * 3
+    rows = b"\0" + b"\0".join(raw[i:i + row]
+                             for i in range(0, len(raw), row))
+    strip = -(-height // 4) * (row + 1)
+
+    def pack(at):
+        z = zlib.compressobj(LLM_IMAGE_COMPRESS_LEVEL, zlib.DEFLATED, -15)
+        last = at + strip >= len(rows)
+        return (z.compress(memoryview(rows)[at:at + strip])
+                + z.flush(zlib.Z_FINISH if last else zlib.Z_SYNC_FLUSH))
+
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data)))
+
+    with ThreadPoolExecutor(4) as pool:
+        packed = b"".join(pool.map(pack, range(0, len(rows), strip)))
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">2I5B", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", b"\x78\x01" + packed
+                    + struct.pack(">I", zlib.adler32(rows)))
+            + chunk(b"IEND", b""))
 
 
 # ========== SCANNER CLASS ==========
@@ -4569,12 +4977,6 @@ class UIElementScanner:
         self._plain_screenshot = None
         self._annotate_prep = None      # (shrunk RGB image, shrink factor)
         self._annotate_thread = None
-        # OCR state — the scanner runs in its own thread beside the walk
-        self.ocr_scanner = None
-        self.ocr_thread = None
-        self.ocr_stats = None
-        self._screen_size = (0, 0)
-        self._ocr_backdrop_max_area = float("inf")
 
     # The screen a scan reads: the person's own. AgentScreenScanner
     # (agent_screen/linux/scan.py) puts the Agent screen's in their place.
@@ -4604,15 +5006,8 @@ class UIElementScanner:
         self._plain_screenshot = None
         self._annotate_prep = None
         self._annotate_thread = None
-        # OCR state — the scanner runs in its own thread beside the walk
-        self.ocr_scanner = None
-        self.ocr_thread = None
-        self.ocr_stats = None
-        self._screen_size = (0, 0)
-        self._ocr_backdrop_max_area = float("inf")
 
         screen = self.get_screen()
-        self._screen_size = (screen["width"], screen["height"])
         _seen_roles.clear()
         t_start = time.time()
 
@@ -4620,22 +5015,22 @@ class UIElementScanner:
         # does not pin the whole process to the slow walk forever.
         _get_fast(retry=True)
         _SHELL_TREE.clear()
+        _APP_TREE.clear()
 
-        # Capture FIRST, on a worker. The portal round-trip is ~0.6 s of
+        # Capture FIRST, on a worker. The desktop's picture is ~0.2 s of
         # pure waiting, and nothing in prepare_scan changes what is on
         # screen — the a11y flag is a bus property, the nudge and the
         # readiness poll only touch the tree — so the frame lands while
         # the z-order and readiness work runs. The worker chains straight
-        # into OCR detection and the annotation downscale, so both start
-        # the moment pixels exist rather than after prepare_scan. One frame
-        # feeds everything, so OCR boxes, element boxes and the displayed
-        # screenshot agree.
+        # into the annotation downscale, so it starts the moment pixels
+        # exist rather than after prepare_scan. One frame feeds everything,
+        # so element boxes and the displayed screenshot agree.
         #
         # The one exception is a browser with a page on its way: there
         # prepare_scan holds the scan until the page has loaded, and the
         # screen changes under this frame. _recapture handles that below.
         self._capture_thread = None
-        if SCREENSHOT or OCR:
+        if SCREENSHOT:
             self._capture_thread = threading.Thread(
                 target=self._capture_worker, args=(screen,))
             self._capture_thread.start()
@@ -4647,7 +5042,6 @@ class UIElementScanner:
             self._recapture(screen, ctx["browser_waited"])
         t_capture = time.time()
 
-        walk_ok = False
         try:
             self._overview = ctx.get("overview", False)
             app_info, menu_items, elements = collect_elements(screen, ctx)
@@ -4736,33 +5130,20 @@ class UIElementScanner:
             self.task_bar_tree = self._build_hierarchical_tree(task_bar)
             self.desktop_tree = self._build_hierarchical_tree(desktop)
             self.element_tree = self._build_hierarchical_tree(front)
-            walk_ok = True
         finally:
-            # The capture worker owns the frame, the annotation prep and
-            # the start of the OCR reader; join it here (also on failure,
-            # so no thread ever outlives its screenshot). The reader itself
-            # is joined by _filter_and_merge_ocr, which first tells it what
-            # to skip — unless the walk failed, when nothing will filter
-            # the boxes and the reader is told to stop instead.
+            # The capture worker owns the frame and the annotation prep;
+            # join it here (also on failure, so no thread ever outlives
+            # its screenshot).
             if self._capture_thread is not None:
                 self._capture_thread.join()
                 self._capture_thread = None
-            if not walk_ok:
-                if self.ocr_scanner is not None:
-                    self.ocr_scanner.set_keep(lambda _line: False)
-                self._join_ocr()
         t_collect = time.time()
 
-        # ----- Fuse OCR where the tree had nothing -----
-        # Detection already ran beside the walk; this filters its boxes
-        # against every element rect, reads the survivors and nests them as
-        # OCR_TEXT nodes — the same merge the macOS and Windows scanners do.
-        self._filter_and_merge_ocr()
-        t_ocr = time.time()
-
         # ----- Annotated screenshot -----
+        # With no element on it too, as on the Mac and on Windows: the
+        # model is to see the screen also when nothing on it has a number.
         self._debug_iteration += 1
-        if SCREENSHOT and self.elements_to_draw:
+        if SCREENSHOT:
             self._capture_and_annotate(screen)
         t_end = time.time()
 
@@ -4771,8 +5152,7 @@ class UIElementScanner:
             print(f"  [scan timing] prepare={t_prepare - t_start:.2f}s "
                   f"capture={t_capture - t_prepare:.2f}s "
                   f"collect+build={t_collect - t_capture:.2f}s "
-                  f"ocr={t_ocr - t_collect:.2f}s "
-                  f"annotate={t_end - t_ocr:.2f}s "
+                  f"annotate={t_end - t_collect:.2f}s "
                   f"total={time.time() - t_start:.2f}s")
 
     def _build_hierarchical_tree(self, flat_elements):
@@ -4834,8 +5214,6 @@ class UIElementScanner:
                 "_depth": depth[i],
                 "_raw_element": e,
             })
-            if e.get("_covered_by"):
-                nodes[-1]["_covered_by"] = e["_covered_by"]   # for the OCR merge
 
         for i, node in enumerate(nodes):
             p = node["_parent_idx"]
@@ -4873,6 +5251,9 @@ class UIElementScanner:
                     'visibility': nd["visibility"],
                     'clipped_by': None,
                     'acc_element': e.get("acc_element"),
+                    # Its box as the app gave it, before the window's place
+                    # was added: what a tool compares its box of now with.
+                    'acc_box': e.get("acc_box"),
                 }
                 if SCREENSHOT:
                     self.elements_to_draw.append({
@@ -4899,29 +5280,12 @@ class UIElementScanner:
         _cleanup(roots)
         return roots
 
-    # ========== OCR MERGE (the macOS / Windows scanners' merge, on AT-SPI) ==========
-
-    def _start_ocr(self, screen):
-        """Kick off text detection on the captured frame, in a thread. Says
-        once per process why it cannot, then stays quiet."""
-        global _OCR_WARNED
-        reason = ocr_unavailable_reason()
-        if reason:
-            if not _OCR_WARNED:
-                print(f"  OCR off: {reason}")
-                _OCR_WARNED = True
-            return
-        self.ocr_scanner = OCRScanner(
-            self._screenshot, self._scale, (screen["x"], screen["y"]),
-            read=OCR_RECOGNIZE)
-        self.ocr_thread = threading.Thread(target=self.ocr_scanner.scan)
-        self.ocr_thread.start()
+    # ========== CAPTURE ==========
 
     def _capture_worker(self, screen):
-        """Worker half of the capture: take the frame, hand it to the OCR
-        reader (its own thread), then do the annotation downscale here.
-        Runs beside prepare_scan and the walk, which need nothing from it
-        until _filter_and_merge_ocr."""
+        """Worker half of the capture: take the frame, then do the annotation
+        downscale here. Runs beside prepare_scan and the walk, which need
+        nothing from it."""
         try:
             self._screenshot, self._scale = self.take_screenshot(screen)
         except Exception as e:
@@ -4929,15 +5293,8 @@ class UIElementScanner:
             self._screenshot, self._scale = None, 1.0
         if self._screenshot is None:
             return
-        if OCR:
-            self._start_ocr(screen)
         if SCREENSHOT:
             self._prepare_annotate_base()
-
-    def _join_ocr(self):
-        if self.ocr_thread is not None:
-            self.ocr_thread.join()
-            self.ocr_thread = None
 
     def _recapture(self, screen, waited):
         """The early frame is stale: take it again, now that the page is up.
@@ -4950,222 +5307,17 @@ class UIElementScanner:
         the tree walked afterwards describes the page that arrived. Measured
         on Chrome: a tree full of the new page's links drawn as boxes over
         empty grey. One frame must feed everything, so the stale frame and
-        whatever was started on it (OCR detection, the annotation downscale)
-        are dropped and the worker runs again, here, in line. The extra
-        portal round-trip is paid only on a scan that actually waited."""
+        the annotation downscale started on it are dropped and the worker
+        runs again, beside the walk as the first one did. The extra portal
+        round-trip is paid only on a scan that actually waited."""
         self._capture_thread.join()
-        self._capture_thread = None
-        if self.ocr_scanner is not None:
-            self.ocr_scanner.set_keep(lambda _line: False)   # read nothing
-        self._join_ocr()
-        self.ocr_scanner = None
-        self.ocr_stats = None
         self._screenshot = None
         self._annotate_prep = None
         print(f"  Browser: the frame captured before the {waited:.1f}s wait "
               f"is stale — capturing again.")
-        self._capture_worker(screen)
-
-    def _collect_leaf_rects(self, tree_list, rects):
-        """Rects that actually claim screen space, for OCR suppression.
-        Structural wrappers never claim space — the gaps between their
-        children are exactly where OCR fills in — so they are recursed
-        into without adding their own rect. Every other element claims its
-        rect, EXCEPT backdrop-sized leaves (a canvas, a full-window image, a
-        document body) which must not hide the text drawn on top of them.
-
-        A partly covered element claims only what is left of it: the text
-        on the window over the rest is not its label. Measured: "PLUM", on a
-        window over half of a button, was dropped as the button's own text."""
-        for item in tree_list:
-            has_children = bool(item.get("children"))
-            if item["type"] in OCR_STRUCTURAL_CONTAINER_TYPES:
-                if has_children:
-                    self._collect_leaf_rects(item["children"], rects)
-            else:
-                rect = item.get("rect") or item.get("visible_rect")
-                if rect:
-                    area = (rect.right - rect.left) * (rect.bottom - rect.top)
-                    if area <= self._ocr_backdrop_max_area:
-                        if item.get("_covered_by"):
-                            rects.extend(_rect_minus(rect, item["_covered_by"]))
-                        else:
-                            rects.append(rect)
-                if has_children:
-                    self._collect_leaf_rects(item["children"], rects)
-
-    def _find_deepest_container(self, tree_list, cx, cy):
-        """The children list of the deepest element whose rect contains
-        (cx, cy), so an OCR node nests where it visually belongs. Centre-point
-        containment, forgiving of a box that pokes a pixel outside its parent.
-        Returns tree_list itself when nothing claims the point. A control
-        does not take text from the window covering part of it (see
-        _collect_leaf_rects)."""
-        for item in tree_list:
-            rect = item.get("rect") or item.get("visible_rect")
-            if not rect:
-                continue
-            if item.get("_covered_by") \
-                    and item["type"] not in OCR_STRUCTURAL_CONTAINER_TYPES \
-                    and _in_holes(item["_covered_by"], cx, cy):
-                continue
-            if rect.left <= cx <= rect.right and rect.top <= cy <= rect.bottom:
-                if item.get("children"):
-                    deeper = self._find_deepest_container(item["children"], cx, cy)
-                    if deeper is not item["children"]:
-                        return deeper
-                    return item["children"]
-                return item.setdefault("children", [])
-        return tree_list
-
-    def _filter_and_merge_ocr(self):
-        """Keep the OCR boxes the tree does not cover, read them, nest them.
-
-        Only leaf (space-claiming) element rects suppress OCR; structural
-        wrappers do not. A box whose centre sits inside a leaf rect is text
-        the tree already names and is dropped. The survivors — canvas text,
-        label-less controls, a renderer that never published — are the ONLY
-        boxes the recognizer reads, then they are nested into the deepest
-        matching container as OCR_TEXT nodes and registered for clicking
-        (acc_element=None: coordinate click) and drawing."""
-        scanner = self.ocr_scanner
-        if scanner is None:
-            return
-        # The frame arrived ~0.6 s into the scan and the detector took it
-        # from there, so the walk is often done before the boxes are.
-        scanner.det_done.wait()
-        lines = scanner.get_lines()
-        stats = dict(scanner.stats)
-        stats.update(outside=0, merged=0)
-        self.ocr_stats = stats
-        if not lines:
-            self._join_ocr()
-            return
-
-        # Backdrop guard: a leaf covering a large fraction of the screen is a
-        # canvas or background, not the label of any word on it.
-        sw, sh = self._screen_size
-        self._ocr_backdrop_max_area = (0.25 * sw * sh) if (sw and sh) \
-            else float("inf")
-
-        leaf_rects = []
-        for tree in self.all_trees:
-            self._collect_leaf_rects(tree, leaf_rects)
-        leaf_labels = [(n["rect"], _norm_label(n["name"]))
-                       for tree in self.all_trees for n in _iter_tree(tree)
-                       if n.get("name") and n.get("rect")]
-
-        # Two geometric tests, either one drops the box. Centre-in-leaf is
-        # the macOS test; the coverage test catches what it misses: a line
-        # that runs across several small elements (a row of menu items, a
-        # toolbar) has its centre in a gap between them and would have been
-        # merged as a duplicate of their labels. Coverage is the fraction of
-        # the box's area lying under leaf rects, summed per rect — leaves
-        # rarely overlap each other, so the sum is close to the union.
-        # Only the window in front is the agent's surface. Text visible
-        # beside or behind it — another app's edge, the desktop's icon
-        # captions, the top bar — is not part of it and is not offered.
-        # Measured before this: an App Center scan carried 40 lines of the
-        # Cursor window standing behind it and every wallpaper caption. The
-        # Desktop and overview scans have no frame and keep everything.
-        frame = self.app_rect
-        kept = []
-        seen = set()
-        stats.update(dropped_outside=0, dropped_centre=0,
-                     dropped_covered=0, dropped_label=0)
-        for line in lines:
-            cx = (line["left"] + line["right"]) // 2
-            cy = (line["top"] + line["bottom"]) // 2
-            if frame is not None and not (
-                    frame.left <= cx <= frame.right
-                    and frame.top <= cy <= frame.bottom):
-                stats["dropped_outside"] += 1
-                continue
-            if any(r.left <= cx <= r.right and r.top <= cy <= r.bottom
-                   for r in leaf_rects):
-                stats["dropped_centre"] += 1
-                continue
-            if _covered_fraction(line, leaf_rects) >= OCR_COVERED_DROP:
-                stats["dropped_covered"] += 1
-                continue
-            key = (round(cx / 5), round(cy / 5))
-            if key in seen:
-                continue
-            seen.add(key)
-            kept.append(line)
-        stats["outside"] = len(kept)
-
-        if OCR_RECOGNIZE:
-            # The reader has been working through the boxes since detection
-            # ended. Hand it the verdict so it skips what the tree covers,
-            # wait for it, then read whatever it had not reached.
-            keep_ids = {id(line) for line in kept}
-            scanner.set_keep(lambda line: id(line) in keep_ids)
-            self._join_ocr()
-            kept = scanner.recognize(kept)
-            stats["rec_ms"] = scanner.stats["rec_ms"]
-            stats["recognized"] = scanner.stats["recognized"]
-            # Third test, on the words: a read that repeats the label of an
-            # element it touches is that element's own caption seen through
-            # a gap (an icon button's text beside it, a tab title with the
-            # tab rect a pixel short) — the tree already has it.
-            before = len(kept)
-            kept = [l for l in kept
-                    if not _repeats_touching_label(l, leaf_labels)]
-            stats["dropped_label"] = before - len(kept)
-            stats["recognized"] = len(kept)
-        else:
-            self._join_ocr()
-            for line in kept:
-                line["text"] = "(unread text)"
-
-        for line in kept:
-            cx = (line["left"] + line["right"]) // 2
-            cy = (line["top"] + line["bottom"]) // 2
-            self.element_index += 1
-            line_rect = Rect(line["left"], line["top"],
-                             line["right"], line["bottom"])
-            node = {
-                "element": None,
-                "name": line["text"],
-                "aria_role": "",
-                "type": "OCR_TEXT",
-                "active": True,
-                "index": self.element_index,
-                "value": None,
-                "actions": None,
-                "visibility": "full",
-                "clipped_by": None,
-                "rect": line_rect,
-                "visible_rect": line_rect,
-                "children": [],
-                "browser_top_layer": None,
-                "browser_second_layer": None,
-                "source": "ocr",
-            }
-            self._find_deepest_container(self.element_tree, cx, cy).append(node)
-            self.elements_mapping[str(self.element_index)] = {
-                'element': None,
-                'rect': line_rect,
-                'visible_rect': line_rect,
-                'name': line["text"],
-                'aria_role': '',
-                'type': 'OCR_TEXT',
-                'value': None,
-                'visibility': 'full',
-                'clipped_by': None,
-                'acc_element': None,
-            }
-            self.found_elements.setdefault("OCR_TEXT", []).append(node)
-            if SCREENSHOT:
-                self.elements_to_draw.append({
-                    "rect": line_rect,
-                    "index": self.element_index,
-                    "depth": 0,
-                    "visibility": "full",
-                    "source": "ocr",
-                })
-        stats["merged"] = len(kept)
+        self._capture_thread = threading.Thread(
+            target=self._capture_worker, args=(screen,))
+        self._capture_thread.start()
 
     # ========== ANNOTATION ==========
 
@@ -5181,9 +5333,12 @@ class UIElementScanner:
                 img = img.resize(
                     (max(1, int(src_w * shrink)), max(1, int(src_h * shrink))),
                     Image.Resampling.LANCZOS)
-            else:
+            elif img.mode == 'RGB':
                 img = img.copy()
-            if img.mode in ('RGBA', 'LA', 'P'):
+            if img.mode == 'RGBA' \
+                    and img.getchannel('A').getextrema()[0] == 255:
+                img = img.convert('RGB')      # the desktop's: all opaque
+            elif img.mode in ('RGBA', 'LA', 'P'):
                 rgb = Image.new('RGB', img.size, (255, 255, 255))
                 rgb.paste(img, mask=img.split()[-1] if img.mode == 'RGBA' else None)
                 img = rgb
@@ -5214,14 +5369,9 @@ class UIElementScanner:
                 int((rect.right - ox) * draw_scale),
                 int((rect.bottom - oy) * draw_scale),
             )
-            if item.get("source") == "ocr":
-                # Text fills an OCR box edge to edge: give it a little room.
-                pad = 3
-                box = (box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad)
             draw.rectangle(box, outline=BOX_COLOR, width=BOX_WIDTH)
             # The index goes INSIDE the box, top-left, for every kind of box
-            # — one convention to read. (macOS floats OCR labels above their
-            # box; Ashish wants them inside, like the rest.)
+            # — one convention to read.
             label = f"[{item['index']}]"
             tile = _label_tile(label, font, stroke_w)
             # Keep the whole label on the canvas: PIL silently clips a paste
@@ -5237,10 +5387,7 @@ class UIElementScanner:
     def _encode_annotation(self, screenshot):
         """Single lossless encode. On the way to the model the tool registry
         (as_jpeg_base64) re-encodes it as JPEG at the same dimensions."""
-        buffered = io.BytesIO()
-        screenshot.save(buffered, format=LLM_IMAGE_FORMAT,
-                        compress_level=LLM_IMAGE_COMPRESS_LEVEL)
-        annotated_image_bytes = buffered.getvalue()
+        annotated_image_bytes = _png_of(screenshot)
         self._annotated_image_base64 = base64.b64encode(
             annotated_image_bytes).decode('utf-8')
 
@@ -5334,16 +5481,6 @@ class UIElementScanner:
         for item in tree_list:
             name = _xml_escape(item['name'])
             visibility = item.get('visibility', 'full')
-            # OCR_TEXT — text the tree missed — uses the other platforms'
-            # distinct Line form, so the agent can tell it from a control.
-            if item.get("source") == "ocr":
-                result += (f'{indent}[{item["index"]}]<Line="{name}", '
-                           f'type="OCR_TEXT", active="True", '
-                           f'visibility="full" />\n')
-                if item.get("children"):
-                    result += self._get_tree_text_recursive(
-                        item["children"], depth + 1)
-                continue
             clipped_by = item.get('clipped_by', None)
             clipped_by_attr = ""
             if clipped_by and visibility != "full":
@@ -5441,16 +5578,6 @@ def preflight(verbose=False):
                   "actors, so coordinates will be")
             print("              window-relative and clicks will miss.")
             ok = False
-
-    # OCR needs onnxruntime + numpy and the two PP-OCRv6 models (fetched on
-    # first use). Not fatal — the scan runs on AT-SPI alone — but a tree with
-    # no OCR fill-in is a different, blinder result, so say so every time.
-    if OCR:
-        reason = ocr_unavailable_reason()
-        if reason:
-            print(f"OCR         : {reason}")
-        else:
-            detail("OCR         : PP-OCRv6 ready")
 
     # load_default() hands back a bitmap font with no FreeType face, and PIL
     # renders strokes through FreeType — so the index labels lose their dark
@@ -5564,24 +5691,14 @@ def audit_scan(scanner, screen, verbose=False):
     # at startup only, so a Firefox started while it was off needs a restart.
     front_nodes = list(_iter_tree(scanner.element_tree))
     front = len(front_nodes)
-    native = sum(1 for n in front_nodes if n.get("source") != "ocr")
     surface = (scanner.top_layer_info or {}).get("name", "Desktop")
     if surface != "Desktop" and front == 0:
-        ocr_note = ("" if scanner.ocr_stats else
-                    " OCR was off, so nothing could fill in for it — see the "
-                    "OCR line above.")
         problems.append(
             f"the surface in front ({surface!r}) contributed 0 elements — "
             f"either it never published an AT-SPI tree, or everything it "
             f"published was deleted afterwards (an occluder paired with the "
             f"wrong window, see _apply_stack_occlusion). The scanner output "
-            f"above carries the pairing narration.{ocr_note}")
-    elif surface != "Desktop" and native == 0:
-        # The app is blind to AT-SPI (App Center / Flutter, a renderer that
-        # never woke) and OCR is carrying the whole window. Correct, and
-        # worth knowing: every target in front is a coordinate click.
-        detail(f"Coverage    : {surface!r} published no AT-SPI tree — all "
-               f"{front} of its elements are OCR text")
+            f"above carries the pairing narration.")
     elif surface != "Desktop" and front < 10:
         # A small dialog (polkit prompt, "Save changes?") legitimately has
         # a handful of widgets, so this is a reading, not a verdict.
@@ -5594,10 +5711,8 @@ def audit_scan(scanner, screen, verbose=False):
             f"only {len(mapping)} element(s) found on the desktop — the "
             f"shell chrome or the desktop icons did not come through.")
 
-    # Only a capture failure is worth reporting: with nothing to draw the
-    # annotation is skipped, and the coverage check above covers that.
-    if SCREENSHOT and scanner.elements_to_draw \
-            and not scanner._annotated_image_base64:
+    # A capture failure: the picture is made with nothing to draw on it too.
+    if SCREENSHOT and not scanner._annotated_image_base64:
         problems.append(
             "no annotated screenshot was produced — the XDG portal capture "
             "was denied or timed out (see take_screenshot).")
@@ -5794,19 +5909,6 @@ def cmd_scan(argv=()):
                f"{scanner._screenshot.height} px  (scale {scanner._scale:.2f})")
     detail(f"Image       : {'yes' if image_b64 else 'no'}")
     detail(f"Tree text   : {len(tree_text)} chars")
-    st = scanner.ocr_stats
-    if st:
-        detail(f"OCR         : {st['detected']} boxes detected, "
-               f"{st['outside']} outside the tree, {st['merged']} merged  "
-               f"(det {st['det_ms']:.0f} ms, rec {st['rec_ms']:.0f} ms)")
-        detail(f"OCR filter  : dropped {st.get('dropped_outside', 0)} outside "
-               f"the front window, {st.get('dropped_centre', 0)} centred on "
-               f"an element, {st.get('dropped_covered', 0)} mostly covered "
-               f"by elements, {st.get('dropped_label', 0)} repeating a "
-               f"touching label")
-    elif OCR:
-        detail(f"OCR         : off — "
-               f"{ocr_unavailable_reason() or 'no screenshot to read'}")
 
     problems = audit_scan(scanner, screen, verbose)
 
