@@ -371,6 +371,14 @@ async function createWindow() {
     page.setBounds({ x: 0, y: top, width, height: Math.max(0, height - top) });
   };
   layout();
+  // The page changes its colour (its theme-color: voice mode's grey,
+  // ui/voice_mode), and the strip with it, and the window's buttons on it.
+  page.webContents.on('did-change-theme-color', (_event, color) => {
+    if (!win) return;
+    const shade = color || BACKGROUND;
+    titleBar.webContents.executeJavaScript(`document.body.style.background = '${shade}'`).catch(() => {});
+    if (!MAC) win.setTitleBarOverlay({ color: shade, symbolColor: SYMBOLS, height: STRIP_HEIGHT });
+  });
   win.on('resize', layout);
   win.on('enter-full-screen', layout);
   win.on('leave-full-screen', layout);

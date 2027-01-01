@@ -19,6 +19,7 @@ import { AskContainer } from './container/ask/ask.tsx';
 import { ScreenContainer, LiveButton } from './container/screen/screen.tsx';
 import { AgentContainer } from './container/agent/agent.tsx';
 import { ChatInput, PairWave } from './chat_input/chat_input.tsx';
+import { VoiceTitle } from './voice_mode/voice_mode.tsx';
 import { LeftBar } from './left_bar/left_bar.tsx';
 
 // The SVG filters the liquid-glass layers use (filter: url(#...), css/style.css).
@@ -342,6 +343,7 @@ function App() {
                 window.showWelcomeHero / window.hideWelcomeHero. */}
             <div className="welcome-hero" id="welcomeHero" aria-hidden="true">
                 <div className="welcome-hero-title">Made to do...</div>
+                <VoiceTitle />
             </div>
 
             <div className="main-grid" id="mainGrid">

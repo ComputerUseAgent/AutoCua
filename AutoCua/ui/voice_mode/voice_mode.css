@@ -1,0 +1,119 @@
+/* The mic, just left of the send / stop orb (voice_mode.tsx): Computer use
+   only, in This PC and Daisy chain. The pickers' look beside it: no fill, the
+   same grey under the mouse, the same run lock. */
+.mic-button {
+    display: none;
+    place-items: center;
+    flex-shrink: 0;
+    width: clamp(26px, 2.6vw, 30px);
+    height: clamp(26px, 2.6vw, 30px);
+    padding: 0;
+    border: none;
+    border-radius: 9px;
+    background: transparent;
+    color: rgba(60, 60, 60, 0.95);
+    cursor: pointer;
+    transition: background-color 0.2s ease, opacity 0.25s ease;
+}
+.input-area-wrapper[data-agent-mode="computer"] .mic-button { display: grid; }
+.mic-button:hover { background: rgba(0, 0, 0, 0.05); }
+.mic-button svg { width: 18px; height: 18px; }
+.input-area-wrapper:has(.chat-input.agent-active) .mic-button {
+    opacity: 0.45;
+    pointer-events: none;
+}
+
+/* Its room: the row ends before the mode picker and Skills on the left
+   (--left-side, a bit more while Daisy chain's phones pair). Short of room, in
+   a small window, the model's name is cut shorter. */
+.input-area-wrapper[data-agent-mode="computer"] .input-toolbar {
+    --left-side: clamp(202px, 20vw, 222px);
+    justify-content: flex-end;
+    max-width: calc(100% - var(--pad-x) - var(--left-side));
+}
+.input-area-wrapper[data-agent-mode="computer"]:has(.agent-mode-wrap[data-sub="daisy"][data-pair="pairing"]) .input-toolbar {
+    --left-side: clamp(230px, calc(20vw + 28px), 250px);
+}
+.input-area-wrapper[data-agent-mode="computer"] .chat-model-dropdown:not(.chat-thinking-dropdown) {
+    flex-shrink: 1;
+    min-width: 0;
+}
+
+/* ---- Voice on ---------------------------------------------------------------
+   body.voice-on, from the click on the mic to the cross (VoiceBar): all of it
+   in one frame, with no fade. Only the left bar slides, as by its own button
+   (left_bar.js), and what stands beside it with it. */
+
+/* The whole page a little grey: the wave's container, over the window side to
+   side (PairWave, chat_input.tsx), has the colour, and no wave meanwhile. On
+   the white page that is #f2f2f2: the left bar's frosted white over it turns
+   to the same, and the Settings cover; the window's strip too (GREY in
+   voice_mode.tsx). The row stays white, over it. */
+body.voice-on .pair-wave { background: rgba(0, 0, 0, 0.05); }
+body.voice-on .pair-wave > * { visibility: hidden; }
+body.voice-on .left-bar { background: rgba(242, 242, 242, 0.55); }
+body.voice-on .settings-overlay { background: #f2f2f2; }
+body.voice-on .chat-container-wrapper { z-index: 14; }
+
+/* "Made to do..." turns into "Voice computer use", in its place and its look. */
+.voice-title,
+body.voice-on .welcome-hero-title:not(.voice-title) { display: none; }
+body.voice-on .voice-title { display: block; }
+
+/* The row in the chat box's place, put into the chat box itself so it stands
+   exactly there. The box, the strip over it and their glow are only hidden:
+   they keep their room. */
+body.voice-on .pair-beam { visibility: hidden; }
+.voice-bar {
+    position: absolute;
+    /* Over the box's line too. In a window too narrow for the chat box (600px
+       at least, chat_input.css) it ends inside the window: the cross stays in
+       reach. */
+    inset: -1px max(-1px, calc(312px + var(--left-bar-w) / 2 - 50vw));
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;      /* the head in the very middle */
+    align-content: center;             /* its picture is a bit taller than the box */
+    align-items: center;
+    visibility: visible;
+    pointer-events: none;
+}
+/* Where the agent works: the strip's mark and name, in their colours. */
+.voice-where {
+    justify-self: start;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    box-sizing: border-box;
+    height: var(--orb);
+    padding: 0 14px 0 12px;
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    border-radius: 12px;
+    background: #fff;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: clamp(12px, 1.2vw, 14px);
+    font-weight: 600;
+    white-space: nowrap;
+    color: #0d9488;
+}
+.voice-where svg { width: 17px; height: 17px; flex-shrink: 0; }
+.voice-where .pick-box-top { fill: #ccfbf1; }
+.voice-where.full { color: #ea580c; }
+.voice-where .pick-pc-screen { fill: #ffedd5; }
+.voice-head { display: block; }
+.voice-close {
+    justify-self: end;
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    width: var(--orb);
+    height: var(--orb);
+    padding: 0;
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    border-radius: 50%;
+    background: #fff;
+    color: rgba(60, 60, 60, 0.95);
+    cursor: pointer;
+    pointer-events: auto;
+}
+.voice-close:hover { background: #f2f2f2; }
+.voice-close svg { width: 17px; height: 17px; }

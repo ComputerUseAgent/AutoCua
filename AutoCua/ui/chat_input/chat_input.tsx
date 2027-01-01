@@ -13,6 +13,7 @@ import { BorderBeam } from 'border-beam';
 import { WaveController, snapshot } from 'distortion-waves';
 import { AgentMode } from '../agent_mode/agent_mode.tsx';
 import { MemoryBar } from '../memory_bar/memory_bar.tsx';
+import { MicButton, VoiceBar } from '../voice_mode/voice_mode.tsx';
 import { Popup } from './popup/popup.tsx';
 
 // The marks of the strip's picker (the strip above the chat box), drawn once
@@ -512,6 +513,9 @@ export function ChatInput() {
                         <div className="model-dropdown-menu"></div>
                     </div>
 
+                    {/* The mic, just left of the send orb, in Computer use. */}
+                    <MicButton />
+
                     {/* Orb slot: the send orb (idle) and stop orb (running) are overlaid here
                         and crossfade into one another so the same-shape circles read as one morph. */}
                     <div className="input-orb-slot">
@@ -527,6 +531,9 @@ export function ChatInput() {
 
                 {/* The agent mode picker, the composer's bottom-left control. */}
                 <AgentMode />
+
+                {/* The row a click on the mic puts in the chat box's place. */}
+                <VoiceBar agentScreen={<>{PICK_BOX}<span>Agent screen</span></>} fullControl={<>{PICK_PC}<span>Full control</span></>} />
             </div>
             </PairBeam>
         </div>
