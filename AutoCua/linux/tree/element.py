@@ -2586,9 +2586,14 @@ def _resolve_holes(fast, bus, nodes, resolve_hidden, max_rounds=30):
 
     # A browser tab's frame is always asked: Firefox's cache keeps the page
     # before in it after a link was followed, as nodes without names and boxes,
-    # and has nothing of the page on show (measured on 154).
+    # and has nothing of the page on show (measured on 154). So are the
+    # windows: every list that Firefox opened under a field stays in that
+    # cache as a child of its window, also long after it closed, and with 30
+    # of them the count above no longer tells that the page itself is missing.
+    windows = {n.path for n in root.children} if root is not None else ()
     holes = [n for n in nodes.values()
-             if (n.nchild > len(n.children) or n.role == BROWSER_FRAME_ROLE)
+             if (n.nchild > len(n.children) or n.role == BROWSER_FRAME_ROLE
+                 or n.path in windows)
              and _wants_descent(n)]
     if not holes:
         return
@@ -2994,6 +2999,7 @@ class _TwoPassWalk:
                     "visibility": vis_str,
                     "visible_rect_raw": vis_rect,
                     "acc_element": (self.bus, node.path),
+                    "acc_box": tuple(rf),
                     "source": self.source,
                 }
                 if tag_win_seq:
@@ -3404,6 +3410,9 @@ def walk(acc, results, depth, screen, offset=(0, 0), clip=None, budget=None,
                         "visibility": vis_str,
                         "visible_rect_raw": vis_rect,
                         "acc_element": acc,
+                        "acc_box": (my_frame["x"] - offset[0],
+                                    my_frame["y"] - offset[1],
+                                    my_frame["width"], my_frame["height"]),
                         "source": source,
                     })
 
@@ -5242,6 +5251,9 @@ class UIElementScanner:
                     'visibility': nd["visibility"],
                     'clipped_by': None,
                     'acc_element': e.get("acc_element"),
+                    # Its box as the app gave it, before the window's place
+                    # was added: what a tool compares its box of now with.
+                    'acc_box': e.get("acc_box"),
                 }
                 if SCREENSHOT:
                     self.elements_to_draw.append({

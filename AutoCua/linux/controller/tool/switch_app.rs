@@ -33,8 +33,6 @@
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::thread;
-use std::time::Duration;
 
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -59,11 +57,6 @@ const ABOVE: u32 = 0;
 /// SetInputFocus: when the window closes, the keyboard goes to the window
 /// under the pointer, as at the start (give_keyboard asks the same).
 const BACK_TO_POINTER: u8 = 1;
-/// How long the app gets to draw its window before the next look. X keeps
-/// no picture of what lay under another window: the app draws it again when
-/// it comes on top.
-const DRAWN: Duration = Duration::from_millis(300);
-
 // ---------------------------------------------------------------- the tool
 
 /// switch_app {"id": 2}: the app window with that id in <switch_app> on top
@@ -92,13 +85,7 @@ fn switch_app<'py>(py: Python<'py>, app_id: &Bound<'py, PyAny>, agent_screen: bo
             "No app has id {app_id} in <switch_app> (its ids now: {have}). The selected one is on top already."));
     }
     let (window, name) = found.extract::<(u32, String)>()?;
-    let switched = py.detach(move || {
-        let switched = agent_screen_switch(window);
-        if matches!(switched, Ok(Switched::OnTop)) {
-            thread::sleep(DRAWN);
-        }
-        switched
-    });
+    let switched = py.detach(move || agent_screen_switch(window));
     match switched {
         Err(why) => reply(py, "error", app_id, Some(&name), format!("switch_app failed: {why}")),
         Ok(Switched::Closed) => reply(py, "error", app_id, None, format!("App [{app_id}] of <switch_app> has been closed.")),

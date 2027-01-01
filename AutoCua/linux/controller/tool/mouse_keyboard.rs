@@ -125,9 +125,12 @@ const CALL_TIMEOUT_MS: c_int = 5000;
 const BUTTON_HOLD: f64 = 0.06;
 const CLICK_GAP: f64 = 0.08;
 const KEY_HOLD: f64 = 0.03;
-/// Typing pace (seconds a sign, the hold in it): the Mac controller's 0.04,
-/// with 0.05 for terminals.
-const TYPE_INTERVAL: f64 = 0.04;
+/// Typing pace (seconds from one sign to the next), as on the Mac: a key goes
+/// down and up at once, and the apps take the keys in their order.
+const TYPE_INTERVAL: f64 = 0.001;
+/// How long the compositor may take to say that the text to paste is on the
+/// clipboard (SelectionOwnerChanged). It is pasted then, or once this is over.
+const CLIPBOARD_TIMEOUT: f64 = 0.15;
 /// How long the app in front may take to collect a paste.
 const PASTE_TIMEOUT: f64 = 3.0;
 /// What the clipboard text is offered as; GTK, Qt and Chromium all ask for
@@ -1029,13 +1032,15 @@ unsafe fn write_all(handle: c_int, mut data: &[u8]) -> Result<(), String> {
 struct ClipboardServer {
     owner: Arc<Shared>,
     data: Mutex<Vec<u8>>,
+    /// The compositor said that the clipboard has our text.
+    owned: Flag,
     served: Flag,
     ready: Flag,
 }
 
 impl ClipboardServer {
     fn start(owner: Arc<Shared>) -> Arc<ClipboardServer> {
-        let server = Arc::new(ClipboardServer { owner, data: Mutex::new(Vec::new()), served: Flag::default(), ready: Flag::default() });
+        let server = Arc::new(ClipboardServer { owner, data: Mutex::new(Vec::new()), owned: Flag::default(), served: Flag::default(), ready: Flag::default() });
         let its = server.clone();
         let _ = thread::Builder::new().name("AutoCua-clipboard".to_string()).spawn(move || its.run());
         server
@@ -1043,6 +1048,7 @@ impl ClipboardServer {
 
     fn offer(&self, data: Vec<u8>) {
         *locked(&self.data) = data;
+        self.owned.clear();
         self.served.clear();
         self.ready.wait(Duration::from_secs(2));
     }
@@ -1055,6 +1061,7 @@ impl ClipboardServer {
             let main_loop = (g.g_main_loop_new)(context, 0);
             let Ok(bus) = self.owner.bus(g) else { return };
             bus.listen(g, IFACE_CLIPBOARD, "SelectionTransfer", PORTAL_PATH, on_transfer, Arc::into_raw(self.clone()) as Ptr, None);
+            bus.listen(g, IFACE_CLIPBOARD, "SelectionOwnerChanged", PORTAL_PATH, on_owner, Arc::into_raw(self.clone()) as Ptr, None);
             self.ready.set();
             (g.g_main_loop_run)(main_loop);
         }
@@ -1079,6 +1086,24 @@ unsafe extern "C" fn on_transfer(_bus: Ptr, _sender: Text, _path: Text, _interfa
     let data = locked(&server.data).clone();
     if server.owner.selection_write(g, serial as u32, &data) {
         server.served.set();
+    }
+}
+
+/// The SelectionOwnerChanged signal: (session, options), session_is_owner
+/// among them.
+unsafe extern "C" fn on_owner(_bus: Ptr, _sender: Text, _path: Text, _interface: Text, _signal: Text, said: Ptr,
+                              data: Ptr) {
+    let Some(g) = loaded() else { return };
+    let server = &*(data as *const ClipboardServer);
+    let said = Value((g.g_variant_ref)(said));
+    if said.count() != 2 {
+        return;
+    }
+    let (session, options) = (said.part(0).and_then(|session| session.text()), said.part(1));
+    if session.is_some() && server.owner.state().session == session
+        && options.and_then(|options| options.find("session_is_owner")).is_some_and(|ours| ours.is_true())
+    {
+        server.owned.set();
     }
 }
 
@@ -1980,12 +2005,13 @@ impl PortalInput {
     /// every other sign is sent as its Unicode keysym, which the compositor
     /// puts on the current layout (holding Shift or AltGr for the level) or
     /// on a spare key when the layout lacks it, so accented and non-Latin
-    /// text types too. False when `stop` (a threading.Event) fired part way.
+    /// text types too. A key goes down and up at once, and `interval` seconds
+    /// later the next one goes: it is the app that needs the time, and it takes
+    /// them in their order. False when `stop` (a threading.Event) fired part way.
     #[pyo3(signature = (text, interval = TYPE_INTERVAL, stop = None))]
     fn type_text(&self, py: Python<'_>, text: &Bound<'_, PyAny>, interval: f64, stop: Option<&Bound<'_, PyAny>>) -> PyResult<bool> {
         self.ensure(py)?;
         let g = calls()?;
-        let pause = if interval - KEY_HOLD > 0.0 { interval - KEY_HOLD } else { 0.0 };
         for sign in code_points(text)? {
             if let Some(stop) = stop {
                 if stop.call_method0("is_set")?.is_truthy()? {
@@ -1999,8 +2025,10 @@ impl PortalInput {
                 sign => Some(unsafe { (g.gdk_unicode_to_keyval)(sign) }).filter(|keysym| *keysym != 0),
             };
             let Some(keysym) = keysym else { continue };
-            self.tap_key(py, keysym.into_pyobject(py)?.as_any())?;
-            rest(py, pause)?;
+            let keysym = keysym.into_pyobject(py)?;
+            self.press_key(py, keysym.as_any(), true)?;
+            self.press_key(py, keysym.as_any(), false)?;
+            rest(py, interval)?;
         }
         Ok(true)
     }
@@ -2016,7 +2044,14 @@ impl PortalInput {
     /// Wayland has no way to hand a selection back to who had it before.
     /// Raises PortalInputError when the session may not use the clipboard;
     /// the callers then type.
-    fn paste_text(&self, py: Python<'_>, text: &Bound<'_, PyAny>) -> PyResult<()> {
+    ///
+    /// No step of it rests for longer than it takes: ctrl+v goes once the
+    /// compositor says it has the text, and once the app has collected the
+    /// text, `landed` (a callable) is asked whether it is in: the text field
+    /// itself tells the caller. Without one, or while it says no, the text
+    /// has 0.3 s to land, 1 ms a sign when that is longer.
+    #[pyo3(signature = (text, landed = None))]
+    fn paste_text(&self, py: Python<'_>, text: &Bound<'_, PyAny>, landed: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
         self.ensure(py)?;
         if !self.state().clipboard {
             return Err(refused("the portal session has no clipboard access"));
@@ -2033,11 +2068,15 @@ impl PortalInput {
         if let Err(failure) = set {
             return Err(refused(format!("SetSelection failed: {}", failure.message)));
         }
-        // The compositor takes the new selection first.
-        rest(py, 0.15)?;
-        let control = PyList::new(py, [keyval(g, "Control_L")])?;
-        let v = unsafe { (g.gdk_unicode_to_keyval)('v' as u32) };
-        self.press_chord(py, control.as_any(), v.into_pyobject(py)?.as_any())?;
+        // The compositor takes the new selection first, and says so.
+        py.detach(|| server.owned.wait(Duration::from_secs_f64(CLIPBOARD_TIMEOUT)));
+        let control = keyval(g, "Control_L").into_pyobject(py)?;
+        let v = unsafe { (g.gdk_unicode_to_keyval)('v' as u32) }.into_pyobject(py)?;
+        self.press_key(py, control.as_any(), true)?;
+        let pressed = self.press_key(py, v.as_any(), true).and_then(|()| self.press_key(py, v.as_any(), false));
+        // Ctrl is let go whatever the v did.
+        self.press_key(py, control.as_any(), false)?;
+        pressed?;
         let end = Instant::now() + Duration::from_secs_f64(PASTE_TIMEOUT);
         loop {
             let left = end.saturating_duration_since(Instant::now());
@@ -2049,10 +2088,18 @@ impl PortalInput {
             }
             py.check_signals()?;
         }
-        // A few beats more: the app may fetch a second kind of text, and the
-        // pasted text needs a moment to land before the next action.
+        // The app has the text now, and puts it in.
         let signs = text.len()? as f64 * 0.001;
-        rest(py, if signs > 0.3 { signs } else { 0.3 })
+        let end = Instant::now() + Duration::from_secs_f64(if signs > 0.3 { signs } else { 0.3 });
+        while Instant::now() < end {
+            if let Some(landed) = landed {
+                if landed.call0()?.is_truthy()? {
+                    break;
+                }
+            }
+            rest(py, 0.005)?;
+        }
+        Ok(())
     }
 
     /// (fd, node_id) to read the screencast of the monitor at (0, 0), for
