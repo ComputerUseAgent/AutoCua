@@ -12,11 +12,11 @@
 //     that and is its one writer: a pick asks it ('shellinput:set'), and the
 //     picker shows what the composer's data-shell-input says.
 //   - Computer use: Agent screen / Full control, where the agent works.
-//     Agent screen, the default on a Mac and on Windows, is a desktop of its
-//     own, so your mouse, keyboard and screen stay yours. Full control, the
-//     default on Linux, is your own screen. The default is the upper row
-//     (chat_input.tsx: PICK_CONTROL). It is kept here; window.agentControl() gives
-//     it ('agent_screen' or 'full'), and a change fires 'agentcontrol:changed'.
+//     Agent screen, the default, is a desktop of its own, so your mouse,
+//     keyboard and screen stay yours. Full control is your own screen. The
+//     default is the upper row (chat_input.tsx: PICK_CONTROL). It is kept
+//     here; window.agentControl() gives it ('agent_screen' or 'full'), and a
+//     change fires 'agentcontrol:changed'.
 //   - Browser: Headful (the default, Chrome in a window) / Headless (Chrome
 //     with no window). window.agentHeadless() gives true for Headless.
 //   - Mobile use: Real device (the default, the paired phone) / Simulation
@@ -25,8 +25,7 @@
 (function () {
     'use strict';
 
-    var control = document.documentElement.dataset.host === 'linux' ? 'full' : 'agent_screen';
-    var browser = 'headful', phone = 'hardware';
+    var control = 'agent_screen', browser = 'headful', phone = 'hardware';
 
     window.agentControl = function () { return control; };
     // A reopened chat asking again an approval of the Agent screen

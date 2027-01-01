@@ -51,8 +51,9 @@ Seen on Ubuntu 26.04 (GNOME 50, Wayland), 2026-12-20:
 
 It needs the distro's Xvfb package (Ubuntu and Debian: xvfb, 1 to 3 MB to
 download), and nothing is fetched without the person's yes (see `_xvfb`): the
-question is asked on the terminal, and Enter is no. By hand it is
-`python -m AutoCua.agent_screen.linux.service`.
+question is asked on the terminal, and Enter is no. The app asks it once at
+its start, before the window opens (_offer_xvfb in ui/service.py). By hand it
+is `python -m AutoCua.agent_screen.linux.service`.
 
 Xvfb ends when this app ends, however it ends: `stop` at Python's exit, and
 Linux itself ends it when the app is killed (`keep` in Linux_CUA.rs). A
@@ -141,10 +142,10 @@ _FILM_QUALITY = 72
 # (`.AutoCua-cursor` in browser/connector/glow/glow.css,
 # cubic-bezier(0.22, 0.61, 0.36, 1): fast away, slow to land), then it presses:
 # it shrinks toward its tip in the steps a pointer takes when you press a button
-# (agent_glow.CLICK_STEPS). The click goes out _MOUSE_PRESS seconds after the
-# press began, while the arrow is down, and the arrow comes up again after it.
-# So a click on the Agent screen waits half a second, whether anybody watches
-# or not. While it moves the film makes a picture every _MOUSE_PACE seconds.
+# (agent_glow.CLICK_STEPS), and comes up again _MOUSE_PRESS seconds later. The
+# click itself does not wait for it, as on the Mac: it goes out at once, and
+# with several clicks in one step the arrow turns to the next point on its
+# way. While it moves the film makes a picture every _MOUSE_PACE seconds.
 _MOUSE_TRAVEL = 0.35
 _MOUSE_PRESS = 0.15
 _MOUSE_EASE = (0.22, 0.61, 0.36, 1.0)
@@ -182,12 +183,18 @@ class AgentScreenError(RuntimeError):
     in words the model can read in a tool result."""
 
 
-def _xvfb():
+class XvfbMissing(AgentScreenError):
+    """Xvfb is not installed and no download was tried: there was no yes to
+    it, or this distro has no package that AutoCua can fetch."""
+
+
+def _xvfb(fetch=True):
     """The path of Xvfb: the system's own when the distro's package is
     installed, else AutoCua's own copy of that package. With neither, the copy
     is fetched, and only after the person's yes (utils/consent.py: asked on the
     terminal, where Enter is no; with no terminal nothing is asked or fetched,
-    and the line names FETCH).
+    and the line names FETCH). With `fetch` False nothing is asked or fetched
+    either, and it gives None.
 
     The copy is the distro's own package: apt downloads and checks it as this
     user (`apt-get download`), and it is unpacked in AutoCua's cache folder,
@@ -208,12 +215,14 @@ def _xvfb():
     own = home / "usr" / "bin" / "Xvfb"
     if own.is_file():
         return str(own)
+    if not fetch:
+        return None
     missing = "the Agent screen needs Xvfb, and it is not installed."
     install = next((line for program, line in _INSTALL if shutil.which(program)), "")
     by_hand = f"To install it: {install}" if install else "Install your distro's Xvfb package"
     apt, unpack = shutil.which("apt-get"), shutil.which("dpkg-deb")
     if not (apt and unpack):
-        raise AgentScreenError(f"{missing} {by_hand}")
+        raise XvfbMissing(f"{missing} {by_hand}")
 
     def run(*command, folder=None):
         """A command's words when it went well, else the error with them."""
@@ -240,11 +249,11 @@ def _xvfb():
                 source, size = urlsplit(fields[0].strip("'")).hostname, int(fields[2])
                 break
         else:
-            raise AgentScreenError(f"{missing} {by_hand}")
+            raise XvfbMissing(f"{missing} {by_hand}")
     if not allow_download("Xvfb, the Agent screen's display program",
                           "your Linux's own packages" + (f" ({source})" if source else ""),
                           f"{size / 1e6:.1f} MB" if size else None, how=FETCH):
-        raise AgentScreenError(f"{missing} It is downloaded only after a yes: `{FETCH}` on a terminal asks. {by_hand}")
+        raise XvfbMissing(f"{missing} It is downloaded only after a yes: `{FETCH}` on a terminal asks. {by_hand}")
     # Downloaded and unpacked under a name of its own, and moved into place at
     # the end: a copy that stopped half way is never taken for a whole one.
     staging = None
@@ -658,12 +667,10 @@ class AgentScreen:
     def mouse_to(self, x, y, press=True):
         """Send the agent's mouse to a point of the screen (its pixels, as a
         scan gives them) and press it there, for a click: the film shows it
-        travel there and go down. Gives the seconds until the click may go
-        out, for the click to wait: then the arrow is down. It takes them
-        whether anybody watches or not. Once the click is done (or did not
-        happen), mouse_up() lets the arrow come up again. With `press` False
-        it only travels there, for a scroll: the seconds are until it is
-        there, and it needs no mouse_up()."""
+        travel there and go down. The click does not wait for it. Once the
+        click is done (or did not happen), mouse_up() lets the arrow come up
+        again. With `press` False it only travels there, for a scroll, and
+        needs no mouse_up()."""
         with self._came:
             at, _, _ = self._mouse()
             now = time.monotonic()
@@ -671,7 +678,6 @@ class AgentScreen:
             self._pointer = (float(x), float(y))
             self._down, self._up = (now + _MOUSE_TRAVEL if press else None), None
             self._came.notify_all()
-        return _MOUSE_TRAVEL + (_MOUSE_PRESS if press else 0.0)
 
     def mouse_drag_to(self, x, y):
         """Send the agent's mouse, pressed by mouse_to(), on to another point
@@ -680,19 +686,26 @@ class AgentScreen:
         again."""
         with self._came:
             at, _, _ = self._mouse()
-            self._travel = (at, time.monotonic()) if at is not None else None
+            now = time.monotonic()
+            self._travel = (at, now) if at is not None else None
             self._pointer = (float(x), float(y))
+            self._down = now                 # the button is down already, wherever the arrow is
             self._came.notify_all()
         return _MOUSE_TRAVEL
 
-    def mouse_up(self):
-        """The click is done, or did not happen: the agent's mouse comes up
-        again. If its press had not begun yet, it just does not press."""
+    def mouse_up(self, clicked):
+        """The agent's mouse comes up again. The click (`clicked`: it was made)
+        is done before the arrow is there: its press is still shown then, for
+        _MOUSE_PRESS seconds. When the click did not happen, a press that has
+        not begun yet is not shown."""
         with self._came:
             if self._down is not None:
                 now = time.monotonic()
-                self._up = now if now >= self._down else None
-                self._down = None
+                if clicked:
+                    self._up = max(now, self._down + _MOUSE_PRESS)
+                else:
+                    self._up = now if now >= self._down else None
+                    self._down = None
                 self._came.notify_all()
 
     def _mouse(self):
@@ -713,12 +726,14 @@ class AgentScreen:
                     at, moves = (x + (at[0] - x) * done, y + (at[1] - y) * done), True
                 else:
                     self._travel = None          # it has arrived
+            if self._down is not None and self._up is not None and now >= self._up:
+                self._down = None                # it was down for as long as a press is shown
             if self._down is not None:
                 if now < self._down:
                     moves = True                 # its press is still to come
                 else:
                     zoom, going = _pressed(now - self._down, True)
-                    moves = moves or going
+                    moves = moves or going or self._up is not None
             elif self._up is not None:
                 zoom, going = _pressed(now - self._up, False)
                 if going:
