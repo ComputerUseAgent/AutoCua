@@ -1,7 +1,13 @@
-//! <skills> for the computer-use agent: the .md knowledge matched to the app
-//! in front, and to the site when that app is a web browser.
+//! What the computer-use agent gets to read beside the screen. Two different
+//! things:
 //!
-//! Two folders are read together: the defaults shipped in
+//! - app knowledge (DomainKnowledgeService): the .md matched to the app in
+//!   front, and to the site when that app is a web browser. No id, no tool: it
+//!   comes with the app and goes with it, on its own;
+//! - skills (the `skills` tool, at the end of this file): listed by id in
+//!   <skills>, loaded and removed again only when the agent asks.
+//!
+//! For the app knowledge two folders are read together: the defaults shipped in
 //! AutoCua/default_skills/<package>/ and the user's own skills in
 //! AutoCua_data/skills/<package>/ (added from the UI or by hand). skills.json
 //! in each maps an app's name ("os") or a site's address ("browser") to a
@@ -22,11 +28,15 @@
 //! (os, re, json, logger, open) is read from this module each time it is
 //! used.
 
+use std::path::PathBuf;
+use std::sync::Mutex;
+
 use pyo3::exceptions::{PyAttributeError, PyTypeError};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySlice, PyString, PyTuple};
+use serde_json::Value;
 
 use crate::computer::{as_python_class, platform, type_name, unpack2, Handling, NATIVE};
 use crate::memory_compression::{format_value, global, is_exception, join_str};
@@ -618,6 +628,260 @@ impl DomainKnowledgeService {
 }
 
 // ---------------------------------------------------------------------------
+// The `skills` tool
+// ---------------------------------------------------------------------------
+// The browser agent's (browser/controller/skills), for computer use: the files
+// of AutoCua/default_skills/computer/skills, the same ones on every system.
+// A loaded skill's text stands ONCE in the history, where the provider caches
+// it, never in the live message: under the call that loaded it (place_skills in
+// computer/service.rs). The history itself keeps only the call's short result,
+// so removing the skill drops its text, a compression never gets it, and a
+// saved chat does not carry it.
+//
+// The state is the request's, not the history's, so it survives a compression.
+// A request that goes on from a history takes its loaded skills from there
+// (`resume`).
+
+struct Skill {
+    name: String,
+    path: PathBuf,
+    /// About what its text costs, shown on the skill's line so it is known before a load.
+    tokens: usize,
+    /// What it is for, shown beside it: a file name alone did not bring an agent
+    /// that was asked for a mountain to the skill that draws one.
+    about: String,
+    /// The file's text while the skill is loaded, read once: the history it
+    /// stands in must not change under the cache.
+    text: Option<String>,
+}
+
+static SKILLS: Mutex<Vec<Skill>> = Mutex::new(Vec::new());
+
+/// A request starts with the skill files, in name order, none loaded.
+pub fn new_run(py: Python<'_>) -> PyResult<()> {
+    let dir = crate::native_dir(py)?.join("default_skills").join("computer").join("skills");
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|files| files.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|x| x == "md")).collect())
+        .unwrap_or_default();
+    paths.sort();
+    let skill = |path: PathBuf| {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        Skill { name, path, tokens: tokens(&text), about: about(&text), text: None }
+    };
+    if let Ok(mut skills) = SKILLS.lock() {
+        *skills = paths.into_iter().map(skill).collect();
+    }
+    Ok(())
+}
+
+/// The `skills` tool: `action` is "load" or "remove", `id` the skill's [id].
+/// The result names the file in `skill`: that is how its text finds its place
+/// in the history (`loaded_by`), and how a request that goes on from that
+/// history knows what is loaded (`resume`).
+#[pyfunction]
+fn skills_tool<'py>(action: Bound<'py, PyAny>, id: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
+    let py = action.py();
+    let kind = action.str()?.to_string_lossy().trim().to_lowercase();
+    let asked = id.str()?.to_string_lossy().trim().to_string();
+    let result = PyDict::new(py);
+    result.set_item("status", "success")?;
+    result.set_item("tool", "skills")?;
+    match load_or_remove(&kind, &asked) {
+        Ok((name, message)) => {
+            result.set_item("type", kind)?;
+            result.set_item("id", id)?;
+            if let Some(name) = name {
+                result.set_item("skill", name)?;
+            }
+            result.set_item("message", message)?;
+        }
+        Err(message) => {
+            result.set_item("status", "error")?;
+            result.set_item("message", message)?;
+        }
+    }
+    Ok(result)
+}
+
+/// What the tool does: the file whose text came or went, if one did, and what
+/// the agent is told. Or what is wrong with the call.
+fn load_or_remove(kind: &str, id: &str) -> Result<(Option<String>, String), String> {
+    if kind != "load" && kind != "remove" {
+        return Err("skills' `action` is \"load\" (its text comes into your history) or \"remove\" (its text leaves it)".into());
+    }
+    let mut skills = SKILLS.lock().map_err(|_| "the skills cannot be read".to_string())?;
+    if skills.is_empty() {
+        return Err("there are no skills to load".into());
+    }
+    let n = skills.len();
+    let Some(at) = id.parse::<usize>().ok().and_then(|id| id.checked_sub(1)).filter(|at| *at < n) else {
+        return Err(format!("there is no skill [{id}] - <skills> lists [1] to [{n}]"));
+    };
+    let name = skills[at].name.clone();
+    match (kind, skills[at].text.is_some()) {
+        // No file named: the text stays where the first load put it.
+        ("load", true) => Ok((None, format!("skill [{id}] {name} is already loaded: its text stands above, in your history"))),
+        ("load", false) => {
+            let out = load(&mut skills, at);
+            let mut message = format!("skill [{id}] {name} loaded ({})", size(skills[at].tokens));
+            if !out.is_empty() {
+                message += &format!(". One 3D skill at a time: {} removed", out.join(", "));
+            }
+            Ok((Some(name), message))
+        }
+        (_, false) => Ok((None, format!("skill [{id}] {name} is not loaded"))),
+        (_, true) => {
+            skills[at].text = None;
+            let message = format!("skill [{id}] {name} removed: its text has left your history");
+            Ok((Some(name), message))
+        }
+    }
+}
+
+/// Loads the skill at `at`. A 3D skill takes the place of the 3D skill of
+/// another site, its parts with it: the names of those, removed by this.
+fn load(skills: &mut [Skill], at: usize) -> Vec<String> {
+    let text = std::fs::read_to_string(&skills[at].path).unwrap_or_default();
+    // {skill_folder}: the skill's own folder, for a file beside it that the
+    // agent hands to an app (the drawing sheet of 3d_Threejs.md).
+    let folder = skills[at].path.with_file_name("").to_string_lossy().into_owned();
+    skills[at].text = Some(text.trim().replace("{skill_folder}", &folder));
+    let Some(site) = site_3d(&skills[at].name).map(str::to_string) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for s in skills.iter_mut().filter(|s| s.text.is_some()) {
+        if site_3d(&s.name).is_some_and(|other| other != site) {
+            s.text = None;
+            out.push(s.name.clone());
+        }
+    }
+    out
+}
+
+/// The site a 3D skill is for: "Threejs" for "3d_Threejs.md" and for its parts,
+/// "3d_Threejs_pens.md". None for every other skill.
+fn site_3d(name: &str) -> Option<&str> {
+    name.strip_prefix("3d_")?.split(['_', '.']).next()
+}
+
+/// The loaded skills, each with its text as it stands in the history.
+pub fn loaded() -> Vec<(String, String)> {
+    let Ok(skills) = SKILLS.lock() else {
+        return Vec::new();
+    };
+    skills
+        .iter()
+        .filter_map(|s| s.text.as_ref().map(|t| (s.name.clone(), format!("<skill name=\"{}\">\n{t}\n</skill>", s.name))))
+        .collect()
+}
+
+/// About how many tokens of a request the loaded skills are.
+pub fn loaded_tokens() -> usize {
+    SKILLS.lock().map(|skills| skills.iter().filter(|s| s.text.is_some()).map(|s| s.tokens).sum()).unwrap_or(0)
+}
+
+/// The `skills` calls whose results stand in `content`, one result of the
+/// history (or a batch's envelope), in order: (loaded or removed, the file).
+fn calls_in(content: &str) -> Vec<(bool, String)> {
+    if !content.contains("\"skills\"") {
+        return Vec::new();
+    }
+    let Ok(result) = serde_json::from_str::<Value>(content) else {
+        return Vec::new();
+    };
+    let batch = result.get("results").and_then(Value::as_array).cloned();
+    let call = |r: &Value| {
+        let field = |k: &str| r.get(k).and_then(Value::as_str);
+        let name = field("skill").filter(|_| field("tool") == Some("skills"))?;
+        Some((field("type") == Some("load"), name.to_string()))
+    };
+    batch.unwrap_or_else(|| vec![result]).iter().filter_map(call).collect()
+}
+
+/// The skills the calls in `content` loaded: their texts stand under it.
+pub fn loaded_by(content: &str) -> Vec<String> {
+    calls_in(content).into_iter().filter(|(loaded, _)| *loaded).map(|(_, name)| name).collect()
+}
+
+/// Before the names of the skills that were loaded when a stretch of the
+/// history was compressed, on the last line of that stretch's slot
+/// (compression_entry in computer/view.rs): the calls that loaded them are gone
+/// with it.
+const LOADED_LINE: &str = "skills loaded: ";
+
+/// That line, None while nothing is loaded.
+pub fn loaded_line() -> Option<String> {
+    let names: Vec<String> = loaded().into_iter().map(|(name, _)| name).collect();
+    (!names.is_empty()).then(|| format!("{LOADED_LINE}{}", names.join(", ")))
+}
+
+/// A request goes on from a history: what is loaded at its end is loaded again.
+/// `results`: its tool results, in order.
+pub fn resume<'a>(results: impl Iterator<Item = &'a str>) {
+    let Ok(mut skills) = SKILLS.lock() else {
+        return;
+    };
+    for content in results {
+        let kept = content.lines().find_map(|l| l.strip_prefix(LOADED_LINE)).filter(|_| content.starts_with("<history_compressed"));
+        let calls = match kept {
+            Some(names) => names.split(", ").map(|n| (true, n.trim().to_string())).collect(),
+            None => calls_in(content),
+        };
+        for (loads, name) in calls {
+            let Some(at) = skills.iter().position(|s| s.name == name) else { continue };
+            if loads {
+                load(&mut skills, at);
+            } else {
+                skills[at].text = None;
+            }
+        }
+    }
+}
+
+/// <skills>: one line per skill, [id] name (size), then what it is for or that
+/// it is loaded.
+/// Empty when there are no skill files.
+pub fn block() -> String {
+    let Ok(skills) = SKILLS.lock() else {
+        return String::new();
+    };
+    if skills.is_empty() {
+        return String::new();
+    }
+    let line = |(i, s): (usize, &Skill)| {
+        let more = match (&s.text, s.about.as_str()) {
+            (Some(_), _) => " - loaded".to_string(),
+            (None, "") => String::new(),
+            (None, about) => format!(": {about}"),
+        };
+        format!("[{}] {} ({}){more}", i + 1, s.name, size(s.tokens))
+    };
+    let lines: Vec<String> = skills.iter().enumerate().map(line).collect();
+    format!("<skills>\n{}\n</skills>", lines.join("\n"))
+}
+
+/// The first sentence after "What this skill is for:" in a skill's file, without
+/// its full stop. Empty when the file does not say it.
+fn about(text: &str) -> String {
+    let line = text.split_once("What this skill is for:").and_then(|(_, rest)| rest.lines().next()).unwrap_or_default();
+    line.split(". ").next().unwrap_or_default().trim().trim_end_matches('.').to_string()
+}
+
+/// About how many tokens a text is: four to five letters make one, every digit
+/// and every sign is one of its own, so code costs twice what prose does.
+fn tokens(text: &str) -> usize {
+    let letters = text.chars().filter(|c| c.is_alphabetic()).count();
+    let signs = text.chars().filter(|c| !c.is_alphabetic() && !c.is_whitespace()).count();
+    letters * 2 / 9 + signs
+}
+
+fn size(tokens: usize) -> String {
+    format!("{:.1}k tokens", tokens as f64 / 1000.0)
+}
+
+// ---------------------------------------------------------------------------
 // Its part of the module
 // ---------------------------------------------------------------------------
 
@@ -638,6 +902,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("logger", logging.call_method1("getLogger", (&python_name,))?)?;
     m.add_class::<DomainKnowledgeService>()?;
     as_python_class(&py.get_type::<DomainKnowledgeService>(), &python_name)?;
+    // The `skills` tool, called by each system's controller (route_action)
+    m.add_function(wrap_pyfunction!(skills_tool, m)?)?;
     let _ = MODULE.set(py, m.clone().unbind());
     Ok(())
 }

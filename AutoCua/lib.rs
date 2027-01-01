@@ -729,8 +729,8 @@ pub mod computer {
     pub mod service;
     /// Its transcript codec, compression dump and terminal display of a step.
     pub mod view;
-    /// <skills>: the .md matched to the app in front, or to the site a
-    /// browser shows.
+    /// The .md matched to the app in front, or to the site a browser shows,
+    /// and the `skills` tool with its <skills> list.
     pub mod skills {
         pub mod service;
     }
