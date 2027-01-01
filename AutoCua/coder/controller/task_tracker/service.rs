@@ -79,8 +79,10 @@ impl TaskTrackerService {
         let mut lines: Vec<String> = content.split('\n').map(str::to_string).collect();
         let prefix = format!("#{task_number}.");
         for line in lines.iter_mut() {
-            // The line starts with the task number (e.g. "#1. - [ ]")
-            if crate::coder::py_strip(line).starts_with(&prefix) {
+            // The line starts with the task number (e.g. "#1. - [ ]"), and it
+            // is a task line: a note written as "#1. ..." is not task #1, so
+            // it is passed over instead of ticked (or stopping the search).
+            if crate::coder::py_strip(line).starts_with(&prefix) && task_body(line).is_some() {
                 // Its own box, not a "- [x]" somewhere in its text
                 if task_body(line).is_some_and(|task| task.starts_with("- [x]")) {
                     return true; // already complete
