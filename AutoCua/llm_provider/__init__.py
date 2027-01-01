@@ -118,6 +118,7 @@ _TLS_PROBE_URLS = {
     "together": "https://api.together.xyz/",
     "cerebras": "https://api.cerebras.ai/",
     "requesty": "https://router.requesty.ai/",
+    "xindu": "https://xindu.xyz",
     "hcompany": "https://api.hcompany.ai/",
     "inco": "https://api.inco.ai/",
     "copilot": "https://api.githubcopilot.com/",
@@ -255,7 +256,7 @@ def _probe_tls(probe: str) -> bool:
 # one Rust extension, AutoCua.agent_native (the crate is AutoCua/Cargo.toml,
 # and AutoCua/utils/rust.py builds it). The providers beside them stay Python,
 # except anthropic, aws, cerebras, copilot, google, groq, hcompany, inco, ollama, openai,
-# openrouter, perplexity, requesty and together, whose own __init__.py files load their
+# openrouter, perplexity, requesty, together and xindu, whose own __init__.py files load their
 # Rust (view.rs, service.rs).
 #
 # This block is their loader, like AutoCua/vault/__init__.py, and sits at the

@@ -90,7 +90,7 @@ const TOOL_LISTS: [&str; 7] = [
 ];
 
 /// _PROVIDER_CLASSES: each provider and the class its service.py holds.
-pub const PROVIDER_CLASSES: [(&str, &str); 14] = [
+pub const PROVIDER_CLASSES: [(&str, &str); 15] = [
     ("openrouter", "OpenRouterProvider"),
     ("groq", "GroqProvider"),
     ("openai", "OpenAIProvider"),
@@ -100,6 +100,7 @@ pub const PROVIDER_CLASSES: [(&str, &str); 14] = [
     ("together", "TogetherProvider"),
     ("cerebras", "CerebrasProvider"),
     ("requesty", "RequestyProvider"),
+    ("xindu", "XinduProvider"),
     ("aws", "AWSProvider"),
     ("hcompany", "HCompanyProvider"),
     ("inco", "IncoProvider"),
@@ -109,7 +110,7 @@ pub const PROVIDER_CLASSES: [(&str, &str); 14] = [
 
 /// Each provider and the env var its key goes in, the one build_provider reads:
 /// under it a run hands its key on to an agent it starts (universal_tool).
-pub const PROVIDER_ENV_KEY: [(&str, &str); 14] = [
+pub const PROVIDER_ENV_KEY: [(&str, &str); 15] = [
     ("openrouter", "OPENROUTER_API_KEY"),
     ("groq", "GROQ_API_KEY"),
     ("openai", "OPENAI_API_KEY"),
@@ -119,6 +120,7 @@ pub const PROVIDER_ENV_KEY: [(&str, &str); 14] = [
     ("together", "TOGETHER_API_KEY"),
     ("cerebras", "CEREBRAS_API_KEY"),
     ("requesty", "REQUESTY_API_KEY"),
+    ("xindu", "XINDU_API_KEY"),
     ("aws", "AWS_API_KEY"),
     ("hcompany", "HCOMPANY_API_KEY"),
     ("inco", "INCO_API_KEY"),
@@ -1306,6 +1308,7 @@ fn keywords<'py>(py: Python<'py>, items: &[(&str, &Obj<'py>)]) -> PyResult<Bound
 fn keyed<'py>(
     py: Python<'py>,
     provider: &str,
+    model: &Obj<'py>,
     env: &str,
     missing: &str,
     api_key: &Obj<'py>,
@@ -1313,9 +1316,13 @@ fn keyed<'py>(
 ) -> PyResult<Obj<'py>> {
     // Priority: Runtime key > .env fallback
     let api_key = g(py, "_key")?.call1((api_key, env))?;
-    if !api_key.is_truthy()? {
+    let blank = api_key.is_instance_of::<PyString>() && api_key.call_method0("isspace")?.is_truthy()?;
+    if !api_key.is_truthy()? || blank {
         return Err(throw(py, "ValueError", || Ok(lit(py, missing))));
     }
+    // A missing key is a local configuration error. Probe only after resolving
+    // the key, but before the provider creates its HTTP session.
+    g(py, "_ensure_tls_works")?.call1((provider, model))?;
     let class = g(py, "_provider_class")?.call1((provider,))?;
     make(class, api_key)
 }
@@ -1330,7 +1337,7 @@ own format (None for mode=\"text\"), and the API key (_key: the runtime key\n\
 from the frontend first, then .env and the environment, then the one\n\
 saved in the app's Settings). Every platform's LLMManager builds its\n\
 provider here, and so does the browser agent's Rust manager. Runs the Windows\n\
-TLS probe of this provider's own host first (a no-op on macOS and Linux)."]
+TLS probe before opening a session (a no-op on macOS and Linux)."]
 fn build_provider<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, PyDict>>) -> PyResult<Obj<'py>> {
     let py = args.py();
     let params = ["provider", "model_short_name", "model_info", "tools", "cli_agent", "max_tokens", "api_key"];
@@ -1345,8 +1352,6 @@ fn build_provider<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, Py
     let max_tokens = next().unwrap_or_else(|| none(py));
     let api_key = next().unwrap_or_else(|| none(py));
 
-    // _ensure_tls_works(provider, model_short_name)
-    g(py, "_ensure_tls_works")?.call1((&provider, &model_short_name))?;
     let is = |name: &str| -> PyResult<bool> { compare(&provider, name, CompareOp::Eq)?.is_truthy() };
     // `<class>(api_key, cli_agent, model_info, tools=tools, max_tokens=max_tokens)`
     let positional = |class: Obj<'py>, key: Obj<'py>| -> PyResult<Obj<'py>> {
@@ -1360,19 +1365,19 @@ fn build_provider<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, Py
     };
     if is("openrouter")? {
         let missing = "OpenRouter API key not provided, not in .env, and not saved in the app's Settings";
-        return keyed(py, "openrouter", "OPENROUTER_API_KEY", missing, &api_key, positional);
+        return keyed(py, "openrouter", &model_short_name, "OPENROUTER_API_KEY", missing, &api_key, positional);
     }
     if is("groq")? {
         let missing = "Groq API key not provided, not in .env, and not saved in the app's Settings";
-        return keyed(py, "groq", "GROQ_API_KEY", missing, &api_key, positional);
+        return keyed(py, "groq", &model_short_name, "GROQ_API_KEY", missing, &api_key, positional);
     }
     if is("openai")? {
         let missing = "OpenAI API key not provided, not in .env, and not saved in the app's Settings";
-        return keyed(py, "openai", "OPENAI_API_KEY", missing, &api_key, by_name);
+        return keyed(py, "openai", &model_short_name, "OPENAI_API_KEY", missing, &api_key, by_name);
     }
     if is("anthropic")? {
         let missing = "Anthropic API key not provided, not in .env, and not saved in the app's Settings";
-        return keyed(py, "anthropic", "ANTHROPIC_API_KEY", missing, &api_key, by_name);
+        return keyed(py, "anthropic", &model_short_name, "ANTHROPIC_API_KEY", missing, &api_key, by_name);
     }
     if is("google")? {
         // Check if this is a Vertex model
@@ -1380,6 +1385,7 @@ fn build_provider<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, Py
         let is_vertex = model_meta.call_method1("get", ("vertex", false))?;
 
         if is_vertex.is_truthy()? {
+            g(py, "_ensure_tls_works")?.call1((&provider, &model_short_name))?;
             // Vertex config from the .env the Settings panel writes
             // (AutoCua.env_file), read again now like _key does.
             let mut vertex_project_id = none(py);
@@ -1420,37 +1426,42 @@ fn build_provider<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, Py
             )?;
             class.call((key, &cli_agent), Some(&kwargs))
         };
-        return keyed(py, "google", "GOOGLE_API_KEY", missing, &api_key, studio);
+        return keyed(py, "google", &model_short_name, "GOOGLE_API_KEY", missing, &api_key, studio);
     }
     if is("perplexity")? {
         let missing = "Perplexity API key not provided, not in .env, and not saved in the app's Settings";
-        return keyed(py, "perplexity", "PERPLEXITY_API_KEY", missing, &api_key, positional);
+        return keyed(py, "perplexity", &model_short_name, "PERPLEXITY_API_KEY", missing, &api_key, positional);
     }
     if is("together")? {
         let missing = "Together API key not provided, not in .env, and not saved in the app's Settings";
-        return keyed(py, "together", "TOGETHER_API_KEY", missing, &api_key, positional);
+        return keyed(py, "together", &model_short_name, "TOGETHER_API_KEY", missing, &api_key, positional);
     }
     if is("cerebras")? {
         let missing = "Cerebras API key not provided, not in .env, and not saved in the app's Settings";
-        return keyed(py, "cerebras", "CEREBRAS_API_KEY", missing, &api_key, positional);
+        return keyed(py, "cerebras", &model_short_name, "CEREBRAS_API_KEY", missing, &api_key, positional);
     }
     if is("requesty")? {
         let missing = "Requesty API key not provided, not in .env, and not saved in the app's Settings";
-        return keyed(py, "requesty", "REQUESTY_API_KEY", missing, &api_key, positional);
+        return keyed(py, "requesty", &model_short_name, "REQUESTY_API_KEY", missing, &api_key, positional);
+    }
+    if is("xindu")? {
+        let missing = "Xindu API key not provided, not in .env, and not saved in the app's Settings";
+        return keyed(py, "xindu", &model_short_name, "XINDU_API_KEY", missing, &api_key, positional);
     }
     if is("aws")? {
         let missing = "AWS API key not provided, not in .env, and not saved in the app's Settings";
-        return keyed(py, "aws", "AWS_API_KEY", missing, &api_key, positional);
+        return keyed(py, "aws", &model_short_name, "AWS_API_KEY", missing, &api_key, positional);
     }
     if is("hcompany")? {
         let missing = "H Company API key not provided, not in .env, and not saved in the app's Settings";
-        return keyed(py, "hcompany", "HCOMPANY_API_KEY", missing, &api_key, positional);
+        return keyed(py, "hcompany", &model_short_name, "HCOMPANY_API_KEY", missing, &api_key, positional);
     }
     if is("inco")? {
         let missing = "Inco API key not provided, not in .env, and not saved in the app's Settings";
-        return keyed(py, "inco", "INCO_API_KEY", missing, &api_key, positional);
+        return keyed(py, "inco", &model_short_name, "INCO_API_KEY", missing, &api_key, positional);
     }
     if is("ollama")? {
+        g(py, "_ensure_tls_works")?.call1((&provider, &model_short_name))?;
         // A model on this machine (or the Ollama at OLLAMA_HOST) needs no
         // key. OLLAMA_API_KEY is for an Ollama behind one, and goes out
         // only when set.
@@ -1459,6 +1470,7 @@ fn build_provider<'py>(args: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, Py
         return positional(class, key);
     }
     if is("copilot")? {
+        g(py, "_ensure_tls_works")?.call1((&provider, &model_short_name))?;
         // No key either: GitHub's own program is signed in. A GitHub token
         // takes the place of that sign-in when it is set.
         let class = g(py, "_provider_class")?.call1(("copilot",))?;
