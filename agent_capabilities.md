@@ -1372,7 +1372,7 @@ What every agent can do, how it works, what it needs, and its limits.
 sit and watch. AutoCua is made to work beside you: it keeps out of your way, asks you before a
 step that needs you, and stops the moment you press Stop.
 
-**A dedicated Agent screen.** The agent gets a screen of its own, on Windows and macOS. It
+**A dedicated Agent screen.** The agent gets a screen of its own, on Windows, macOS and Linux. It
 opens apps, clicks and types there, while your mouse, keyboard and screen stay yours. You watch it
 live in the app. [Turn it on](#the-agent-screen).
 
@@ -1400,7 +1400,7 @@ and a coding agent in a real terminal, all from `pip install AutoCua`.
 | | Windows | Linux | macOS |
 |:--|:--:|:--:|:--:|
 | **Computer use** on your own screen: any desktop app, with real mouse and keyboard input | ✓ | ✓ | ✓ |
-| **Agent screen**: computer use on a screen of the agent's own | ✓ | Coming soon | ✓ |
+| **Agent screen**: computer use on a screen of the agent's own | ✓ | ✓ | ✓ |
 | **AI Browser**: your own Chrome as an app, with AutoCua in its side panel | ✓ | ✓ | ✓ |
 | **Browser agent**: your own Chrome, through the AutoCua extension | ✓ | ✓ | ✓ |
 | **Browser skills**: Chrome, Firefox, Edge, Brave and Opera | ✓ | ✓ | ✓ |
@@ -1411,12 +1411,12 @@ and a coding agent in a real terminal, all from `pip install AutoCua`.
 ## The Agent screen
 
 A screen of the agent's own. The agent opens apps, clicks and types there, while your mouse,
-keyboard and screen stay yours, so you can keep working while it works. It is there on Windows
-and macOS, and coming soon on Linux.
+keyboard and screen stay yours, so you can keep working while it works. It is there on Windows,
+macOS and Linux.
 
-**Turn it on.** In the desktop app, on Windows and macOS, it is on from the start: with
-**Computer use** picked, the strip just above the chat box says **Agent screen**. Click it to pick
-**Full control**, your own screen, instead. From a script, your own screen is the default: add
+**Turn it on.** In the desktop app it is on from the start: with **Computer use** picked, the
+strip just above the chat box says **Agent screen**. Click it to pick **Full control**, your own
+screen, instead. From a script, your own screen is the default: add
 `control="agent_screen"`:
 
 ```python
@@ -1434,7 +1434,8 @@ way to use it.
 - **A question**: answer it in the chat box.
 - **A step only you can do**, such as a sign-in or a code from your phone. On Windows, say Yes
   and your own screen switches to the Agent screen: do the step with your own mouse and
-  keyboard, then press the white button at the bottom to come back. On a Mac, that one app comes
+  keyboard, then press the white button at the bottom to come back. On Linux it is the same, with
+  the Agent screen shown in AutoCua's own window, full screen. On a Mac, that one app comes
   to your screen instead, and goes back when you press **Click when done**.
 
 **Good to know**
@@ -1446,7 +1447,11 @@ way to use it.
 - macOS: it is a display of its own inside your session, shown on no monitor, and your pointer
   cannot go onto it. Its helper is built on the first run with Rust's `rustc`, in about two
   seconds: `setup_mac.sh` installs Rust, or get it from [rustup.rs](https://rustup.rs).
-- Linux: not yet. The picker shows it as Coming soon.
+- Linux: it is a display of its own, shown on no monitor, made by Xvfb (`sudo apt install xvfb`).
+  When Xvfb is missing, `python -m AutoCua.agent_screen.linux.service` asks and, after your yes,
+  downloads it from your Linux's own packages, about 1 MB and with no password (Ubuntu and
+  Debian). As on Windows, an app that allows only one copy, such as Chrome, cannot open there
+  while it is open on your screen.
 
 ## The AI Browser
 
