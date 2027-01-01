@@ -782,8 +782,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     // Key exists => model selection should now be possible. If the user
                     // hadn't picked a provider yet, auto-select the one they just keyed so
                     // the chat model drop-up unlocks immediately (no separate provider step).
-                    // Saving a Xindu key alone should not switch the active gateway.
-                    const firstLlm = savedProviders.find(id => id !== 'xindu' && providersData.some(p => p.id === id));
+                    const firstLlm = savedProviders.find(id => providersData.some(p => p.id === id));
                     if (!selectedProvider && firstLlm) {
                         setProvider(firstLlm);
                     }

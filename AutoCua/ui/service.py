@@ -965,7 +965,7 @@ def get_llm_providers():
         if requesty_models:
             providers.append({'id': 'requesty', 'name': 'requesty', 'models': format_models(requesty_models)})
         if xindu_models:
-            providers.append({'id': 'xindu', 'name': 'Xindu', 'models': format_models(xindu_models)})
+            providers.append({'id': 'xindu', 'name': 'xindu', 'models': format_models(xindu_models)})
         if aws_models:
             providers.append({'id': 'aws', 'name': 'aws', 'models': format_models(aws_models)})
         if hcompany_models:
