@@ -1379,7 +1379,7 @@ What every agent can do, how it works, what it needs, and its limits.
 sit and watch. AutoCua is made to work beside you: it keeps out of your way, asks you before a
 step that needs you, and stops the moment you press Stop.
 
-**A dedicated Agent screen.** The agent gets a screen of its own, on Windows and macOS. It
+**A dedicated Agent screen.** The agent gets a screen of its own, on Windows, macOS and Linux. It
 opens apps, clicks and types there, while your mouse, keyboard and screen stay yours. You watch it
 live in the app. [Turn it on](#the-agent-screen).
 
@@ -1407,7 +1407,7 @@ and a coding agent in a real terminal, all from `pip install AutoCua`.
 | | Windows | Linux | macOS |
 |:--|:--:|:--:|:--:|
 | **Computer use** on your own screen: any desktop app, with real mouse and keyboard input | ✓ | ✓ | ✓ |
-| **Agent screen**: computer use on a screen of the agent's own | ✓ | Coming soon | ✓ |
+| **Agent screen**: computer use on a screen of the agent's own | ✓ | ✓ | ✓ |
 | **AI Browser**: your own Chrome as an app, with AutoCua in its side panel | ✓ | ✓ | ✓ |
 | **Browser agent**: your own Chrome, through the AutoCua extension | ✓ | ✓ | ✓ |
 | **Browser skills**: Chrome, Firefox, Edge, Brave and Opera | ✓ | ✓ | ✓ |
@@ -1418,12 +1418,12 @@ and a coding agent in a real terminal, all from `pip install AutoCua`.
 ## The Agent screen
 
 A screen of the agent's own. The agent opens apps, clicks and types there, while your mouse,
-keyboard and screen stay yours, so you can keep working while it works. It is there on Windows
-and macOS, and coming soon on Linux.
+keyboard and screen stay yours, so you can keep working while it works. It is there on Windows,
+macOS and Linux.
 
-**Turn it on.** In the desktop app, on Windows and macOS, it is on from the start: with
-**Computer use** picked, the strip just above the chat box says **Agent screen**. Click it to pick
-**Full control**, your own screen, instead. From a script, your own screen is the default: add
+**Turn it on.** In the desktop app it is on from the start: with **Computer use** picked, the
+strip just above the chat box says **Agent screen**. Click it to pick **Full control**, your own
+screen, instead. From a script, your own screen is the default: add
 `control="agent_screen"`:
 
 ```python
@@ -1441,7 +1441,8 @@ way to use it.
 - **A question**: answer it in the chat box.
 - **A step only you can do**, such as a sign-in or a code from your phone. On Windows, say Yes
   and your own screen switches to the Agent screen: do the step with your own mouse and
-  keyboard, then press the white button at the bottom to come back. On a Mac, that one app comes
+  keyboard, then press the white button at the bottom to come back. On Linux it is the same, with
+  the Agent screen shown in AutoCua's own window, full screen. On a Mac, that one app comes
   to your screen instead, and goes back when you press **Click when done**.
 
 **Good to know**
@@ -1453,7 +1454,11 @@ way to use it.
 - macOS: it is a display of its own inside your session, shown on no monitor, and your pointer
   cannot go onto it. Its helper is built on the first run with Rust's `rustc`, in about two
   seconds: `setup_mac.sh` installs Rust, or get it from [rustup.rs](https://rustup.rs).
-- Linux: not yet. The picker shows it as Coming soon.
+- Linux: it is a display of its own, shown on no monitor, made by Xvfb (`sudo apt install xvfb`).
+  When Xvfb is missing, the app asks once in the terminal at its start and, after your yes,
+  downloads it from your Linux's own packages, about 1 MB and with no password (Ubuntu and
+  Debian). `python -m AutoCua.agent_screen.linux.service` asks any time. As on Windows, an app that allows only one copy, such as Chrome, cannot open there
+  while it is open on your screen.
 
 ## The AI Browser
 
@@ -1511,7 +1516,7 @@ both need a few distro packages that pip cannot install. See [Linux, from pip](#
 ## Why it holds up on real software
 
 **No pixel guessing.** The model picks a numbered element from the operating system's
-accessibility tree (fused with OCR on Windows and Linux), and a number it was never shown is
+accessibility tree, and a number it was never shown is
 rejected before anything moves. On macOS it can name a point of the picture too, only for what
 has no number: a canvas, a map, a drawing.
 
@@ -1656,7 +1661,6 @@ python autocua.py                   # the autocua.py from Quick start
 The browser and Android agents are prebuilt in the wheel, so you need no Rust or C compiler. On the first
 computer-use run GNOME asks for screen-share consent: turn **Allow Remote Interaction** on
 before you click **Share**, because GNOME leaves it off. Your choice is saved in `AutoCua_data/`.
-The first scan also downloads the PP-OCRv6 models that read text the desktop does not publish.
 
 ### A few things worth knowing on the first run
 
@@ -1731,10 +1735,9 @@ both.
 
 The same contract, built out of what Windows offers.
 
-One UI Automation cached round trip pulls 18 properties for the whole subtree, then four
-threads run in parallel: WinRT OCR, a taskbar walk, a Win32 backend scan and a raw UIA scan of
-the Start menu. The results are merged and deduped at 5 px, with OCR lines nested into the
-deepest container that does not already hold a labelled element there. Chromium browsers are
+One UI Automation cached round trip pulls 18 properties for the whole subtree, then three
+threads run in parallel: a taskbar walk, a Win32 backend scan and a raw UIA scan of the Start
+menu. The results are merged and deduped at 5 px. Chromium browsers are
 launched with `--force-renderer-accessibility` so they publish their full tree, and page loads
 are gated by polling the toolbar reload button until it stops saying "Stop".
 
@@ -1809,7 +1812,7 @@ runtime changes behaviour:
 | Click | `left_click` (1, 2 or 3 clicks), `right_click` | same |
 | Type | `input`, `typewrite` | same |
 | Navigate | `scroll`, `hotkey`, `screenshot`, `drag_drop` | `scroll`, `hotkey`, `screenshot` |
-| No element there | `ground_click` (a point of the screenshot, left or right, 1, 2 or 3 clicks), `ground_drag` (hold at one point, release at another) | - |
+| No element there | `ground_click` (a point of the screenshot, left or right, 1, 2 or 3 clicks), `ground_drag` (hold at one point, release at another) | same |
 | System | `open_app`, `shell` (zsh), `applescript` | `open_app`, `shell` (PowerShell) |
 | Delegate | `sub_agent` (coder_agent, browser_agent, ios_agent, android_agent), `agent_wait`, `web` | `sub_agent` (coder_agent, browser_agent, android_agent), `agent_wait`, `web` |
 | State | `todo_list`, `update_todo`, `scratchpad`, `wait`, `done` | same |
@@ -2775,8 +2778,8 @@ as it is the one the app used, and the `.env`'s old value is added at its end as
   Wired into the browser, iOS and Android agents today.
 - **WebDriverAgent and Google Chrome are never downloaded.** You put them in place yourself, and
   AutoCua says how when one is missing (iOS automation pauses until WebDriverAgent is there).
-- **Nothing else is downloaded without your yes.** adb, the
-  OCR models, the iOS Simulator platform, the Android emulator and its images: each is fetched
+- **Nothing else is downloaded without your yes.** adb,
+  the iOS Simulator platform, the Android emulator and its images: each is fetched
   from its maker's own server, and only after you answer y on the terminal (the emulator and the
   images after Google's SDK terms). With no terminal to ask on, the run stops and says what to run.
   `AutoCua_AUTO_DOWNLOAD=1` answers yes for a run nobody watches, such as CI. Only Electron asks
@@ -2852,7 +2855,7 @@ AutoCua/
   computer/                computer use, Rust: the one desktop loop for macOS, Windows and Linux, and its skills; mac/, windows/, linux/ hold each system's prompts
   mac/  windows/  linux/   computer use, each system's own parts: controller, tree, sandbox, tool_registry
     controller/tool/         open_app, screenshot, applescript, kernel_input
-    tree/                    accessibility scanner, with OCR on Windows and Linux
+    tree/                    accessibility scanner
   browser/                 the Rust browser agent; connector/AutoCuaBridge/ is the AutoCua Chrome extension
   universal_tool/          the tools every OS shares
     web/                     the web search tool, Rust, one copy shared by every agent
@@ -2881,10 +2884,8 @@ other**, because release binaries are platform specific. See
 through AT-SPI2, captures the screen through the XDG portal, is tested on GNOME Wayland (X11 not yet),
 wakes up Electron and Chromium trees that publish nothing, and pulls whole application trees in
 one D-Bus call (1,952 GNOME Shell nodes in 29 ms). Text the toolkit never publishes (an
-editor's lines, a canvas, a label-less control, a Flutter app such as App Center) is filled in
-by OCR, the way Windows does it with its native engine: Linux has none, so it runs
-PaddlePaddle's PP-OCRv6 models locally through onnxruntime (downloaded on first use) and merges
-only the text that lands outside every element the tree already names. It emits the same numbered tree and annotated screenshot the other platforms
+editor's lines, a canvas, a label-less control, a Flutter app such as App Center) has no
+number: there is no OCR, so the model sees it in the picture and clicks or drags it at its point with `ground_click` and `ground_drag`. It emits the same numbered tree and annotated screenshot the other platforms
 consume.
 
 The agent, controller and launcher branch are there too: `"computer use"` on a Linux host runs
@@ -2934,7 +2935,6 @@ details in [THIRD_PARTY_NOTICES.md](https://github.com/ComputerUseAgent/AutoCua/
 |---|---|---|
 | **WebDriverAgent**, by Facebook, Inc. and the [Appium](https://github.com/appium/WebDriverAgent) project | Never downloaded by AutoCua: you clone it at pinned tag `v15.1.1` into `AutoCua_data/WebDriverAgent`, with the command the terminal and the app show while it is missing | BSD 3-Clause, some files Apache 2.0 |
 | **Interception**, a Windows kernel input driver by [Francisco Lopes da Silva](https://github.com/oblitum/Interception) | Never downloaded by AutoCua: you install the author's release yourself if you want UAC handling ([steps](#answering-uac-prompts-on-windows)) | **Dual:** LGPL v3.0 non-commercial. **Commercial use needs a paid licence from the author** |
-| **PP-OCRv6** text detection and recognition models, by [PaddlePaddle](https://huggingface.co/PaddlePaddle) | `AutoCua/utils/ocr_models.py` downloads the two ONNX models from the author's Hugging Face repositories at pinned commits, SHA-256 verified, the first time a Linux scan needs them | Apache 2.0 |
 | **Electron**, by the [Electron](https://github.com/electron/electron) project (OpenJS Foundation) | `AutoCua/utils/electron.py` downloads the official `v44.9.1` release zip for your OS, SHA-256 verified, into a per-user cache, only after you say yes at the first `ui=True` launch (or run `python -m AutoCua.utils.electron`); a checkout's `npm install` in `AutoCua/desktop` works too | MIT; the Chromium and Node.js it bundles keep their own licences |
 | **Android SDK Platform-Tools** (adb), by Google | `AutoCua/android_connector/adb.py` downloads the pinned `r37.0.1` zip for your OS from Google, size and SHA-256 verified, after your yes in the setup scripts or the first time an Android phone is used, unless an `adb` is already on your PATH. Not shipped in this repo | Google's Android SDK terms; adb itself is open source, Apache 2.0 |
 | **Android Emulator and system images**, by Google | `AutoCua/android_connector/emulator.py` downloads the pinned emulator `37.2.12` for your OS, and the Google APIs system image of each Android version a `device="simulation"` run needs, from Google's SDK repository, size and SHA-1 verified (the checksum Google's manifest lists), into a per-user cache | Google's Android SDK terms; the emulator is built on QEMU (GPL v2) |

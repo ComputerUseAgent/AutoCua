@@ -64,10 +64,9 @@ dependencies = [
     # every OS (utils/video_compress.py).
     "opencv-python>=4.9; sys_platform == 'darwin'",
     "imageio-ffmpeg>=0.5",
-    # Linux computer use — OCR fusion (PP-OCRv6 via onnxruntime, see
-    # AutoCua/linux/tree/ocr.py); AT-SPI itself comes from the distro's
-    # python3-gi, which pip cannot supply (requirements_linux.txt explains).
-    "onnxruntime>=1.20; sys_platform == 'linux'",
+    # Linux computer use: nothing of its own from pip. AT-SPI comes from the
+    # distro's python3-gi, which pip cannot supply (requirements_linux.txt
+    # explains).
     # Windows computer use
     "pywinauto>=0.6.9; sys_platform == 'win32'",
     "pywin32>=311; sys_platform == 'win32'",
@@ -78,13 +77,6 @@ dependencies = [
     "pyperclip>=1.8; sys_platform == 'win32'",
     "numpy>=1.26; sys_platform == 'win32' or sys_platform == 'linux'",
     "PySide6>=6.6; sys_platform == 'win32'",
-    "winrt-runtime>=3.2; sys_platform == 'win32'",
-    "winrt-Windows.Foundation>=3.2; sys_platform == 'win32'",
-    "winrt-Windows.Foundation.Collections>=3.2; sys_platform == 'win32'",
-    "winrt-Windows.Media.Ocr>=3.2; sys_platform == 'win32'",
-    "winrt-Windows.Globalization>=3.2; sys_platform == 'win32'",
-    "winrt-Windows.Graphics.Imaging>=3.2; sys_platform == 'win32'",
-    "winrt-Windows.Storage.Streams>=3.2; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
@@ -156,7 +148,8 @@ exclude = [
     "AutoCua/windows/scratchpad/**",
     "AutoCua/ios/scratchpad/**",
     "AutoCua/linux/scratchpad/**",
-    # the PP-OCRv6 models ocr_models.py downloads on the first Linux scan
+    # the OCR models a Linux scan downloaded until the OCR went (2026-12-31):
+    # an older checkout may still hold the folder, and it must not get in
     "AutoCua/linux/tree/models/**",
     # legacy in-package secret locations (keys now live in AutoCua_data/)
     "AutoCua/api_key/**",

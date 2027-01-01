@@ -19,10 +19,10 @@ todo/
 # Debug folder
 debug/
 
-# OCR models (PP-OCRv6 ONNX, tens of MB) — fetched from Hugging Face on first
-# use by AutoCua/utils/ocr_models.py, like WebDriverAgent and Interception
-# are fetched at setup time. Never committed: they would sit in the history
-# for good and fill the project's storage.
+# OCR models (PP-OCRv6 ONNX, tens of MB) that a Linux scan downloaded until
+# the OCR went (2026-12-31): an older checkout may still hold the folder.
+# Never committed: they would sit in the history for good and fill the
+# project's storage.
 AutoCua/linux/tree/models/
 
 # Parallel folder

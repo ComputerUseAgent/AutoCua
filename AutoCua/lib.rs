@@ -2158,9 +2158,9 @@ pub mod vault {
 /// every agent sends its requests through, its provider builder and its
 /// tool-call parser; the Responses endpoint the providers share
 /// (AutoCua/llm_provider/responses.rs); and the providers anthropic, aws
-/// (Amazon Bedrock), cerebras, google, groq, hcompany, inco, ollama, openai,
-/// openrouter, perplexity, requesty, together and xindu, each in its own folder
-/// (AutoCua/llm_provider/<provider>: view.rs, service.rs). The other
+/// (Amazon Bedrock), cerebras, copilot, google, groq, hcompany, inco, ollama,
+/// openai, openrouter, perplexity, requesty, together and xindu, each in its own
+/// folder (AutoCua/llm_provider/<provider>: view.rs, service.rs). The other
 /// providers stay Python. llm_provider/__init__.py
 /// is the loader of the first two, and each provider's own __init__.py of
 /// its two modules.
@@ -2184,6 +2184,14 @@ pub mod llm_provider {
     /// The Cerebras provider: its models' table (view.rs) and the provider
     /// class that sends the requests (service.rs).
     pub mod cerebras {
+        pub mod service;
+        pub mod view;
+    }
+    /// The GitHub Copilot provider: its models' table (view.rs), which of them
+    /// this person's Copilot has (available.rs) and the provider class that
+    /// sends the requests (service.rs).
+    pub mod copilot {
+        pub mod available;
         pub mod service;
         pub mod view;
     }
@@ -2268,7 +2276,7 @@ pub mod llm_provider {
     /// Python has always known them by: AutoCua.llm_provider.llm_manager,
     /// AutoCua.llm_provider.responses and
     /// AutoCua.llm_provider.<provider>.view / .service for anthropic, aws,
-    /// cerebras, google, groq, hcompany, inco, ollama, openai, openrouter,
+    /// cerebras, copilot, google, groq, hcompany, inco, ollama, openai, openrouter,
     /// perplexity, requesty, together and xindu.
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         let py = m.py();
@@ -2306,6 +2314,15 @@ pub mod llm_provider {
         modules.set_item(format!("{NATIVE}.cerebras"), &package)?;
         modules.set_item(format!("{NATIVE}.cerebras.view"), &view)?;
         modules.set_item(format!("{NATIVE}.cerebras.service"), &service)?;
+        let view = crate::system_part::python_module(py, "llm_provider", "copilot.view", copilot::view::register)?;
+        let service = crate::system_part::python_module(py, "llm_provider", "copilot.service", copilot::service::register)?;
+        let package = PyModule::new(py, &format!("{NATIVE}.copilot"))?;
+        package.add("view", &view)?;
+        package.add("service", &service)?;
+        m.add("copilot", &package)?;
+        modules.set_item(format!("{NATIVE}.copilot"), &package)?;
+        modules.set_item(format!("{NATIVE}.copilot.view"), &view)?;
+        modules.set_item(format!("{NATIVE}.copilot.service"), &service)?;
         let view = crate::system_part::python_module(py, "llm_provider", "google.view", google::view::register)?;
         let service = crate::system_part::python_module(py, "llm_provider", "google.service", google::service::register)?;
         let package = PyModule::new(py, &format!("{NATIVE}.google"))?;

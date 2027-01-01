@@ -28,7 +28,7 @@ from the pymobiledevice3 project's unpinned copy on GitHub, not from Apple
 asking (§12–§14); `setup_mac.sh` installs the `xcodeproj` gem within the
 iPhone / iPad step the person said yes to (§19); and on Linux, Xvfb comes
 after the yes from the system's own package archive, checked by apt and not
-pinned by AutoCua (§24).
+pinned by AutoCua (§4).
 
 ---
 
@@ -121,19 +121,19 @@ Xcode's copy (§17).
 
 ---
 
-## 4. PP-OCRv6 models — **not redistributed; fetched on first use**
+## 4. Xvfb, the X server with no monitor: **not redistributed; fetched on Linux after a yes, or the installed one is used**
 
 | | |
 |---|---|
-| **Author** | PaddlePaddle (Baidu), the PaddleOCR project |
-| **Upstream** | https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx (commit `28fe5895c24fd108c19eb3e8479f4ab385fbfc62`) and https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx (commit `b8f84f0b80c529de40b4fbb3544b84fa7233a513`) — the defaults; `AutoCua/linux/tree/ocr.py` names them, and the tiny / medium tiers of the same collection drop in by name |
-| **How it reaches you** | **Not vendored in this repository.** `AutoCua/utils/ocr_models.py` downloads `inference.onnx` and `inference.yml` for each model from the author's own Hugging Face repository, over TLS, at the pinned commit, into `AutoCua/linux/tree/models/<model>/` the first time a Linux scan needs them (or ahead of time: `python3 -m AutoCua.utils.ocr_models`). Size and SHA-256 are verified before a file is put in place; a mismatch is discarded. That directory is gitignored. |
-| **Pinned checksums** | In `AutoCua/utils/ocr_models.py` (`REGISTRY`): every file's byte size and SHA-256 at the commit above, for the tiny, small and medium tiers. The defaults' `inference.onnx`: det (9.9 MB) `d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e`, rec (21.2 MB) `5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634` |
-| **License** | Apache License 2.0, as declared on each model card. |
-| **Used by** | The Linux scanner's OCR fusion, run locally through `onnxruntime` (MIT). Without the runtime or the models the scanner still runs, on AT-SPI alone, and says so. |
+| **Author** | The X.Org Foundation and the X server's contributors |
+| **Upstream** | https://gitlab.freedesktop.org/xorg/xserver, as the Linux distro packages it (Ubuntu and Debian: the `xvfb` package) |
+| **How it reaches you** | **Not vendored in this repository or in the wheel.** An Xvfb that is installed (on PATH) is used as it is, and nothing is downloaded or asked. Else `AutoCua/agent_screen/linux/service.py` asks on the terminal and, only after the person answers **y**, runs `apt-get download xvfb` as that user (no password) and unpacks the package with `dpkg-deb -x` into `~/.cache/AutoCua/xvfb`: once at the app's start from a terminal, before its window opens, from `python -m AutoCua.agent_screen.linux.service`, or the first time the Linux Agent screen is used from a terminal. With no terminal to ask on (the desktop app), nothing is downloaded and the line names that command. The package comes from the package archive this system's apt is set to use (the question names its host), at that archive's version. apt checks it; AutoCua pins no size or checksum for it. Ubuntu, Debian and the distros made from them only: on another distro nothing is fetched. |
+| **License** | The X server's own terms, MIT-style licenses of several holders, in the package's `usr/share/doc/xvfb/copyright`, which is unpacked with it. |
+| **Used by** | The Linux Agent screen: the screen with no monitor the agent works on. |
 
-The models remain under the Apache License 2.0 and are not covered by
-AutoCua's MIT license.
+Xvfb is the X.Org project's, under its own terms, and is not covered by
+AutoCua's MIT license. AutoCua does not redistribute it: each person's machine
+gets it from its own distro.
 
 ---
 
@@ -512,22 +512,6 @@ license.
 GitHub and its logo are trademarks of GitHub, Inc. The Telegram name and logo
 are Telegram's trademarks. Neither company endorses AutoCua. The app names iOS
 and Android in words; it draws neither Apple's logo nor Google's Android robot.
-
----
-
-## 24. Xvfb, the X server with no monitor: **not redistributed; fetched on Linux after a yes, or the installed one is used**
-
-| | |
-|---|---|
-| **Author** | The X.Org Foundation and the X server's contributors |
-| **Upstream** | https://gitlab.freedesktop.org/xorg/xserver, as the Linux distro packages it (Ubuntu and Debian: the `xvfb` package) |
-| **How it reaches you** | **Not vendored in this repository or in the wheel.** An Xvfb that is installed (on PATH) is used as it is, and nothing is downloaded or asked. Else `AutoCua/agent_screen/linux/service.py` asks on the terminal and, only after the person answers **y**, runs `apt-get download xvfb` as that user (no password) and unpacks the package with `dpkg-deb -x` into `~/.cache/AutoCua/xvfb`: from `python -m AutoCua.agent_screen.linux.service`, or the first time the Linux Agent screen is used from a terminal. With no terminal to ask on (the desktop app), nothing is downloaded and the line names that command. The package comes from the package archive this system's apt is set to use (the question names its host), at that archive's version. apt checks it; AutoCua pins no size or checksum for it. Ubuntu, Debian and the distros made from them only: on another distro nothing is fetched. |
-| **License** | The X server's own terms, MIT-style licenses of several holders, in the package's `usr/share/doc/xvfb/copyright`, which is unpacked with it. |
-| **Used by** | The Linux Agent screen: the screen with no monitor the agent works on. |
-
-Xvfb is the X.Org project's, under its own terms, and is not covered by
-AutoCua's MIT license. AutoCua does not redistribute it: each person's machine
-gets it from its own distro.
 
 ---
 

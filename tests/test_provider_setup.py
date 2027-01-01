@@ -56,7 +56,14 @@ class ProviderSetupTest(unittest.TestCase):
             probe.assert_called_once_with("https://router.requesty.ai/")
             provider_class.assert_not_called()
 
-    def test_vertex_and_local_model_still_allow_keyless_setup(self):
+    def test_child_agents_keep_the_selected_provider_key_name(self):
+        from AutoCua.universal_tool.browser_agent.service import _PROVIDER_ENV_KEY
+
+        self.assertEqual(_PROVIDER_ENV_KEY["xindu"], "XINDU_API_KEY")
+        self.assertEqual(_PROVIDER_ENV_KEY["copilot"], "COPILOT_GITHUB_TOKEN")
+        self.assertEqual(_PROVIDER_ENV_KEY.keys(), llm_manager._PROVIDER_CLASSES.keys())
+
+    def test_keyless_providers_still_probe_before_setup(self):
         with (
             patch.dict(os.environ, {}, clear=True),
             patch("AutoCua.read_env", return_value={}),
@@ -65,7 +72,11 @@ class ProviderSetupTest(unittest.TestCase):
             patch.object(llm_manager, "_model_info_getter") as lookup,
         ):
             lookup.return_value.return_value = {"vertex": True}
-            for provider, model in (("google", "model-vertex"), ("ollama", "local")):
+            for provider, model in (
+                ("google", "model-vertex"),
+                ("ollama", "local"),
+                ("copilot", "model"),
+            ):
                 with self.subTest(provider=provider):
                     built = llm_manager.build_provider(provider, model, {})
                     self.assertIs(built, provider_class.return_value.return_value)

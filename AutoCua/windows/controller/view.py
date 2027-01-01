@@ -373,7 +373,8 @@ class ControllerView:
         agent_screen/windows/service.py) or 'full' (the user's own screen). The
         main driver sets it. On the Agent screen each screen tool does its work
         there, by the Agent screen branch in the tool itself (left_click,
-        right_click, input, typewrite, hotkey, switch_app so far), the shell's
+        right_click, ground_click, ground_drag, input, typewrite, hotkey,
+        switch_app so far), the shell's
         commands run in a PowerShell there (_SecondDesktopShell), and the
         user's mouse, keys and buttons are never touched, on Stop either."""
         return self._control
@@ -393,7 +394,7 @@ class ControllerView:
         kind = action_item.get("type")
         if kind in ("scroll", "screenshot"):
             message = (f"{kind} does not work on the Agent screen yet. shell, switch_app, left_click, right_click, "
-                       "input, typewrite and hotkey work there so far.")
+                       "ground_click, ground_drag, input, typewrite and hotkey work there so far.")
         elif kind == "sub_agent" and action_item.get("agent_type", "coder_agent") in ("coder_agent", "browser_agent"):
             message = (f"The {action_item.get('agent_type', 'coder_agent')} sub-agent does not work on the Agent screen "
                        "yet: it would work on the user's own screen.")
@@ -917,6 +918,13 @@ class ControllerView:
 
                 self._call_starts(place)
 
+                # The watchdog: the element a later tool of the step presses on is looked at live first, and one
+                # that is out of view or covered by then is not pressed (ControllerService.watchdog).
+                lost = self.controller_service.watchdog(action_data, place)
+                if lost:
+                    results.append(lost)
+                    return lost
+
                 if action_type == "left_click":
                     element_id = action_item.get("id")
                     clicks = action_item.get("clicks", 1)
@@ -967,6 +975,21 @@ class ControllerView:
                 elif action_type == "right_click":
                     element_id = action_item.get("id")
                     result = self.controller_service.right_click(element_id)
+                    results.append(result)
+                    if result.get("status") == "error":
+                        return result
+
+                # The two for what has no element: a point of the screenshot, with no element to look up or check.
+                elif action_type == "ground_click":
+                    result = self.controller_service.ground_click(action_item.get("x"), action_item.get("y"),
+                                                                  action_item.get("button"), action_item.get("clicks", 1))
+                    results.append(result)
+                    if result.get("status") == "error":
+                        return result
+
+                elif action_type == "ground_drag":
+                    result = self.controller_service.ground_drag(action_item.get("from_x"), action_item.get("from_y"),
+                                                                 action_item.get("to_x"), action_item.get("to_y"))
                     results.append(result)
                     if result.get("status") == "error":
                         return result

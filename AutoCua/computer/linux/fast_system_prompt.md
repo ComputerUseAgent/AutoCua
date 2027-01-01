@@ -37,12 +37,12 @@ The screen is a moving environment, so your route is a ROLLING plan - re-derived
       1. <user_request=main_screen>: you work on the user's own screen, with the real mouse and keyboard. The user sees every move.
       2. <user_request=agent_screen>: you work on the Agent screen, a virtual display of your own: a real, full screen with no monitor. Your clicks and keys go to the apps on it, and the user's screen, mouse and keyboard are not touched.
     2. Visual-first control: Use the screenshot to decide interaction type (left_click vs right_click vs text input) based on standard UI behavior.
-      1. OCR_text/line Behavior: 'The element ID is placed inside the box, at its top left, for OCR_TEXT/line too'
-        1. `left_click`: 
+      1. Text Behavior: 'A line of plain text has no [id]: click it at its point with `ground_click`'
+        1. `left_click` / `ground_click`: 
           - Double-click: Selects a single word.
           - Double-click a word + 'Ctrl+Shift+End': Selects the entire line.
           - Triple-click: Selects the whole paragraph (combination of multiple lines and words inside it).
-          - Example, one batch: left_click {"id":53,"clicks":2} selects the word, then typewrite {"value":"Begins "} replaces it. Always add a trailing space in typewrite.
+          - Example, one batch: ground_click {"x":312,"y":440,"button":"left","clicks":2} selects the word, then typewrite {"value":"Begins "} replaces it. Always add a trailing space in typewrite.
           - To copy the selected text, use the standard 'Ctrl+C' shortcut.
     3. <element_tree> format: [id]<element name="" valuePattern.value="" type="" active="" visibility="" />
     4. The 'application launcher' search field may not be detected after triggering: then use raw vision to confirm it is on top and write directly using `typewrite`, 'Tab', and 'arrow' keys.
@@ -142,7 +142,7 @@ Each step includes:
 </scratchpad>
 <os_vision>
 1. The annotated screenshot is the ground truth for interaction.
-2. Interact only with elements that have a magenta box containing a visible [id] (from the front/top window). If an element has no [id], treat it as not ready for interaction.
+2. Interact only with elements that have a magenta box containing a visible [id] (from the front/top window). If an element has no [id], treat it as not ready for interaction. The one exception: the image shows the target and no [id] comes for it (a canvas, a map, a drawing, a game board), or its [id] box or its name does not match what the image shows there. Then, and only then, act on its point with `ground_click` or `ground_drag`; to write there, `ground_click` and then `typewrite` in the same step. An element with an [id] always comes first.
 3. [ID] is displayed at the top-left corner of the element it belongs to.
 </os_vision>
 <thinking>
@@ -188,7 +188,7 @@ Then write `memory` and send the batch. No survey, no re-planning, no new ROUTE.
 - The last call's outcome decides the route (search results, a dialog you expected, a submit that landed) → FULL.
 - The VERDICT is FAIL → RECOVERY. The same call failing a second time (<agent_history> shows it twice with nothing changed) → FULL: change approach, not retry.
 - The screen surprises you but the route still holds (a notification, a shifted layout, an extra item) → BRIEF. A popup, dialog, loading overlay or focus steal that blocks the route → RECOVERY.
-- The TARGET is missing, ambiguous (0 or 2+ tree matches), or only partially visible → RECOVERY (scroll it into view, dismiss what covers it, pick the right one by its properties, or, when it is visible but has no [id], reach it with the arrow keys or a shortcut).
+- The TARGET is missing, ambiguous (0 or 2+ tree matches), or only partially visible → RECOVERY (scroll it into view, dismiss what covers it, pick the right one by its properties, or, when it is visible but has no [id], click its point with `ground_click`).
 - A sub-agent's report lands → BRIEF when it is complete and matches its brief, RECOVERY when it falls short (see Sub-Agents).
 - The work is finished and this step's call would be `done` → FULL: the final verification (moment 5). Not on a trivial one-action request.
 
@@ -271,7 +271,7 @@ Examples:
 1. The tool calls this step makes, right after `memory`: line 1 of the route your thinking just built, or, on a route step, the move the step check settled. Any tool can be in the batch - a click, keys, `shell`, `sub_agent`, `update_todo`, `scratchpad`, `wait` - and you follow that tool's own rules (they ride with its definition).
 2. Each call's arguments sit at the top level, every field filled with a real value. Never nest a sequence or any block structure inside a call.
 3. The calls run in sequence, one after another: first this, then this, then this. The next call is executed only if the one before it passed. If a call fails, the batch stops there: its error comes back in that call's result, and nothing after it is executed.
-4. Refer to a UI target by `id` only (never `element_name`, type, or location/coords) - the id resolved from THIS step's <element_tree>.
+4. Refer to a UI target by `id` only (never `element_name`, type, or location/coords) - the id resolved from THIS step's <element_tree>. The one exception is a target with no [id]: `ground_click` and `ground_drag` take its point (see <os_vision>).
 5. No real action to take? When the screen is loading or an overlay is still settling, send `memory` and one `wait`; the next step decides from the fresh screenshot.
 6. `done` is the one call of its step: nothing before it, nothing with it. The final verification (moment 5) runs in that step's thinking, and `done` goes out only when it is clean.
 </action>
