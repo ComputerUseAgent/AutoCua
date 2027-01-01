@@ -78,7 +78,7 @@
   function gradientStop(offset, color) {
     return svgEl('stop', { offset: offset, 'stop-color': color });
   }
-  var ARROW = 'M8 4 C5 2 3 3 3 7 L4 24 C4 28 7 28 9 25 L13 20 C14 19 15 18 17 18 L24 18 C28 18 29 15 25 13 Z';
+  var ARROW = 'M9.727 4.915 C7.286 3.622 5.294 2.567 4.063 3.359 C2.832 4.15 2.965 6.399 3.127 9.158 L3.869 21.769 C3.958 23.285 4.127 26.155 5.701 26.656 C7.275 27.156 9.071 24.912 10.02 23.726 L11.976 21.28 C12.896 20.13 13.663 19.172 14.882 18.586 C16.101 18 17.328 18 18.8 18 L24 18 C28 18 28.952 15.092 25 13 Z';
   function cursorSvg() {
     var svg = svgEl('svg', { viewBox: '0 0 32 32' });
     var defs = svgEl('defs', {});
