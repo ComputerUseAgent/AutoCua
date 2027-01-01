@@ -34,6 +34,7 @@ document.addEventListener('DOMContentLoaded', () => {
         together: null,
         cerebras: null,
         requesty: null,
+        xindu: null,
         aws: null,
         hcompany: null,
         inco: null,

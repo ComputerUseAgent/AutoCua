@@ -1,5 +1,6 @@
 """Domain knowledge for the computer-use agent: the .md skill matched to the
-app in front, or to the site a browser shows.
+app in front, or to the site a browser shows; and the `skills` tool, which
+loads and removes the skills of AutoCua/default_skills/computer/skills.
 
 The service is Rust (service.rs), in the computer part of the one Rust
 extension, AutoCua.agent_native (the crate is AutoCua/Cargo.toml, and

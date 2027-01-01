@@ -52,6 +52,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PySet, PySlice, PyString, PyTuple};
 use serde_json::Value;
 
+use crate::computer::skills::service as skills;
 use crate::computer::{as_python_class, platform, Handling};
 use crate::image_to_text::service::{image_line, into_turn, mark, previous_run, ImageToText, Shows};
 use crate::memory_compression::{format_value, global, is_exception};
@@ -1098,10 +1099,13 @@ fn read_scratchpad_from_file<'py>(me: &Obj<'py>) -> PyResult<Obj<'py>> {
 ///   - <scratchpad>: the verified checkpoints so far, or "none".
 ///   - <sub_agents>: every sub-agent type's slots, as JSON
 ///     (sub_agent_slots). Always present.
+///   - <skills>: the skill files by id and which are loaded (skills::block);
+///     their texts stand in the history (place_skills). Left out while there
+///     are no skill files.
 ///
-/// Skills guidance is deliberately NOT in here: it is reference material
-/// about the current screen, not something the agent wrote, so it rides
-/// beside this block as <skills> (see skills_block).
+/// What AutoCua knows about the app in front is deliberately NOT in here: it
+/// is reference material about the current screen, not something the agent
+/// wrote or chose, so it rides beside this block (see knowledge_block).
 fn persistent_memory<'py>(me: &Obj<'py>, todo_list: &Obj<'py>, scratchpad: &Obj<'py>) -> PyResult<Obj<'py>> {
     let py = me.py();
     // (value or '').strip() or 'none'
@@ -1117,6 +1121,10 @@ fn persistent_memory<'py>(me: &Obj<'py>, todo_list: &Obj<'py>, scratchpad: &Obj<
     let notes = fstr(py, &[L("<scratchpad>\n"), V(&shown(scratchpad)?), L("\n</scratchpad>")])?;
     let pm = PyList::new(py, [todo, notes])?;
     pm.append(txt(py, "<sub_agents>\n").add(sub_agent_slots(me)?)?.add("\n</sub_agents>")?)?;
+    let files = skills::block();
+    if !files.is_empty() {
+        pm.append(files)?;
+    }
     txt(py, "<persistent_memory>\n")
         .add(txt(py, "\n\n").call_method1("join", (pm,))?)?
         .add("\n</persistent_memory>")
@@ -1243,20 +1251,69 @@ fn android_slot<'py>(me: &Obj<'py>) -> PyResult<Obj<'py>> {
     txt(py, "offline: ").add(cut.call1((reason,))?)
 }
 
-/// <skills>: the skills .md the skills service matched for the current app
-/// or domain. It is reference guidance for this screen, so it sits OUTSIDE
-/// <persistent_memory>. Empty string when nothing matched, so the message
-/// carries no empty tag. The matched .md already opens with its own
-/// <additional_knowledge> or <domain_knowledge> tag, which is why this
-/// wrapper is named <skills>: naming it the same would self-nest.
-fn skills_block<'py>(domain_block: &Obj<'py>) -> PyResult<Obj<'py>> {
-    let py = domain_block.py();
-    let text = or_empty(domain_block.clone())?.call_method0("strip")?;
-    if text.is_truthy()? {
-        fstr(py, &[L("<skills>\n"), V(&text), L("\n</skills>")])
-    } else {
-        Ok(txt(py, ""))
+/// The .md the skills service matched for the app in front, or for the site a
+/// browser shows. It is reference guidance for this screen, so it sits OUTSIDE
+/// <persistent_memory>. It comes in a tag of its own, <browser_guidelines> or
+/// <domain_knowledge>. Empty string when nothing matched, so the message
+/// carries no empty tag.
+fn knowledge_block<'py>(domain_block: &Obj<'py>) -> PyResult<Obj<'py>> {
+    or_empty(domain_block.clone())?.call_method0("strip")
+}
+
+/// The loaded skills' texts, each once in the history, where the provider
+/// caches it (skills/service.rs): under the result of the call that loaded it,
+/// the newest one. Without such a call in the history (a compression took it
+/// along) under the request at its top. `messages`: the system prompt and the
+/// history, before the live message.
+fn place_skills(messages: &Bound<'_, PyList>) -> PyResult<()> {
+    let mut open = skills::loaded();
+    for i in (1..messages.len()).rev() {
+        if open.is_empty() {
+            return Ok(());
+        }
+        let turn = messages.get_item(i)?;
+        if !turn.get_item("role")?.eq("tool")? {
+            continue;
+        }
+        let here = skills::loaded_by(&turn.get_item("content")?.str()?.to_string_lossy());
+        let (texts, rest): (Vec<_>, Vec<_>) = open.into_iter().partition(|(name, _)| here.contains(name));
+        open = rest;
+        for (_, text) in texts {
+            add_text(&turn, &text)?;
+        }
     }
+    if messages.len() > 1 {
+        let top = messages.get_item(1)?;
+        for (_, text) in open {
+            add_text(&top, &text)?;
+        }
+    }
+    Ok(())
+}
+
+/// `text` behind what the turn says.
+fn add_text(turn: &Obj<'_>, text: &str) -> PyResult<()> {
+    turn.set_item("content", turn.get_item("content")?.add(format!("\n\n{text}"))?)
+}
+
+/// The context size that starts a compression: the one every agent has, and
+/// on top of it the loaded skills, which no compression makes smaller. At most
+/// 200,000, so a context of 262,000 still holds the next step. Not for a model
+/// whose answers are capped at 10,000 tokens: its table entry (llm_provider)
+/// keeps them that short because its context holds little more than that
+/// size, so there the skills count like everything else.
+fn skills_do_not_count(me: &Obj<'_>) -> PyResult<()> {
+    let agents: i64 = me
+        .py()
+        .import("AutoCua.agent_native.memory_compression.controller")?
+        .getattr("COMPRESS_THRESHOLD")?
+        .extract()?;
+    let model = me.getattr("llm_manager")?.getattr("_primary_model_info")?;
+    let skills = match model.call_method1("get", ("max_tokens",))?.extract::<i64>() {
+        Ok(cap) if cap <= 10_000 => 0,
+        _ => skills::loaded_tokens() as i64,
+    };
+    me.getattr("_compression")?.setattr("_threshold", (agents + skills).min(agents.max(200_000)))
 }
 
 /// Build the compact tool_response preserved in agent memory for a step.
@@ -1878,6 +1935,10 @@ fn run_request<'py>(me: &Obj<'py>, task: &Obj<'py>) -> PyResult<Obj<'py>> {
     // Every request starts with the screen scan on (the `scan` tool).
     me.getattr("controller")?.setattr("scan_on", true)?;
 
+    // And with no skill loaded (the `skills` tool); one that goes on from a
+    // saved chat loads that chat's again, below.
+    skills::new_run(py)?;
+
     // ---- Resumable memory seed (UI continuation) --------------------------
     // If a prior optimized snapshot was supplied (continuing a saved chat),
     // replay it into the two memory lists so the message-build loop re-emits
@@ -1952,6 +2013,14 @@ fn run_request<'py>(me: &Obj<'py>, task: &Obj<'py>) -> PyResult<Obj<'py>> {
             if let Some(images) = images(me)? {
                 images.get().resume(run.assistant_messages.cast()?)?;
             }
+            // The skills that were loaded at the chat's end.
+            let mut results: Vec<String> = Vec::new();
+            for slot in run.tool_responses.try_iter()? {
+                for turn in g(py, "decode_results")?.call1((slot?,))?.try_iter()? {
+                    results.push(turn?.get_item("content")?.str()?.to_string_lossy().into_owned());
+                }
+            }
+            skills::resume(results.iter().map(String::as_str));
             say_text(py, &format!("Resumed memory: {} prior step(s) loaded", run.assistant_messages.len()?))?;
         }
     }
@@ -2212,12 +2281,12 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
     // -- Live context, rebuilt fresh EVERY step -----------------------------
     // Two sibling blocks: <persistent_memory> (the agent's own ToDo and
     // scratchpad, read from disk here so every branch below shares ONE
-    // current copy) and <skills> (guidance matched for this screen). Joined
-    // here so an absent skills block leaves no blank gap.
+    // current copy) and what AutoCua knows about the app in front. Joined
+    // here so an absent second block leaves no blank gap.
     let todo_list = read_todo_from_file(me)?;
     let scratchpad_content = read_scratchpad_from_file(me)?;
     let blocks = PyList::empty(py);
-    for block in [persistent_memory(me, &todo_list, &scratchpad_content)?, skills_block(&domain_block)?] {
+    for block in [persistent_memory(me, &todo_list, &scratchpad_content)?, knowledge_block(&domain_block)?] {
         if block.is_truthy()? {
             blocks.append(block)?;
         }
@@ -2446,6 +2515,7 @@ fn step<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>) -> PyResult<Flo
     if settled as i64 == n_hist {
         cut = messages.len();
     }
+    place_skills(&messages)?;
 
     // Live user message (screen + persistent memory + skills + element
     // tree). Rebuilt every step and never persisted; the screenshot attaches
@@ -2609,6 +2679,7 @@ fn ask<'py>(me: &Obj<'py>, task: &Obj<'py>, run: &mut Run<'py>, step: &Step<'py>
     // Runtime compression trigger: context size is fresh in last_usage. Only
     // the steps up to `settled`: one still waiting for its screenshot's text
     // would be compressed without it.
+    skills_do_not_count(me)?;
     let settled = slice(&none(py), &int(py, step.settled as i64)?)?;
     me.getattr("_compression")?.call_method1(
         "maybe_trigger",
@@ -3376,12 +3447,12 @@ impl AgentService {
         slf.as_any().getattr("controller")?.getattr("sub_agent_last_id")
     }
 
-    /// <skills>: the skills .md matched for the current app or domain, or ""
-    /// when nothing matched.
+    /// The .md matched for the current app or domain, or "" when nothing
+    /// matched.
     #[staticmethod]
-    #[pyo3(name = "_skills_block")]
-    fn skills_block_py<'py>(domain_block: Obj<'py>) -> PyResult<Obj<'py>> {
-        skills_block(&domain_block)
+    #[pyo3(name = "_knowledge_block")]
+    fn knowledge_block_py<'py>(domain_block: Obj<'py>) -> PyResult<Obj<'py>> {
+        knowledge_block(&domain_block)
     }
 
     /// Build the compact tool_response preserved in agent memory for a step.

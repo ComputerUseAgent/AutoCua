@@ -37,7 +37,7 @@ run_agent(
 | Argument | What it is |
 |---|---|
 | `mode` | Which agent runs: `"computer use"` drives this desktop (Windows, macOS or Linux, detected automatically), `"computer use, daisy chain"` does the same and can also hand work to the phone sub-agents when a phone is connected (Android everywhere, iPhone on macOS; plain `"computer use"` lists them offline), `"coder"` runs the coding agent straight in your terminal, `"browser"` drives Chrome, `"mobile use, ios"` drives an iPhone/iPad or an iOS Simulator, `"mobile use, android"` an Android emulator or your Android phone. Case, underscores and commas don't matter; hyphens do: `"computer-use"` raises `ValueError`. |
-| `provider` | `"openrouter"`, `"groq"`, `"openai"`, `"anthropic"`, `"google"`, `"perplexity"`, `"together"`, `"cerebras"`, `"requesty"`, `"aws"`, `"hcompany"`, `"inco"` or `"ollama"`. The key comes from `<PROVIDER>_API_KEY` in the environment or `.env` (e.g. `OPENROUTER_API_KEY`, or `AWS_API_KEY` for a Bedrock API key), or from `api_key=` (Part 9). Google's `-vertex` models take no key: they use `VERTEX_PROJECT_ID` / `VERTEX_LOCATION` and your Google Cloud credentials. `"ollama"` takes none either: it runs a model on this machine (Part 5). |
+| `provider` | `"openrouter"`, `"groq"`, `"openai"`, `"anthropic"`, `"google"`, `"perplexity"`, `"together"`, `"cerebras"`, `"requesty"`, `"xindu"`, `"aws"`, `"hcompany"`, `"inco"` or `"ollama"`. The key comes from `<PROVIDER>_API_KEY` in the environment or `.env` (e.g. `OPENROUTER_API_KEY`, or `AWS_API_KEY` for a Bedrock API key), or from `api_key=` (Part 9). Google's `-vertex` models take no key: they use `VERTEX_PROJECT_ID` / `VERTEX_LOCATION` and your Google Cloud credentials. `"ollama"` takes none either: it runs a model on this machine (Part 5). |
 | `model` | A model name from [model_list.txt](model_list.txt), copied exactly. It isn't checked up front: an unknown name is sent to the provider as-is and fails at the first request. |
 | `task` | What the agent should do. |
 
@@ -170,7 +170,7 @@ run_agent(
 ```
 
 Use it when something else already owns `9222`. Avoid `9333`: that is the
-headless browser behind the `web` tool on Together, Cerebras, Requesty, AWS, H Company, Inco and Ollama (Part 5). A
+headless browser behind the `web` tool on Together, Cerebras, Requesty, Xindu, AWS, H Company, Inco and Ollama (Part 5). A
 parallel run (Part 2) launches its one shared Chrome on this port too.
 
 ## Chrome profile (`browser_profile`)
@@ -636,6 +636,34 @@ saved in the app's Settings → API Keys is used too, after `.env`.
 
 Every request sends `temperature` 1, `top_p` 0.95, `seed` 42 and `max_completion_tokens` 32768 (10000 for the memory-compression handoff).
 `reasoning_effort` is `low`, for the coder too, unless you pick another level (`off`, `medium` or `high`).
+
+## Xindu (`provider="xindu"`)
+
+[Xindu](https://xindu.xyz/en) is an OpenAI-compatible gateway (`https://xindu.xyz/v1`): one key for
+models from many labs. It is an independent relay, not one of the labs: the conversation, the tool
+results and the screenshots go through it on their way to the model, so read its
+[privacy policy](https://xindu.xyz/en/legal/privacy) before you use it with sensitive data.
+
+Native tool calling and image input on every platform, and its `web` tool also goes to the headless
+browser agent described above. Set `XINDU_API_KEY` in `.env` for a terminal run (keys at
+https://xindu.xyz/console/keys); a key saved in the app's Settings → API Keys is used too, after
+`.env`.
+
+| `model=` | Xindu model id |
+|---|---|
+| `gpt-6.3-astra` | `gpt-6.3-astra` |
+| `claude-opus-5.6` | `claude-opus-5-6` |
+| `gemini-4-neon` | `gemini-4-neon` |
+| `gemini-4-carbon` | `gemini-4-carbon` |
+| `gemini-4-hydrogen` | `gemini-4-hydrogen` |
+
+Any other id from https://xindu.xyz/en/models can be passed as `model=` and is sent as is. A key can
+be limited to some models, and then answers `403` for the others. GPT-6.3 Astra uses Responses for
+tool calls; text-only handoffs and the other models use Chat Completions. Thinking is `low`, for the
+coder too, unless you pick another level. Every request sends `max_tokens` 32768 (10000 for the
+memory-compression handoff) and no sampling parameter. Xindu is prepaid: before each request it sets
+an estimated cost aside, more for a larger `max_tokens`, and answers `402` when the balance does not
+cover it.
 
 ## Requesty (`provider="requesty"`)
 
@@ -2510,7 +2538,7 @@ run_agent(..., provider="google",     model="gemini-4-helium")
 run_agent(..., provider="openai",     model="gpt-6.3-astra")
 ```
 
-Thirteen providers, all supported on every surface.
+Fourteen providers, all supported on every surface.
 
 | Provider | Desktop, macOS | Desktop, Windows | Browser | iOS | Android |
 |---|:--:|:--:|:--:|:--:|:--:|
@@ -2527,8 +2555,9 @@ Thirteen providers, all supported on every surface.
 | Perplexity | yes | yes | yes | yes | yes |
 | Requesty | yes | yes | yes | yes | yes |
 | Together AI | yes | yes | yes | yes | yes |
+| Xindu | yes | yes | yes | yes | yes |
 
-98 model names are listed in **[model_list.txt](https://github.com/ComputerUseAgent/AutoCua/blob/main/model_list.txt)**. Copy them exactly. A name
+103 model names are listed in **[model_list.txt](https://github.com/ComputerUseAgent/AutoCua/blob/main/model_list.txt)**. Copy them exactly. A name
 that is not on the list gets no validation. It is forwarded verbatim and comes back as a 404.
 
 Ollama runs the model on your own machine, with no key and nothing billed per call: start the
@@ -2549,7 +2578,7 @@ search tool, Gemini grounding, Groq's compound model, OpenRouter's Exa plugin ru
 chosen model, and Perplexity Sonar. It is one shared Rust tool, in `AutoCua/web`, used by every
 agent: computer use on macOS, Windows and Linux, the iPhone and Android agents, and the coder.
 
-> Together AI, Cerebras, Requesty, AWS Bedrock, H Company, Inco and Ollama have no native web search. Under any of them the `web` tool hands the query to the
+> Together AI, Cerebras, Requesty, Xindu, AWS Bedrock, H Company, Inco and Ollama have no native web search. Under any of them the `web` tool hands the query to the
 > browser agent running headless on its own dedicated port and profile, capped at 15 minutes,
 > and returns its report. Expect that step to take minutes rather than seconds.
 > Set the key of a search service in `.env` or Settings to send those `web` calls there instead: [SpecStream](https://specstream.ai) (`SPECSTREAM_API_KEY`), [Sofya](https://sofya.co) (`SOFYA_API_KEY`) or [SearchApi](https://www.searchapi.io) (`SEARCHAPI_API_KEY`). With several keys set, the first one in this order is used.

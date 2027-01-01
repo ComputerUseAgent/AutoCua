@@ -540,6 +540,16 @@ fn main_tools<'py>(
                 "    1. Write `value` in Markdown - inline only (`**bold**`, backticks), never a line break.\n",
                 "    2. Example: scratchpad {\"value\": \"**Key metric:** Disney+ revenue (Q3 2025) = **$2.1B**\"}",
             ))))?,
+        tool("skills", &|| Ok(display(py, &[("action", display(py, &[("type", intern!(py, "string").as_any()), ("enum", PyList::new(py, [intern!(py, "load"), intern!(py, "remove")])?.as_any())])?.as_any()), ("id", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
+                "Load a skill, or offload it. <skills> lists the skill files by [id] with their size. A loaded skill's text comes once into your history, with the result of this call, as <skill name=\"...\">, and stays there for every step until you remove it.\n",
+                "    1. Format: skills {\"action\": \"<load|remove>\", \"id\": <id_from_skills>}\n",
+                "    2. Load the one whose name is about what you are going to do, before the first step of that part. Examples, with a 3D skill listed as [1]:\n",
+                "      1. skills {\"action\": \"load\", \"id\": 1} - before you build something in 3D\n",
+                "      2. skills {\"action\": \"remove\", \"id\": 1} - once it is built: its text is dropped from your history and the context is free again\n",
+                "    3. A loaded skill is never compressed, so offload each one as soon as its part of the work is done. It can be loaded again.\n",
+                "    4. One 3D skill at a time: loading the one of another site removes the one before it.\n",
+                "    5. <browser_guidelines> and <domain_knowledge> are not skills: they come with the app in front and go with it on their own, have no id, and this tool does not touch them.",
+            ))))?,
         tool("left_click", &|| Ok(display(py, &[("id", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any()), ("clicks", display(py, &[("type", intern!(py, "integer").as_any())])?.as_any())])?), Desc::Constant(constant!(py, concat!(
                 "left mouse click. clicks=1: single click, clicks=2: double click (open files/folders), clicks=3: triple click (a whole paragraph).\n",
                 "    1. Example: left_click {\"id\": 8, \"clicks\": 2}\n",
@@ -838,6 +848,7 @@ fn build<'py>(m: &Bound<'py, PyModule>) -> PyResult<()> {
         ("update_todo", display(py, &[("value", &empty)])?.as_any()),
         ("rewrite_todo", display(py, &[("line", &empty), ("value", &empty), ("reason", &empty)])?.as_any()),
         ("scratchpad", display(py, &[("value", &empty)])?.as_any()),
+        ("skills", display(py, &[("action", &empty), ("id", &zero)])?.as_any()),
         ("done", display(py, &[("value", &empty)])?.as_any()),
     ])?;
     store(m, "MAIN_ACTION_DEFAULTS", &defaults)?;

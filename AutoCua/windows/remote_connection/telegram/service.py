@@ -75,6 +75,7 @@ PROVIDER_KEY_MAP = {
     "together":   "TOGETHER_API_KEY",
     "cerebras":   "CEREBRAS_API_KEY",
     "requesty":   "REQUESTY_API_KEY",
+    "xindu":      "XINDU_API_KEY",
     "aws":        "AWS_API_KEY",
     "hcompany":   "HCOMPANY_API_KEY",
     "inco":       "INCO_API_KEY",

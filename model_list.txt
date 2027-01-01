@@ -166,6 +166,18 @@ deepseek-v4.1-flash-1017     low       off low medium high xhigh max      yes
 
 
 -----------------------------------------------------------------------------
+provider="xindu"
+-----------------------------------------------------------------------------
+model name                   thinking  levels                             vision
+-----------------------------------------------------------------------------
+gpt-6.3-astra                low       low medium high xhigh max          yes
+claude-opus-5.6              low       low medium high xhigh max          yes
+gemini-4-neon                low       low medium high xhigh              yes
+gemini-4-carbon              low       low medium high                    yes
+gemini-4-hydrogen            low       low medium high xhigh              yes
+
+
+-----------------------------------------------------------------------------
 provider="aws"
 -----------------------------------------------------------------------------
 model name                   thinking  levels                             vision
@@ -210,5 +222,5 @@ qwen4:35b-a3b-dflash2-nvfp4  low       off low high xhigh                 yes
 
 
 -----------------------------------------------------------------------------
-98 models across 13 providers.
+103 models across 14 providers.
 -----------------------------------------------------------------------------
