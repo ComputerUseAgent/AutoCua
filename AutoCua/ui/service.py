@@ -910,6 +910,10 @@ def get_llm_providers():
         except ModuleNotFoundError:
             requesty_models = None
         try:
+            xindu_models = importlib.import_module(f"{base}.xindu.view").MODEL_MAPPINGS
+        except ModuleNotFoundError:
+            xindu_models = None
+        try:
             aws_models = importlib.import_module(f"{base}.aws.view").MODEL_MAPPINGS
         except ModuleNotFoundError:
             aws_models = None
@@ -960,6 +964,8 @@ def get_llm_providers():
             providers.append({'id': 'cerebras', 'name': 'cerebras', 'models': format_models(cerebras_models)})
         if requesty_models:
             providers.append({'id': 'requesty', 'name': 'requesty', 'models': format_models(requesty_models)})
+        if xindu_models:
+            providers.append({'id': 'xindu', 'name': 'Xindu', 'models': format_models(xindu_models)})
         if aws_models:
             providers.append({'id': 'aws', 'name': 'aws', 'models': format_models(aws_models)})
         if hcompany_models:
@@ -998,6 +1004,7 @@ PROVIDER_KEY_MAP = {
     'together': 'TOGETHER_API_KEY',
     'cerebras': 'CEREBRAS_API_KEY',
     'requesty': 'REQUESTY_API_KEY',
+    'xindu': 'XINDU_API_KEY',
     'aws': 'AWS_API_KEY',
     'hcompany': 'HCOMPANY_API_KEY',
     'inco': 'INCO_API_KEY',
