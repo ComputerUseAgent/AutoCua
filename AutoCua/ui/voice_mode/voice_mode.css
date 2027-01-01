@@ -44,21 +44,51 @@
    in one frame, with no fade. Only the left bar slides, as by its own button
    (left_bar.js), and what stands beside it with it. */
 
-/* The whole page a little grey: the wave's container, over the window side to
-   side (PairWave, chat_input.tsx), has the colour, and no wave meanwhile. On
-   the white page that is #f2f2f2: the left bar's frosted white over it turns
-   to the same, and the Settings cover; the window's strip too (GREY in
-   voice_mode.tsx). The row stays white, over it. */
-body.voice-on .pair-wave { background: rgba(0, 0, 0, 0.05); }
-body.voice-on .pair-wave > * { visibility: hidden; }
-body.voice-on .left-bar { background: rgba(242, 242, 242, 0.55); }
-body.voice-on .settings-overlay { background: #f2f2f2; }
+/* The whole page a very dark grey: the wave's container, over the window side
+   to side (PairWave, chat_input.tsx), has the colour, and the glow in it
+   (voice_glow.ts) instead of a wave. What is on the page stands over it. The
+   left bar and the Settings cover take the same colour, and the window's strip
+   (DARK in voice_mode.tsx). */
+body.voice-on .pair-wave,
+body.voice-on .settings-overlay { background: #131315; }
+body.voice-on .left-bar { background: rgba(19, 19, 21, 0.55); }
+body.voice-on .pair-wave > :not(.voice-glow) { visibility: hidden; }
+body.voice-on .welcome-hero,
+body.voice-on .main-grid,
 body.voice-on .chat-container-wrapper { z-index: 14; }
+
+/* The glow: one small picture, stretched over the whole window. */
+.voice-glow {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    animation: voice-glow-in 0.6s ease;
+}
+@keyframes voice-glow-in { from { opacity: 0; } }
+
+/* What is dark on white, turned to soft grey on dark by one filter. Of a chat
+   only its words, in their bubbles: the bot beside a reply and a run's screen
+   and video stay as they are. */
+body.voice-on .left-bar-content,
+body.voice-on .left-bar-toggle,
+body.voice-on .user-container,
+body.voice-on .ask-container,
+body.voice-on .agent-container > *,
+body.voice-on .settings-overlay > *,
+body.voice-on .chat-item-menu { filter: invert(0.85) hue-rotate(180deg); }
+/* A dark shadow would turn into a light haze. */
+body.voice-on .chat-item-menu,
+body.voice-on .settings-overlay .model-dropdown-menu,
+body.voice-on .settings-overlay .dc-select-menu { box-shadow: none; }
+/* Its light words on blue would turn dark. */
+body.voice-on .remote-connect-btn:not(.disconnect) { color: #000; }
+body.voice-on .left-bar .liquidGlass-shine { box-shadow: inset -1px 0 0 0 rgba(255, 255, 255, 0.07); }
 
 /* "Made to do..." turns into "Voice computer use", in its place and its look. */
 .voice-title,
 body.voice-on .welcome-hero-title:not(.voice-title) { display: none; }
-body.voice-on .voice-title { display: block; }
+body.voice-on .voice-title { display: block; color: #5c5c63; }
 
 /* The row in the chat box's place, put into the chat box itself so it stands
    exactly there. The box, the strip over it and their glow are only hidden:
@@ -72,12 +102,13 @@ body.voice-on .pair-beam { visibility: hidden; }
     inset: -1px max(-1px, calc(312px + var(--left-bar-w) / 2 - 50vw));
     display: grid;
     grid-template-columns: 1fr auto 1fr;      /* the head in the very middle */
-    align-content: center;             /* its picture is a bit taller than the box */
+    align-content: center;
     align-items: center;
     visibility: visible;
     pointer-events: none;
 }
-/* Where the agent works: the strip's mark and name, in their colours. */
+/* Where the agent works: the strip's mark and name. It and the cross in the
+   greys of the owner's Voice page. */
 .voice-where {
     justify-self: start;
     display: flex;
@@ -86,20 +117,34 @@ body.voice-on .pair-beam { visibility: hidden; }
     box-sizing: border-box;
     height: var(--orb);
     padding: 0 14px 0 12px;
-    border: 1px solid rgba(0, 0, 0, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.06);
     border-radius: 12px;
-    background: #fff;
+    background: rgba(40, 40, 44, 0.72);
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     font-size: clamp(12px, 1.2vw, 14px);
     font-weight: 600;
     white-space: nowrap;
-    color: #0d9488;
+    color: #b4b4ba;
 }
 .voice-where svg { width: 17px; height: 17px; flex-shrink: 0; }
-.voice-where .pick-box-top { fill: #ccfbf1; }
-.voice-where.full { color: #ea580c; }
-.voice-where .pick-pc-screen { fill: #ffedd5; }
-.voice-head { display: block; }
+.voice-where .pick-box-top,
+.voice-where .pick-pc-screen { fill: rgba(255, 255, 255, 0.12); }
+/* The robot's head (voice_face.tsx): a white ball and its two black eyes, each a
+   picture of its own that the browser only moves. An eye's box is its biggest. */
+.voice-head {
+    position: relative;
+    width: 78px;
+    height: 78px;
+    border-radius: 50%;
+    background: #fff;
+}
+.voice-eye {
+    position: absolute;
+    inset: 23px;
+    border-radius: 50%;
+    background: #000;
+    will-change: transform;
+}
 .voice-close {
     justify-self: end;
     display: grid;
@@ -108,12 +153,12 @@ body.voice-on .pair-beam { visibility: hidden; }
     width: var(--orb);
     height: var(--orb);
     padding: 0;
-    border: 1px solid rgba(0, 0, 0, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.06);
     border-radius: 50%;
-    background: #fff;
-    color: rgba(60, 60, 60, 0.95);
+    background: rgba(40, 40, 44, 0.72);
+    color: #b4b4ba;
     cursor: pointer;
     pointer-events: auto;
 }
-.voice-close:hover { background: #f2f2f2; }
+.voice-close:hover { background: #2c2c30; }
 .voice-close svg { width: 17px; height: 17px; }
