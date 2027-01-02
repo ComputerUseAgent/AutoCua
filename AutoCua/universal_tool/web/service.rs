@@ -60,7 +60,7 @@ const OWN_SEARCH: [&str; 6] = ["openrouter", "groq", "openai", "anthropic", "goo
 const SUCCESS: &str = "{{\ntool: web,\nstatus: success,\nquery: \"{}\",\nInformation: \"{}\"\n}}";
 /// A native search that failed three times.
 const FAILED: &str = "{{\ntool: web,\nstatus: error,\nquery: \"{}\",\nNote: Search failed after 3 attempts,\nInformation: \"{}\"\n}}";
-/// A browser agent that gave no report: its reason, then the detail.
+/// A search that gave no report: its reason, then the detail.
 const NO_REPORT: &str = "{{\ntool: web,\nstatus: error,\nquery: \"{}\",\nNote: {},\nInformation: \"{}\"\n}}";
 /// A browser agent that could not be run at all.
 const NOT_STARTED: &str =
@@ -386,6 +386,9 @@ impl WebService {
                 Ok(answer) => return Ok(answer),
                 // Only an Exception is caught: KeyboardInterrupt and the like fly.
                 Err(e) if !e.is_instance_of::<PyException>(py) => return Err(e),
+                Err(e) if service.as_ref().is_some_and(|(s, _)| s.single_request) => {
+                    return fill(py, NO_REPORT, (query, "Search failed without retry", service_error(py, &e)?));
+                }
                 // If not the last attempt
                 Err(_) if attempt < 2 => {
                     let line = format!("⚠️ Web search failed (attempt {}/3), retrying in 1 second...", attempt + 1);

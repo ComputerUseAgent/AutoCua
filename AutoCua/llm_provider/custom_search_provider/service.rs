@@ -60,6 +60,24 @@ const SERVICES: &[Service] = &[
         read: read_searchapi,
         ..BLANK
     },
+    Service {
+        name: "Context.dev",
+        key: "CONTEXT_DEV_API_KEY",
+        key_page: "https://www.context.dev/dashboard/api-keys",
+        method: Post,
+        url: "https://api.context.dev/v1/search",
+        query: "query",
+        max_query: 500,
+        single_request: true,
+        fields: || json!({"index": {"id": "web"}, "limit": MAX_RESULTS}),
+        results: "results",
+        title: "title",
+        link: "url",
+        text: &["description"],
+        date: "published_at",
+        read: read_contextdev,
+        ..BLANK
+    },
 ];
 
 /// What a block says about its service. BLANK below has the usual value of
@@ -78,6 +96,9 @@ pub struct Service {
     url: &'static str,
     /// The field with the search words, and the other fields to send.
     query: &'static str,
+    max_query: usize,
+    /// Do not replay a metered request on a redirect or after a failure.
+    pub(crate) single_request: bool,
     fields: fn() -> Value,
 
     /// Where the list of results is in the answer ("web.results": in `web`).
@@ -108,6 +129,8 @@ const BLANK: Service = Service {
     method: Get,
     url: "",
     query: "",
+    max_query: MAX_QUERY,
+    single_request: false,
     fields: || json!({}),
     results: "",
     title: "",
@@ -207,9 +230,15 @@ impl Service {
             place: fields
         }))?;
         request.set_item("timeout", import_from(py, "AutoCua.llm_provider", "LLM_HTTP_TIMEOUT")?)?;
+        if self.single_request {
+            request.set_item("allow_redirects", false)?;
+        }
 
         let response = py.import("requests")?.call_method(method, (self.url,), Some(&request))?;
         let status: u16 = response.getattr("status_code")?.extract()?;
+        if self.single_request && status != 200 {
+            return Err(error(format!("{} answered HTTP {status}", self.name)));
+        }
         let body: String = response.getattr("text")?.extract()?;
         if status != 200 {
             let words = error_words(&body).map(|words| format!(": {words}")).unwrap_or_default();
@@ -220,12 +249,12 @@ impl Service {
         (self.read)(self, &answer).map_err(|problem| error(format!("{} {problem}", self.name)))
     }
 
-    /// The query, cut where it gets too long (MAX_QUERY, MAX_IN_ADDRESS).
+    /// The query, cut where it gets too long (max_query, MAX_IN_ADDRESS).
     fn cut(&self, query: &str) -> String {
         let mut in_address = 0;
         query
             .chars()
-            .take(MAX_QUERY)
+            .take(self.max_query)
             .take_while(|c| {
                 in_address += if c.is_ascii_alphanumeric() || *c == ' ' { 1 } else { 3 * c.len_utf8() };
                 matches!(self.method, Post) || in_address <= MAX_IN_ADDRESS
@@ -329,6 +358,14 @@ fn is_google_redirect(link: &str) -> bool {
 }
 
 // Readers of their own.
+
+/// Context.dev returns an empty list for no hits, never a missing list.
+fn read_contextdev(service: &Service, answer: &Value) -> Result<String, String> {
+    if answer.get("error").is_some_and(|e| !e.is_null()) || at(answer, service.results).is_none() {
+        return Err("answered HTTP 200, but the search failed".to_owned());
+    }
+    read_list(service, answer)
+}
 
 /// SearchApi: `search_metadata.status` says whether the search finished, and
 /// `error` can say that Google found nothing. A search that did not finish is

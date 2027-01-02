@@ -603,8 +603,9 @@ Settings → API Keys is used too, after `.env`.
 
 Together has no native web search. When the key of a search service is set in
 `.env` or Settings -> API Keys, the `web` tool asks that service: SpecStream
-(`SPECSTREAM_API_KEY`), Sofya (`SOFYA_API_KEY`) or SearchApi
-(`SEARCHAPI_API_KEY`), the first one in this order that has a key.
+(`SPECSTREAM_API_KEY`), Sofya (`SOFYA_API_KEY`), SearchApi
+(`SEARCHAPI_API_KEY`) or Context.dev (`CONTEXT_DEV_API_KEY`), the first one
+in this order that has a key.
 Otherwise, when an agent calls the `web` tool with `provider="together"`, the
 query is handed to the **browser agent** (`AutoCua/browser`) running **headless on
 the same model**, and its final `done` report comes back as the web result. Expect
@@ -2581,7 +2582,8 @@ agent: computer use on macOS, Windows and Linux, the iPhone and Android agents, 
 > Together AI, Cerebras, Requesty, Xindu, AWS Bedrock, H Company, Inco and Ollama have no native web search. Under any of them the `web` tool hands the query to the
 > browser agent running headless on its own dedicated port and profile, capped at 15 minutes,
 > and returns its report. Expect that step to take minutes rather than seconds.
-> Set the key of a search service in `.env` or Settings to send those `web` calls there instead: [SpecStream](https://specstream.ai) (`SPECSTREAM_API_KEY`), [Sofya](https://sofya.co) (`SOFYA_API_KEY`) or [SearchApi](https://www.searchapi.io) (`SEARCHAPI_API_KEY`). With several keys set, the first one in this order is used.
+> Set the key of a search service in `.env` or Settings to send those `web` calls there instead: [SpecStream](https://specstream.ai) (`SPECSTREAM_API_KEY`), [Sofya](https://sofya.co) (`SOFYA_API_KEY`), [SearchApi](https://www.searchapi.io) (`SEARCHAPI_API_KEY`) or [Context.dev](https://www.context.dev/dashboard/api-keys) (`CONTEXT_DEV_API_KEY`). With several keys set, the first one in this order is used.
+> When selected, Context.dev receives up to the first 500 characters of the trimmed query and returns up to ten [web results](https://docs.context.dev/search/web). Searches may incur charges. The tool does not retry or follow redirects for this service.
 >
 > **Add your own search service:** it is one block in one file, [AutoCua/llm_provider/custom_search_provider/service.rs](AutoCua/llm_provider/custom_search_provider/service.rs). Its key row in Settings, the request and the errors come from that block.
 
