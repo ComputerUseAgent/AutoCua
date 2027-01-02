@@ -197,6 +197,10 @@ Pick one in the app, or name it in `autocua.py`:
 | Google | `"google"` | `"gemini-4-helium"` |
 | OpenAI | `"openai"` | `"gpt-6.3-astra"` |
 | Anthropic | `"anthropic"` | `"claude-opus-5.6"` |
+| GitHub Copilot | `"copilot"` | `"claude-opus-5.6"` |
+
+GitHub Copilot needs no API key: install GitHub's Copilot CLI and sign in once.
+**[How to set it up](https://github.com/ComputerUseAgent/AutoCua/blob/main/agent_capabilities.md#github-copilot-providercopilot)**.
 
 Also Perplexity, AWS Bedrock, Requesty, Xindu, Together AI, Cerebras, Groq, H Company and Inco, or a model
 on your own computer with Ollama. Every name: **[model_list.txt](https://github.com/ComputerUseAgent/AutoCua/blob/main/model_list.txt)**.

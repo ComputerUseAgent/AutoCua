@@ -208,6 +208,36 @@ deepseek-v4.1-flash:fast     low       off low high max                   yes
 
 
 -----------------------------------------------------------------------------
+provider="copilot"   (GitHub Copilot: no API key. Install GitHub's Copilot CLI
+                      and sign in once with `copilot login`. Your plan, or the
+                      Copilot admin of your company, decides which you have)
+-----------------------------------------------------------------------------
+model name                   thinking  levels                             vision
+-----------------------------------------------------------------------------
+claude-opus-5.6              low       low medium high xhigh max          yes
+claude-opus-5.5              low       low medium high xhigh max          yes
+claude-sonnet-5.6            low       low medium high xhigh max          yes
+claude-sonnet-5.5            low       low medium high xhigh max          yes
+claude-sonnet-5              low       low medium high xhigh max          yes
+claude-haiku-5.5             low       low medium high xhigh max          yes
+gpt-6.3-astra                low       low medium high xhigh max          yes
+gpt-6.2-astra                low       low medium high xhigh max          yes
+gpt-6.2-sol                  low       low medium high xhigh max          yes
+gpt-6.1-sol                  low       low medium high xhigh max          yes
+gpt-6.1-terra                low       low medium high xhigh max          yes
+gpt-6-astra                  low       low medium high xhigh max          yes
+gpt-6-sol                    low       off low medium high xhigh max      yes
+gpt-6-luna                   low       off low medium high xhigh max      yes
+gpt-5.6-sol                  low       off low medium high xhigh max      yes
+gpt-5.6-luna                 low       off low medium high xhigh max      yes
+gpt-5.3-codex                low       low medium high xhigh              yes
+gemini-4-carbon              low       low medium high                    yes
+gemini-4-hydrogen            low       low medium high xhigh              yes
+gemini-4-neon                low       low medium high xhigh              yes
+grok-4.7                     low       low medium high xhigh              yes
+
+
+-----------------------------------------------------------------------------
 provider="ollama"   (on this machine: no API key; OLLAMA_HOST to point
                      elsewhere. Any model `ollama list` shows works if it
                      has tools and vision in `ollama show <model>`)
@@ -222,5 +252,5 @@ qwen4:35b-a3b-dflash2-nvfp4  low       off low high xhigh                 yes
 
 
 -----------------------------------------------------------------------------
-103 models across 14 providers.
+124 models across 15 providers.
 -----------------------------------------------------------------------------
