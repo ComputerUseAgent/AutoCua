@@ -37,7 +37,7 @@ run_agent(
 | Argument | What it is |
 |---|---|
 | `mode` | Which agent runs: `"computer use"` drives this desktop (Windows, macOS or Linux, detected automatically), `"computer use, daisy chain"` does the same and can also hand work to the phone sub-agents when a phone is connected (Android everywhere, iPhone on macOS; plain `"computer use"` lists them offline), `"coder"` runs the coding agent straight in your terminal, `"browser"` drives Chrome, `"mobile use, ios"` drives an iPhone/iPad or an iOS Simulator, `"mobile use, android"` an Android emulator or your Android phone. Case, underscores and commas don't matter; hyphens do: `"computer-use"` raises `ValueError`. |
-| `provider` | `"openrouter"`, `"groq"`, `"openai"`, `"anthropic"`, `"google"`, `"perplexity"`, `"together"`, `"cerebras"`, `"requesty"`, `"xindu"`, `"aws"`, `"hcompany"`, `"inco"` or `"ollama"`. The key comes from `<PROVIDER>_API_KEY` in the environment or `.env` (e.g. `OPENROUTER_API_KEY`, or `AWS_API_KEY` for a Bedrock API key), or from `api_key=` (Part 9). Google's `-vertex` models take no key: they use `VERTEX_PROJECT_ID` / `VERTEX_LOCATION` and your Google Cloud credentials. `"ollama"` takes none either: it runs a model on this machine (Part 5). |
+| `provider` | `"openrouter"`, `"groq"`, `"openai"`, `"anthropic"`, `"google"`, `"perplexity"`, `"together"`, `"cerebras"`, `"requesty"`, `"xindu"`, `"aws"`, `"hcompany"`, `"inco"`, `"copilot"` or `"ollama"`. The key comes from `<PROVIDER>_API_KEY` in the environment or `.env` (e.g. `OPENROUTER_API_KEY`, or `AWS_API_KEY` for a Bedrock API key), or from `api_key=` (Part 9). Google's `-vertex` models take no key: they use `VERTEX_PROJECT_ID` / `VERTEX_LOCATION` and your Google Cloud credentials. `"copilot"` and `"ollama"` take none either: Copilot uses your GitHub sign-in, and Ollama runs a model on this machine (Part 5). |
 | `model` | A model name from [model_list.txt](model_list.txt), copied exactly. It isn't checked up front: an unknown name is sent to the provider as-is and fails at the first request. |
 | `task` | What the agent should do. |
 
@@ -170,7 +170,7 @@ run_agent(
 ```
 
 Use it when something else already owns `9222`. Avoid `9333`: that is the
-headless browser behind the `web` tool on Together, Cerebras, Requesty, Xindu, AWS, H Company, Inco and Ollama (Part 5). A
+headless browser behind the `web` tool on Together, Cerebras, Requesty, Xindu, AWS, H Company, Inco, GitHub Copilot and Ollama (Part 5). A
 parallel run (Part 2) launches its one shared Chrome on this port too.
 
 ## Chrome profile (`browser_profile`)
@@ -778,6 +778,34 @@ be a tool call, also while the model thinks, and what it thought is sent back wi
 as DeepSeek asks. Every request sends `max_tokens` 65536 (10000 for the memory-compression handoff)
 and no sampling parameter. Over Inco's rate limit the API answers `429` with the seconds to wait:
 the request waits that long, a minute at most, and is sent again, up to three times.
+
+## GitHub Copilot (`provider="copilot"`)
+
+For everyone who has [GitHub Copilot](https://github.com/features/copilot), on their own plan or
+through their company. Every agent runs on it, and there is no API key. AutoCua is not an add-on
+(MCP) inside Copilot: Copilot gives the model, and AutoCua is the whole agent, with its own prompt,
+tools and screenshots. This is GitHub Copilot, not Microsoft 365 Copilot.
+
+1. Install the Copilot CLI, GitHub's own program. On macOS and Linux:
+   `curl -fsSL https://gh.io/copilot-install | bash`. On Windows: `winget install GitHub.Copilot`.
+2. Sign in once: `copilot login`.
+3. Pick a Copilot model in the app or the extension, or pass `provider="copilot"` with a name from
+   [model_list.txt](model_list.txt).
+
+The app and the extension show only the models your account has. Your plan decides that, and in a
+company its Copilot admin. AutoCua knows 21 models of Claude, GPT, Gemini and Grok there. A run with
+one your account does not have stops and names the ones it has. While the program is not installed
+or not signed in, the app says "Setup needed" and the extension "Set up": a click says what to do.
+A sign-in shows without a restart. A model that is turned on later shows after you open the app
+again.
+
+A GitHub token in `COPILOT_GITHUB_TOKEN` takes the place of the sign-in. `COPILOT_CLI_PATH` says
+where the program is, should AutoCua not find it. Thinking is `low` unless you pick another level.
+Copilot has no web search for AutoCua, so the `web` tool also goes to the headless browser agent
+described above. Telegram does not offer Copilot.
+
+GitHub bills this use by its own rules. It also marks the connection AutoCua uses as experimental,
+so an update of its program may change it.
 
 ## Ollama (`provider="ollama"`)
 
@@ -2538,13 +2566,14 @@ run_agent(..., provider="google",     model="gemini-4-helium")
 run_agent(..., provider="openai",     model="gpt-6.3-astra")
 ```
 
-Fourteen providers, all supported on every surface.
+Fifteen providers, all supported on every surface.
 
 | Provider | Desktop, macOS | Desktop, Windows | Browser | iOS | Android |
 |---|:--:|:--:|:--:|:--:|:--:|
 | Anthropic | yes | yes | yes | yes | yes |
 | AWS Bedrock | yes | yes | yes | yes | yes |
 | Cerebras | yes | yes | yes | yes | yes |
+| GitHub Copilot | yes | yes | yes | yes | yes |
 | Google, including Vertex | yes | yes | yes | yes | yes |
 | Groq | yes | yes | yes | yes | yes |
 | H Company | yes | yes | yes | yes | yes |
@@ -2557,7 +2586,7 @@ Fourteen providers, all supported on every surface.
 | Together AI | yes | yes | yes | yes | yes |
 | Xindu | yes | yes | yes | yes | yes |
 
-103 model names are listed in **[model_list.txt](https://github.com/ComputerUseAgent/AutoCua/blob/main/model_list.txt)**. Copy them exactly. A name
+124 model names are listed in **[model_list.txt](https://github.com/ComputerUseAgent/AutoCua/blob/main/model_list.txt)**. Copy them exactly. A name
 that is not on the list gets no validation. It is forwarded verbatim and comes back as a 404.
 
 Ollama runs the model on your own machine, with no key and nothing billed per call: start the
@@ -2578,7 +2607,7 @@ search tool, Gemini grounding, Groq's compound model, OpenRouter's Exa plugin ru
 chosen model, and Perplexity Sonar. It is one shared Rust tool, in `AutoCua/web`, used by every
 agent: computer use on macOS, Windows and Linux, the iPhone and Android agents, and the coder.
 
-> Together AI, Cerebras, Requesty, Xindu, AWS Bedrock, H Company, Inco and Ollama have no native web search. Under any of them the `web` tool hands the query to the
+> Together AI, Cerebras, Requesty, Xindu, AWS Bedrock, H Company, Inco, GitHub Copilot and Ollama have no native web search. Under any of them the `web` tool hands the query to the
 > browser agent running headless on its own dedicated port and profile, capped at 15 minutes,
 > and returns its report. Expect that step to take minutes rather than seconds.
 > Set the key of a search service in `.env` or Settings to send those `web` calls there instead: [SpecStream](https://specstream.ai) (`SPECSTREAM_API_KEY`), [Sofya](https://sofya.co) (`SOFYA_API_KEY`) or [SearchApi](https://www.searchapi.io) (`SEARCHAPI_API_KEY`). With several keys set, the first one in this order is used.
