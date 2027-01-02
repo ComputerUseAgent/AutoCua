@@ -4,8 +4,8 @@
 //! iPhone agent (ios/agent/). The web tool (universal_tool/web/) and memory
 //! compression (memory_compression/), which every agent shares, Python's
 //! included, the desktop app's chat memory (agent_conversation/), the
-//! AI Browser app (ai_browser/) and voice to text (voice_to_text/) are parts
-//! of it too.
+//! AI Browser app (ai_browser/), voice to text (voice_to_text/) and its
+//! model's download (utils/) are parts of it too.
 //!
 //! ONE crate for all of them: this file, Cargo.toml, Cargo.lock and build.rs
 //! sit here in AutoCua/, and each agent's sources sit in its own folder,
@@ -2677,6 +2677,20 @@ pub mod voice_to_text {
     }
 }
 
+/// The Rust in AutoCua/utils, whose other files are Python: the voice model's
+/// download (voice_model.rs). AutoCua.agent_native.utils for Python
+/// (voice_to_text/__init__.py).
+pub mod utils {
+    use pyo3::prelude::*;
+
+    pub mod voice_model;
+
+    /// Fills AutoCua.agent_native.utils.
+    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        voice_model::register(m)
+    }
+}
+
 /// Agent screen's second desktop on Windows
 /// (AutoCua/agent_screen/windows/Win_CUA.rs): the desktop itself, its picture
 /// and a program started on it, called from
@@ -2706,7 +2720,7 @@ pub mod agent_screen;
 fn agent_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     let modules = py.import("sys")?.getattr("modules")?;
-    let parts: [(&str, fn(&Bound<'_, PyModule>) -> PyResult<()>); 16] = [
+    let parts: [(&str, fn(&Bound<'_, PyModule>) -> PyResult<()>); 17] = [
         ("browser", browser::register),
         ("android", android::register),
         ("coder", coder::register),
@@ -2723,6 +2737,7 @@ fn agent_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ("agent_conversation", agent_conversation::register),
         ("ai_browser", ai_browser::register),
         ("voice_to_text", voice_to_text::register),
+        ("utils", utils::register),
     ];
     for (name, register) in parts {
         let part = PyModule::new(py, name)?;

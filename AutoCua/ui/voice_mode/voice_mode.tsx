@@ -10,6 +10,7 @@ import type { ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { VoiceFace } from './voice_face.tsx';
 import { startGlow } from './voice_glow.ts';
+import { VoiceModelBubble, useVoiceModel } from './voice_model.tsx';
 import { VoiceWords } from './voice_words.tsx';
 
 declare global {
@@ -52,15 +53,17 @@ function oneClick() {
 
 // The row, at once: where the agent works, as picked in the strip
 // (strip_picker.js), on the left; the agent's round head in the middle
-// (voice_face.tsx), and above it the words that are heard (voice_words.tsx);
-// the cross on the right, which brings everything back as it was. The chat box
-// is only hidden meanwhile: its place, its size and its text stay. Behind it
-// all, in the wave's container (PairWave), the "Listening" glow
-// (voice_glow.ts), which moves with the voice.
+// (voice_face.tsx), and above it the words that are heard (voice_words.tsx) or,
+// as long as it cannot hear, its bubble (voice_model.tsx); the cross on the
+// right, which brings everything back as it was. The chat box is only hidden
+// meanwhile: its place, its size and its text stay. Behind it all, in the
+// wave's container (PairWave), the "Listening" glow (voice_glow.ts), which
+// moves with the voice.
 export function VoiceBar({ agentScreen, fullControl }: { agentScreen: ReactNode; fullControl: ReactNode }) {
     const [on, setOn] = useState(false);
     const glow = useRef<HTMLCanvasElement>(null);
     const voice = useRef(() => 0);
+    const [model, fetchModel] = useVoiceModel(on);
     // All back before the next line of the caller runs: New chat puts the caret
     // in the chat box right after, and a hidden box does not take it.
     const close = () => flushSync(() => setOn(false));
@@ -97,6 +100,7 @@ export function VoiceBar({ agentScreen, fullControl }: { agentScreen: ReactNode;
     }, [on]);
     if (!on) return null;
     const full = window.agentControl?.() === 'full';
+    const missing = model && !model.here;
     return (
         <div className="voice-bar">
             <meta name="theme-color" content={DARK} />
@@ -106,8 +110,10 @@ export function VoiceBar({ agentScreen, fullControl }: { agentScreen: ReactNode;
                 document.querySelector('.pair-wave')!,
             )}
             <span className={full ? 'voice-where full' : 'voice-where'}>{full ? fullControl : agentScreen}</span>
-            <VoiceFace />
-            <VoiceWords voice={voice} />
+            <VoiceFace red={missing} onClick={missing && !model.loading ? fetchModel : undefined}>
+                {missing && <VoiceModelBubble {...model} />}
+            </VoiceFace>
+            {model?.here && <VoiceWords voice={voice} />}
             <button className="voice-close" type="button" aria-label="Close voice" onClick={close}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6L6 18" /><path d="M6 6l12 12" /></svg>
             </button>

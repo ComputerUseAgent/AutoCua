@@ -41,15 +41,16 @@ _PACKAGE = Path(__file__).resolve().parent.parent
 # tools every OS shares (the web tool), and memory_compression, which every
 # agent shares (Python's included), image_to_text, the small second agent that
 # turns screenshots into text, agent_conversation, the desktop app's saved
-# chats, ai_browser, the AI Browser app the left bar's button makes, and
-# voice_to_text, which hears voice mode's words.
+# chats, ai_browser, the AI Browser app the left bar's button makes,
+# voice_to_text, which hears voice mode's words, and this folder, for that
+# one's model (voice_model.rs).
 _AGENT_DIRS = (_PACKAGE / "browser", _PACKAGE / "android", _PACKAGE / "coder",
                _PACKAGE / "computer", _PACKAGE / "ios", _PACKAGE / "mac", _PACKAGE / "windows",
                _PACKAGE / "linux", _PACKAGE / "vault", _PACKAGE / "llm_provider",
                _PACKAGE / "universal_tool",
                _PACKAGE / "memory_compression", _PACKAGE / "image_to_text",
                _PACKAGE / "agent_conversation",
-               _PACKAGE / "ai_browser", _PACKAGE / "voice_to_text")
+               _PACKAGE / "ai_browser", _PACKAGE / "voice_to_text", _PACKAGE / "utils")
 # Agent screen's second desktop (agent_screen/windows/Win_CUA.rs, which lib.rs
 # names by its path) is compiled on Windows only, so it counts on Windows
 # only: on macOS or Linux a newer Win_CUA.rs would call the module stale on

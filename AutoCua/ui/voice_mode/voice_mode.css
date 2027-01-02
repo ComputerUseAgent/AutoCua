@@ -136,8 +136,11 @@ body.voice-on .pair-beam { visibility: hidden; }
     position: relative;
     width: 78px;
     height: 78px;
+    padding: 0;
+    border: none;
     border-radius: 50%;
     background: #fff;
+    transition: background-color 0.4s ease;
 }
 .voice-eye {
     position: absolute;
@@ -145,6 +148,26 @@ body.voice-on .pair-beam { visibility: hidden; }
     border-radius: 50%;
     background: #000;
     will-change: transform;
+}
+/* It cannot hear yet (voice_model.tsx): red, and a button, its bubble with it,
+   until it is clicked. Then the bubble shows how far the download is. */
+.voice-head.red { background: #e5484d; }
+.voice-head:enabled { cursor: pointer; pointer-events: auto; }
+.voice-head:enabled:hover,
+.voice-head:enabled:focus-visible { outline: 5px solid rgba(255, 255, 255, 0.14); }
+.voice-model-bar {
+    height: 4px;
+    margin: 8px 0 5px;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.13);
+    overflow: hidden;
+}
+.voice-model-bar div {
+    height: 100%;
+    border-radius: 2px;
+    background: #fff;
+    transform-origin: 0 50%;
+    transition: transform 0.25s linear;
 }
 /* The words (voice_words.tsx), in the middle just above the head: three lines
    and, fading out, the one before them. A small window shows fewer. */

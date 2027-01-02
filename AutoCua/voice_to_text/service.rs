@@ -19,9 +19,10 @@ use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use tinyasr::{Event, Models, Options, Session};
 
-/// The recognizer, and what tells it speech from silence.
-const MODEL: &str = "en-ru-uk.tzf";
-const SILENCE: &str = "silero_vad.onnx";
+/// The recognizer, and what tells it speech from silence: the model's files,
+/// which utils/voice_model.rs downloads.
+pub const MODEL: &str = "en-ru-uk.tzf";
+pub const SILENCE: &str = "silero_vad.onnx";
 
 /// A page that went away without a word (a reload) gives the model back after this.
 const GONE: Duration = Duration::from_secs(20);
@@ -108,7 +109,7 @@ fn start(id: String, folder: PathBuf) -> Voice {
 fn listen(folder: &Path, pieces: &Receiver<Vec<f32>>, answers: &Sender<Result<Heard, String>>) -> Result<(), String> {
     let files = [folder.join(MODEL), folder.join(SILENCE)];
     if !files.iter().all(|file| file.is_file()) {
-        return Err(format!("The voice model is missing. Put {MODEL} and {SILENCE} in {}.", folder.display()));
+        return Err("The voice model is missing.".to_string());
     }
     let mut models = Models::load_file(&files[0], &files[1]).map_err(|why| format!("The voice model does not load: {why}."))?;
     models.set_threads(2);      // a look takes two thirds of the time; more threads only keep the processor busy

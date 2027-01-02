@@ -11,7 +11,9 @@ reachable from the first run that needs it, which is what lives here.
                    command to put it there: never downloaded
     chrome.py      find Google Chrome for the browser agent: never downloaded
     electron.py    fetch Electron for the desktop app's Chromium window, once
-                   the person says yes to it (the only one that asks first)
+                   the person says yes to it
+    voice_model.rs fetch what voice mode hears with, once the person clicks
+                   for it (Rust, for Python in voice_to_text/__init__.py)
 
 All are cheap no-ops once satisfied: a timestamp check, a directory check, a
 file-size check.

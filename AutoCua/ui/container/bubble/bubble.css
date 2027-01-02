@@ -1,0 +1,52 @@
+/* The bubble (bubble.tsx), above the middle of the element it is in, its V just
+   over that element's top edge. Flat: one thin line, no shadow. On a dark page
+   it is dark (voice mode, body.voice-on). */
+.bubble {
+    --bubble-back: #fff;
+    --bubble-line: #e5e5e7;
+    --bubble-ink: #1a1a1a;
+    --bubble-soft: #77777d;
+    position: absolute;
+    bottom: calc(100% + 20px);
+    left: 50%;
+    box-sizing: border-box;
+    width: max-content;
+    max-width: min(270px, 90vw);
+    padding: 11px 16px 12px;
+    border: 1px solid var(--bubble-line);
+    border-radius: 16px;
+    background: var(--bubble-back);
+    transform: translateX(-50%);
+    transform-origin: 0 calc(100% + 15px);      /* it grows out of the V's tip */
+    animation: bubble-in 0.2s ease-out;
+    font: 600 15px/20px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    text-align: center;
+    text-wrap: balance;
+    color: var(--bubble-ink);
+}
+@keyframes bubble-in { from { opacity: 0; transform: scale(0.8) translateX(-50%); } }
+body.voice-on .bubble {
+    --bubble-back: #26262a;
+    --bubble-line: #38383d;
+    --bubble-ink: #f0f0f3;
+    --bubble-soft: #9a9aa1;
+}
+.bubble-v {
+    position: absolute;
+    top: 100%;
+    left: calc(50% - 18px);
+    width: 36px;
+    height: 17px;
+}
+.bubble-v-fill { fill: var(--bubble-back); }
+.bubble-v-line { fill: none; stroke: var(--bubble-line); }
+/* A second line, smaller: what there is to know besides. */
+.bubble small {
+    display: block;
+    margin-top: 3px;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+    color: var(--bubble-soft);
+}

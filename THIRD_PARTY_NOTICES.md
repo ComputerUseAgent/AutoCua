@@ -16,7 +16,8 @@ own code, never to these components.
 
 What AutoCua's own code downloads is fetched only after the person's yes on
 the terminal (`AutoCua/utils/consent.py`; `AutoCua_AUTO_DOWNLOAD=1` answers
-yes where nobody can), from its author's own server, pinned by size and
+yes where nobody can) or, for voice mode's model, after their click in the app
+(§9), from its author's own server, pinned by size and
 checksum where the author publishes one. Where a download comes under its
 maker's terms, the question names them: Google's Android SDK terms (§8, §20);
 Google's emulator and system images also ask
@@ -255,7 +256,10 @@ downloads it from Google.
 `tinyasr`, by dkaraush, is the speech recognizer of voice mode. cargo does not fetch it: its
 source is in this repository, in [`AutoCua/voice_to_text/tinyasr`](AutoCua/voice_to_text/tinyasr),
 unchanged from https://github.com/dkaraush/tinyasr at commit 82df8aaa266b, and its `LICENSE`
-ships in the wheel too.
+ships in the wheel too. The model it runs is not in this repository or in the wheel:
+`AutoCua/utils/voice_model.rs` downloads it, only after the person's click in voice mode, from
+Telegram's page, https://huggingface.co/TelegramMessenger/TinyASR (Apache-2.0; its
+`silero_vad.onnx` is Silero VAD, MIT), and checks the SHA-256 of both files.
 
 These crates remain under their own licenses and are not covered by AutoCua's
 MIT license. The texts that go with each wheel are listed under *License texts

@@ -6,6 +6,7 @@
 // the browser plays it beside the page (transform only): nothing is drawn or
 // reckoned in between, so it glides on a slow or a busy computer too.
 import { useLayoutEffect, useRef } from 'react';
+import type { ReactNode } from 'react';
 
 // The face at one moment: where it looks (right and down are plus) and its
 // tilt, in radians, and the size of the left and the right eye.
@@ -40,11 +41,13 @@ function eye(side: number, [yaw, pitch, tilt, left, right]: Face) {
 // From 0 to 1 with no jolt at either end.
 const soft = (t: number) => t * t * t * (t * (t * 6 - 15) + 10);
 
-export function VoiceFace() {
-    const head = useRef<HTMLDivElement>(null);
+// `red`: the head's colour while it cannot hear yet. `onClick` makes it a button,
+// `children` is what it says (voice_model.tsx).
+export function VoiceFace({ red, onClick, children }: { red?: boolean; onClick?: () => void; children?: ReactNode }) {
+    const head = useRef<HTMLButtonElement>(null);
     useLayoutEffect(() => {
         if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-        const eyes = [...head.current!.children] as HTMLElement[];
+        const eyes = [...head.current!.querySelectorAll<HTMLElement>('.voice-eye')];
         let face = REST;
         let side = 1;
         let feeling = -1;
@@ -92,8 +95,10 @@ export function VoiceFace() {
         return () => film.cancel();
     }, []);
     return (
-        <div className="voice-head" ref={head} aria-hidden="true">
+        <button className={red ? 'voice-head red' : 'voice-head'} type="button" ref={head}
+                disabled={!onClick} onClick={onClick} aria-hidden={!children}>
             {[-1, 1].map((side) => <div className="voice-eye" key={side} style={{ transform: eye(side, REST) }}></div>)}
-        </div>
+            {children}
+        </button>
     );
 }
