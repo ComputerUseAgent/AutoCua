@@ -5326,6 +5326,35 @@ def make_ai_browser():
         return jsonify({'error': str(e)}), 500
 
 
+@app.route('/api/voice/hear', methods=['POST'])
+def voice_hear():
+    """Voice mode's sound (ui/voice_mode/voice_ear.ts), piece by piece: 16 kHz,
+    one channel, 16 bit. The answer is what AutoCua/voice_to_text hears in it:
+    `said`, the words that are final since the answer before, and `live`, the
+    ones after them. Its model is in AutoCua_data/voice_model."""
+    from flask import request
+    try:
+        from AutoCua.voice_to_text import hear
+        said, live = hear(request.args['id'], str(data_root() / 'voice_model'), request.get_data())
+        return jsonify({'said': said, 'live': live})
+    except Exception as e:
+        debug_exception("voice_hear")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/voice/stop', methods=['POST'])
+def voice_stop():
+    """Voice mode closed: its model leaves the memory."""
+    from flask import request
+    try:
+        from AutoCua.voice_to_text import stop
+        stop(request.args['id'])
+        return jsonify({'status': 'ok'})
+    except Exception as e:
+        debug_exception("voice_stop")
+        return jsonify({'error': str(e)}), 500
+
+
 # =============================================================================
 # Flask routes — skills (the Skills stage's Computer-use tab: list / preview /
 # delete the active platform's AutoCua_data/skills/<platform>/*.md — the user's

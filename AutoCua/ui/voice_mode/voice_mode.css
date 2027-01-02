@@ -145,6 +145,42 @@ body.voice-on .pair-beam { visibility: hidden; }
     background: #000;
     will-change: transform;
 }
+/* The words (voice_words.tsx), in the middle just above the head: three lines
+   and, fading out, the one before them. A small window shows fewer. */
+.voice-words {
+    position: absolute;
+    inset: auto max(0px, calc(50% - 340px)) calc(50% + 39px);
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: center;
+    box-sizing: border-box;
+    height: clamp(70px, 18vh, 124px);
+    padding-bottom: 16px;
+    overflow: hidden;
+    -webkit-mask-image: linear-gradient(transparent 8px, #000 30px);
+            mask-image: linear-gradient(transparent 8px, #000 30px);
+    font: 500 19px/27px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    color: #f0f0f3;
+}
+.voice-words p {
+    position: relative;
+    flex-shrink: 0;
+    max-width: 100%;
+    margin: 0;
+}
+.voice-words span { animation: voice-word-in 0.25s ease backwards; }
+@keyframes voice-word-in { from { opacity: 0; } }
+/* Why there are none. */
+.voice-words .voice-trouble { font-size: 15px; color: #9a9aa1; text-align: center; }
+/* An opened chat makes room for them at its end. */
+body.voice-on:has(.voice-words span) .chat-scroll {
+    --fade-bottom: calc(72px + var(--fade-len));
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade-top),
+                                        #000 calc(100% - var(--fade-bottom)), transparent calc(100% - var(--fade-bottom) + var(--fade-len)));
+            mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade-top),
+                                        #000 calc(100% - var(--fade-bottom)), transparent calc(100% - var(--fade-bottom) + var(--fade-len)));
+}
 .voice-close {
     justify-self: end;
     display: grid;

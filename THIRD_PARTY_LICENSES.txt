@@ -58,8 +58,8 @@ line gives the licence the crate's Cargo.toml declares and its texts in section
 
 AutoCua/agent_native, the web agent, the Android agent and the coder (AutoCua/Cargo.lock)
 -----------------------------------------------------------------------------------------
-Crates linked: 85 for x86_64-pc-windows-gnu (Windows x64); 82 for
-aarch64-apple-darwin (macOS arm64); 81 for x86_64-unknown-linux-gnu (Linux
+Crates linked: 86 for x86_64-pc-windows-gnu (Windows x64); 83 for
+aarch64-apple-darwin (macOS arm64); 82 for x86_64-unknown-linux-gnu (Linux
 x86_64).
 
   aho-corasick 1.1.5         Unlicense OR MIT                   [1, 2, 3]
@@ -127,6 +127,7 @@ x86_64).
   smallvec 1.15.2            MIT OR Apache-2.0                  [4, 5]
   stable_deref_trait 1.2.1   MIT OR Apache-2.0                  [4, 5]
   thiserror 1.0.69           MIT OR Apache-2.0                  [5, 11]
+  tinyasr 0.1.0              Apache-2.0                         [4]
   tinystr 0.8.3              Unicode-3.0                        [10]
   tungstenite 0.24.0         MIT OR Apache-2.0                  [4, 5]
   typenum 1.20.1             MIT OR Apache-2.0                  [2, 4, 26]
@@ -1021,6 +1022,7 @@ roxmltree 0.21.1: LICENSE-APACHE
 sha1 0.10.7: LICENSE-APACHE
 smallvec 1.15.2: LICENSE-APACHE
 stable_deref_trait 1.2.1: LICENSE-APACHE
+tinyasr 0.1.0: LICENSE
 tungstenite 0.24.0: LICENSE-APACHE
 typenum 1.20.1: LICENSE-APACHE
     Copyright 2014 Paho Lurie-Gregg

@@ -25,7 +25,7 @@ if (typeof require('electron') === 'string') {
   process.exit(result.status ?? 1);
 }
 
-const { app, BaseWindow, Menu, WebContentsView, nativeImage, nativeTheme, powerSaveBlocker, shell } = require('electron');
+const { app, BaseWindow, Menu, WebContentsView, nativeImage, nativeTheme, powerSaveBlocker, shell, systemPreferences } = require('electron');
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -353,6 +353,14 @@ async function createWindow() {
     },
   });
   page.setBackgroundColor(BACKGROUND);
+  // The microphone (voice mode): the page waits for the person's answer to
+  // macOS's own question; without this it gets silence meanwhile.
+  if (MAC) {
+    page.webContents.session.setPermissionRequestHandler((_page, permission, answer) => {
+      if (permission !== 'media') answer(true);      // as without this handler
+      else systemPreferences.askForMediaAccess('microphone').then(answer, () => answer(false));
+    });
+  }
   // The page gets the size it had under the system bar; the strip above it
   // is the app's colour and drags the window, so bar and page read as one
   // surface, like the pywebview window's tinted bar.

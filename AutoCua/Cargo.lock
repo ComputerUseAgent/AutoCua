@@ -19,6 +19,7 @@ dependencies = [
  "roxmltree",
  "serde",
  "serde_json",
+ "tinyasr",
  "tungstenite",
  "url",
  "walkdir",
@@ -852,6 +853,10 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
 
 [[package]]
 name = "tinystr"
