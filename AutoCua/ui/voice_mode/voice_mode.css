@@ -15,7 +15,9 @@
     cursor: pointer;
     transition: background-color 0.2s ease, opacity 0.25s ease;
 }
-.input-area-wrapper[data-agent-mode="computer"] .mic-button { display: grid; }
+/* Hidden for now, voice mode is under development: nothing else opens it. This
+   line shows the mic again:
+.input-area-wrapper[data-agent-mode="computer"] .mic-button { display: grid; } */
 .mic-button:hover { background: rgba(0, 0, 0, 0.05); }
 .mic-button svg { width: 18px; height: 18px; }
 .input-area-wrapper:has(.chat-input.agent-active) .mic-button {
