@@ -5,8 +5,9 @@ AutoCua itself is released under the MIT License (see [LICENSE](LICENSE)).
 The components listed below are **third-party works that reach AutoCua's
 users**. A few are redistributed in this repository or in the published
 wheels: React and scheduler (§6), the Rust crates, Rust standard library and
-runtime code compiled into the prebuilt extension (§9–§11), and the
-ported thinking-orbs code and the icons in the UI (§21–§23). The rest are
+runtime code compiled into the prebuilt extension (§9–§11), the
+ported thinking-orbs code and the icons in the UI (§21–§23), and
+border-beam and distortion-waves (§24). The rest are
 downloaded, installed or built on the user's own machine. They are **not**
 covered by AutoCua's MIT license and are **not** sublicensed by it. Each
 remains under its own terms, and the MIT grant in [LICENSE](LICENSE) —
@@ -15,7 +16,8 @@ own code, never to these components.
 
 What AutoCua's own code downloads is fetched only after the person's yes on
 the terminal (`AutoCua/utils/consent.py`; `AutoCua_AUTO_DOWNLOAD=1` answers
-yes where nobody can), from its author's own server, pinned by size and
+yes where nobody can) or, for voice mode's model, after their click in the app
+(§9), from its author's own server, pinned by size and
 checksum where the author publishes one. Where a download comes under its
 maker's terms, the question names them: Google's Android SDK terms (§8, §20);
 Google's emulator and system images also ask
@@ -234,7 +236,7 @@ downloads it from Google.
 | **Upstream** | https://crates.io, at the versions and SHA-256 checksums pinned in [`AutoCua/Cargo.lock`](AutoCua/Cargo.lock) |
 | **How it reaches you** | **Redistributed, in compiled form only.** maturin builds the one crate in `AutoCua/` (`AutoCua/Cargo.toml`) and links these crates statically into one extension module, `AutoCua/agent_native`, which holds the browser agent, the Android agent and the coder. That module ships prebuilt in the Windows x64, Apple Silicon macOS and Linux x86_64 wheels. The crates' sources are not in the wheel. Elsewhere the same module is compiled on the user's machine: by maturin for a pip install from the source distribution, and by `AutoCua/utils/rust.py` (`cargo build --release`) in a checkout. A checkout builds it in the setup scripts' build step, when the desktop app starts, or on the first `"browser"`, `"mobile use, android"` or coder run. Either way, cargo downloads the crates from crates.io and checks them against `Cargo.lock`. It does so without AutoCua's terminal question. |
 | **Pinned versions** | `AutoCua/Cargo.lock`. Each wheel also lists them in `*.dist-info/sboms/agent_native.cyclonedx.json`, with names, versions and SPDX expressions but no license texts or copyright lines. |
-| **License** | Each crate's own, as declared in its `Cargo.toml` (table below). The module links 85 crates on Windows, 81 on Linux and 82 on macOS. All are permissive; none is under the GPL, LGPL or MPL. |
+| **License** | Each crate's own, as declared in its `Cargo.toml` (table below). The module links 86 crates on Windows, 82 on Linux and 83 on macOS. All are permissive; none is under the GPL, LGPL or MPL. |
 | **Used by** | The browser agent (`"browser"`), the Android agent (`"mobile use, android"`) and the coder (mode `"coder"`). |
 
 | License (each crate's `Cargo.toml`) | Crates linked into the module |
@@ -248,7 +250,16 @@ downloads it from Google.
 | BSD-2-Clause OR Apache-2.0 OR MIT | zerocopy 0.8.56 |
 | ISC | untrusted 0.9.0 |
 | Apache-2.0 AND ISC | ring 0.17.14 (see §10) |
+| Apache-2.0 | tinyasr 0.1.0 (not from crates.io, see below) |
 | (MIT OR Apache-2.0) AND IJG | jpeg-encoder 0.7.1 (see §10) |
+
+`tinyasr`, by dkaraush, is the speech recognizer of voice mode. cargo does not fetch it: its
+source is in this repository, in [`AutoCua/voice_to_text/tinyasr`](AutoCua/voice_to_text/tinyasr),
+unchanged from https://github.com/dkaraush/tinyasr at commit 82df8aaa266b, and its `LICENSE`
+ships in the wheel too. The model it runs is not in this repository or in the wheel:
+`AutoCua/utils/voice_model.rs` downloads it, only after the person's click in voice mode, from
+Telegram's page, https://huggingface.co/TelegramMessenger/TinyASR (Apache-2.0; its
+`silero_vad.onnx` is Silero VAD, MIT), and checks the SHA-256 of both files.
 
 These crates remain under their own licenses and are not covered by AutoCua's
 MIT license. The texts that go with each wheel are listed under *License texts
@@ -515,17 +526,32 @@ and Android in words; it draws neither Apple's logo nor Google's Android robot.
 
 ---
 
+## 24. border-beam and distortion-waves — **bundled into the UI's `index.js`**
+
+| | |
+|---|---|
+| **Author** | Jakub Antalik |
+| **Upstream** | border-beam 1.4.1 and distortion-waves 0.1.0, from npm (https://github.com/Jakubantalik/Libraries.dev) |
+| **How it reaches you** | **Vendored, in built form**, as React is (§6). Vite builds both into `AutoCua/ui/index.js`, which is committed and ships in the wheel; the npm packages themselves do not. The built file carries no copyright line, so the notice is here instead. |
+| **License** | MIT, "Copyright (c) 2026 Jakub Antalik", for both. Their license text is the one reproduced in §21, word for word. |
+| **Used by** | The desktop app's page. border-beam: the glow around the chat box, in the command box of a Yes / No question and in the Coder's terminal. distortion-waves: the wave over the window when another mode is picked or the phones have connected. |
+
+border-beam and distortion-waves remain under their MIT license. They are not
+covered by AutoCua's own MIT license.
+
+---
+
 ## License texts that go with the wheels
 
 Every wheel's `.dist-info/licenses/` holds [LICENSE](LICENSE) and this file
 (`license-files` in `pyproject.toml`). So the notices reproduced here travel
 with the wheel's binary parts (§9–§11) and the UI code it ships (§6,
-§21–§23). The licenses of those parts ask the following of copies:
+§21–§24). The licenses of those parts ask the following of copies:
 
 | License | What a copy must carry, per the license text | Where it is |
 |---|---|---|
 | IJG (`image`'s and `jpeg-encoder`'s JPEG encoders, §10) | The statement "this software is based in part on the work of the Independent JPEG Group" in the documentation of executable-only copies | §10 of this file, and `THIRD_PARTY_LICENSES.txt` |
-| MIT (React and scheduler, §6; thinking-orbs, §21; Feather, §22; Octicons, §23) | The copyright notice and the permission notice | This file |
+| MIT (React and scheduler, §6; thinking-orbs, §21; Feather, §22; Octicons, §23; border-beam and distortion-waves, §24) | The copyright notice and the permission notice | This file |
 | ISC (Lucide, §22) | The copyright notice and the permission notice | This file (§22) |
 | The crates in §9 and §10, under their own licenses: MIT and ISC (`untrusted`, `ring`), Apache-2.0 (`ring`'s BoringSSL, OpenSSL and fiat-crypto code, and the Apache option of the dual-licensed crates), Unicode-3.0 and Unicode's data-file license (the ICU4X crates, `regex-syntax`'s tables), BSD (if the BSD option of `moxcms`, `pxfm` or `zerocopy` is relied on), IJG (`jpeg-encoder`'s `LICENSE-IJG`) | MIT and ISC: the copyright notice and the permission notice. Apache-2.0: a copy of the license; none of the crates has a NOTICE file. Unicode: the copyright and permission notice, with the copies or in their documentation. BSD: the notice, conditions and disclaimer in the documentation. IJG: the statement above. | `THIRD_PARTY_LICENSES.txt` |
 | Rust's standard library (§11) | The same, for its MIT / Apache-2.0 and Unicode-3.0 parts | `THIRD_PARTY_LICENSES.txt` |

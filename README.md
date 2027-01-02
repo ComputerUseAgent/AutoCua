@@ -42,7 +42,7 @@ pip install AutoCua
 </tr>
 <tr>
 <td width="50%"><video src="https://github.com/user-attachments/assets/2b84548f-43a0-48ac-80db-a25532a76079" controls muted></video></td>
-<td width="50%"><video src="https://github.com/user-attachments/assets/c9ce6e7f-5147-4111-841b-72e308173ed8" controls muted></video></td>
+<td width="50%"><video src="https://github.com/user-attachments/assets/a8a633b9-3c24-4b56-b692-3ae0b2b130e0" controls muted></video></td>
 </tr>
 <tr>
 <td width="50%" align="center"><b>Browser agent</b></td>

@@ -1,0 +1,24 @@
+# TinyASR, Telegram's speech recognizer, which AutoCua/voice_to_text runs:
+# src/ and LICENSE are https://github.com/dkaraush/tinyasr at commit
+# 82df8aaa266baacd80f54f80459028dd24e55b31, unchanged. This file is AutoCua's,
+# cut down from theirs: only the Rust library, without its C one.
+# Kept here as source: the repository has all the models in its history
+# (2 GB), and the package of this name on crates.io is an older one under the
+# GPL.
+
+[package]
+name = "tinyasr"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "TinyASR, a lightweight speech recognition library"
+repository = "https://github.com/dkaraush/tinyasr"
+publish = false
+
+[features]
+default = ["std"]
+std = []
+c-api = []
+
+[lints.rust]
+dead_code = "allow"     # one field of theirs; cargo would say so at every build

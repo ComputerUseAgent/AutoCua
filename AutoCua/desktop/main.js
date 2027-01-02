@@ -25,7 +25,7 @@ if (typeof require('electron') === 'string') {
   process.exit(result.status ?? 1);
 }
 
-const { app, BaseWindow, Menu, WebContentsView, nativeImage, nativeTheme, powerSaveBlocker, shell } = require('electron');
+const { app, BaseWindow, Menu, WebContentsView, nativeImage, nativeTheme, powerSaveBlocker, shell, systemPreferences } = require('electron');
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -45,6 +45,7 @@ const LOGO = path.join(PACKAGE, 'logo', 'logo.png');
 // system bar, systemTitleBarHeight).
 const STRIP_HEIGHT = 32;
 const SYMBOLS = '#3B3B3B';
+const SYMBOLS_ON_DARK = '#B4B4BA';
 const PENDING_MAX = 500;
 const MAC = process.platform === 'darwin';
 
@@ -352,6 +353,14 @@ async function createWindow() {
     },
   });
   page.setBackgroundColor(BACKGROUND);
+  // The microphone (voice mode): the page waits for the person's answer to
+  // macOS's own question; without this it gets silence meanwhile.
+  if (MAC) {
+    page.webContents.session.setPermissionRequestHandler((_page, permission, answer) => {
+      if (permission !== 'media') answer(true);      // as without this handler
+      else systemPreferences.askForMediaAccess('microphone').then(answer, () => answer(false));
+    });
+  }
   // The page gets the size it had under the system bar; the strip above it
   // is the app's colour and drags the window, so bar and page read as one
   // surface, like the pywebview window's tinted bar.
@@ -371,6 +380,16 @@ async function createWindow() {
     page.setBounds({ x: 0, y: top, width, height: Math.max(0, height - top) });
   };
   layout();
+  // The page changes its colour (its theme-color: voice mode's dark grey,
+  // ui/voice_mode), and the strip with it, and the window's buttons on it,
+  // light ones on a dark strip.
+  page.webContents.on('did-change-theme-color', (_event, color) => {
+    if (!win) return;
+    const shade = color || BACKGROUND;
+    titleBar.webContents.executeJavaScript(`document.body.style.background = '${shade}'`).catch(() => {});
+    const dark = parseInt(shade.slice(1, 3), 16) < 128;
+    if (!MAC) win.setTitleBarOverlay({ color: shade, symbolColor: dark ? SYMBOLS_ON_DARK : SYMBOLS, height: STRIP_HEIGHT });
+  });
   win.on('resize', layout);
   win.on('enter-full-screen', layout);
   win.on('leave-full-screen', layout);

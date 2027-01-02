@@ -120,6 +120,10 @@ exclude = [
     { path = "AutoCua/image_to_text/**/*.rs", format = "wheel" },
     { path = "AutoCua/agent_conversation/**/*.rs", format = "wheel" },
     { path = "AutoCua/ai_browser/**/*.rs", format = "wheel" },
+    # TinyASR's LICENSE, in the same folder, ships: the module has its code.
+    { path = "AutoCua/voice_to_text/**/*.rs", format = "wheel" },
+    { path = "AutoCua/voice_to_text/tinyasr/Cargo.toml", format = "wheel" },
+    { path = "AutoCua/utils/*.rs", format = "wheel" },
     # Agent screen: Win_CUA.rs is a part of the crate on Windows and
     # Linux_CUA.rs on Linux (lib.rs names them). The Mac's Mac_CUA.rs and
     # done_bar.rs are not: the app builds them
