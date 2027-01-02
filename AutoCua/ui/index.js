@@ -1310,6 +1310,7 @@ vec4 light(vec2 q, vec2 size, float alpha, float blur) {
             float edge = blur * length(e / r) / max(t, .001);
             float u = 1. - length(vec3(e, .886 * blur * length(1. / r)));
             a = u * soft(u / edge) + .399 * edge * exp(-.5 * u * u / (edge * edge));
+            a *= min(1., r.y * r.y / (blur * blur));    // lower than the blur, it goes out (it would flash)
         }
         a *= alpha;
         sum = over(vec4(color[i], 1.) * a, sum);
@@ -1386,6 +1387,10 @@ void main() {
     b = over(ribbon(vec3(.37, .52, 1.), OFF(-1.), thick, a), b);
     b = over(ribbon(vec3(1.), OFF(0.), thick, a * .9), b);
     c = over(tone(b), c);
+    // To the right it turns whitish, then goes out in the dark, a little of it left at the edge.
+    float x = at.x / 300.;
+    c.rgb = mix(c.rgb, vec3(dot(c.rgb, vec3(.213, .715, .072))), .8 * smoothstep(.58, .88, x));
+    c *= 1. - .7 * smoothstep(.68, 1., x);
     // Half a shade of grain: no stripes in the dark, soft colours.
     gl_FragColor = c + (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - .5) / 255.;
 }`;function ri(e){let t=e.getContext(`webgl`,{antialias:!1,depth:!1});if(!t)return null;let n=t.createProgram();for(let[e,r]of[[t.VERTEX_SHADER,ti],[t.FRAGMENT_SHADER,ni]]){let i=t.createShader(e);t.shaderSource(i,r),t.compileShader(i),t.attachShader(n,i)}t.linkProgram(n);let r=t.getExtension(`KHR_parallel_shader_compile`),i=e=>t.getUniformLocation(n,e),a;return e=>{if(!a){if(r&&!t.getProgramParameter(n,r.COMPLETION_STATUS_KHR))return;t.useProgram(n),t.bindBuffer(t.ARRAY_BUFFER,t.createBuffer()),t.bufferData(t.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),t.STATIC_DRAW),t.enableVertexAttribArray(0),t.vertexAttribPointer(0,2,t.FLOAT,!1,0,0),t.uniform3fv(i(`color`),Qr),a=Object.fromEntries([`w`,`h`,`lift`,`glow`,`level`,`time`,`spot`,`hue`].map(e=>[e,i(e)]))}for(let n of[`w`,`h`,`lift`,`glow`,`level`,`time`])t.uniform1f(a[n],e[n]);t.uniform3fv(a.spot,e.lights.flatMap(([t,n],r)=>[150+t*e.w,Zr[r][1]*e.w,Zr[r][2]*e.h*n]));let o=Math.cos(e.hue*Math.PI/180),s=Math.sin(e.hue*Math.PI/180);t.uniformMatrix3fv(a.hue,!1,[.213+o*.787-s*.213,.213-o*.213+s*.143,.213-o*.213-s*.787,.715-o*.715-s*.715,.715+o*.285+s*.14,.715-o*.715+s*.715,.072-o*.072+s*.928,.072-o*.072-s*.283,.072+o*.928+s*.072]),t.drawArrays(t.TRIANGLES,0,3)}}function ii(e,t){let n=ri(e);if(!n)return()=>{};let r=window.matchMedia(`(prefers-reduced-motion: reduce)`).matches,[i,a,o,s,c]=[0,0,0,0,0],l=[0,0,0],u=e=>{if(c=requestAnimationFrame(u),o&&e-o<14)return;let d=o?Math.min(.05,(e-o)/1e3):1/60;o=e,a+=d;let f=(e,t)=>e<=t?0:1-((1-e)/(1-t))**2.5,p=(e,t,n)=>e+(t-e)*(1-Math.exp(-d/(t>e?.32:n))),m=Math.max(0,Math.min(1,t()));i=p(i,f(m,.02),.88),l=[m,m*(.7+.3*Math.sin(a*8.6)),m*(.62+.38*Math.sin(a*12.9+1.7))].map((e,t)=>p(l[t],f(e,.01),1));let h=r?.5:.5+.5*Math.sin(2*Math.PI*a/5.5),g=i+(1-i)*.17*h;r||(s=(s+72*g*d)%ei),n({w:.86+.44*g,h:.52+2.96*g,lift:90*g,glow:.16+.84*g,level:i,time:a,hue:r?0:-22*Math.cos(2*Math.PI*a/13),lights:Zr.map(([e,,,t])=>{let n=(e*$r+s+ei*1.5)%ei-ei/2;return[n,(.6+.68*l[t])*Math.cos(Math.PI*n/ei)]})})};return c=requestAnimationFrame(u),()=>{cancelAnimationFrame(c),e.getContext(`webgl`)?.getExtension(`WEBGL_lose_context`)?.loseContext()}}var ai={echoCancellation:!1,noiseSuppression:!1,autoGainControl:!1},oi=`registerProcessor('pieces', class extends AudioWorkletProcessor {

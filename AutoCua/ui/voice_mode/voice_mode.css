@@ -85,10 +85,11 @@ body.voice-on .settings-overlay .dc-select-menu { box-shadow: none; }
 body.voice-on .remote-connect-btn:not(.disconnect) { color: #000; }
 body.voice-on .left-bar .liquidGlass-shine { box-shadow: inset -1px 0 0 0 rgba(255, 255, 255, 0.07); }
 
-/* "Made to do..." turns into "Voice computer use", in its place and its look. */
+/* "Made to do..." turns into "Voice computer use", in its place, but hardly
+   there: see-through, so the glow goes over it too. */
 .voice-title,
 body.voice-on .welcome-hero-title:not(.voice-title) { display: none; }
-body.voice-on .voice-title { display: block; color: #5c5c63; }
+body.voice-on .voice-title { display: block; color: rgba(255, 255, 255, 0.09); }
 
 /* The row in the chat box's place, put into the chat box itself so it stands
    exactly there. The box, the strip over it and their glow are only hidden:

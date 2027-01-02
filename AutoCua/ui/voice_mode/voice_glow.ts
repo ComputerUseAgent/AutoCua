@@ -60,6 +60,7 @@ vec4 light(vec2 q, vec2 size, float alpha, float blur) {
             float edge = blur * length(e / r) / max(t, .001);
             float u = 1. - length(vec3(e, .886 * blur * length(1. / r)));
             a = u * soft(u / edge) + .399 * edge * exp(-.5 * u * u / (edge * edge));
+            a *= min(1., r.y * r.y / (blur * blur));    // lower than the blur, it goes out (it would flash)
         }
         a *= alpha;
         sum = over(vec4(color[i], 1.) * a, sum);
@@ -136,6 +137,10 @@ void main() {
     b = over(ribbon(vec3(.37, .52, 1.), OFF(-1.), thick, a), b);
     b = over(ribbon(vec3(1.), OFF(0.), thick, a * .9), b);
     c = over(tone(b), c);
+    // To the right it turns whitish, then goes out in the dark, a little of it left at the edge.
+    float x = at.x / 300.;
+    c.rgb = mix(c.rgb, vec3(dot(c.rgb, vec3(.213, .715, .072))), .8 * smoothstep(.58, .88, x));
+    c *= 1. - .7 * smoothstep(.68, 1., x);
     // Half a shade of grain: no stripes in the dark, soft colours.
     gl_FragColor = c + (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - .5) / 255.;
 }`;
